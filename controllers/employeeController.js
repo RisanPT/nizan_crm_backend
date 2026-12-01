@@ -8,9 +8,12 @@ import mongoose from 'mongoose';
 import { flatGeoMatch, isFullGeoAccess } from '../utils/geoScope.js';
 import { syncTimeboxInBackground, performTimeboxEmployeeSync } from './timeboxController.js';
 import TimeboxIgnoredEmployee from '../models/TimeboxIgnoredEmployee.js';
-import { redactEmployee, isSelfServiceOnly } from '../utils/hrAccess.js';
+import { redactEmployee, isSelfServiceOnly, SELF_SERVICE_ROLES } from '../utils/hrAccess.js';
+import { workHistoryOf } from '../services/employeeHistory.js';
 import { getHrScope } from '../utils/hrDeptScope.js';
 import { logChange, snapshot } from '../utils/audit.js';
+import { parseInstagramHandle } from '../utils/instagramHandle.js';
+import { creditQuietly, captionFilter } from '../services/postCredit.js';
 
 // Employee fields tracked in the HR change log (pay, bank, IDs, job facts).
 const EMPLOYEE_AUDIT_FIELDS = [
@@ -85,9 +88,13 @@ const findManagerOf = async (id) => {
 };
 
 /// Why an employee record may not be deleted (null = safe to delete).
-export const deleteBlockedMessage = ({ name, hasLogin, reportCount, headOf }) => {
+/// Why [name] may not be deleted, or null. Only a record entered by mistake may go: a STAFF login (sales, CRM… — [staffLoginRole]),
+/// work history ([history]: 'bookings', 'attendance'…), staff reporting to them or a department to head all keep it. A self-service
+/// login alone (the HRMS invite gives every employee one) does not: it is removed with the record (2026-11-26).
+export const deleteBlockedMessage = ({ name, staffLoginRole = '', history = [], reportCount, headOf }) => {
   const reasons = [];
-  if (hasLogin) reasons.push('has a CRM login');
+  if (staffLoginRole) reasons.push(`has a CRM login (${staffLoginRole})`);
+  if (history.length) reasons.push(`has work history (${history.join(', ')})`);
   if (reportCount > 0) reasons.push(`is the reporting manager of ${reportCount} staff`);
   if (headOf && headOf.length) reasons.push(`is head of ${headOf.join(', ')}`);
   if (!reasons.length) return null;
@@ -544,6 +551,15 @@ export const updateEmployee = async (req, res) => {
     }
     employee.category = category ?? employee.category ?? 'operations';
     employee.profileImage = profileImage ?? employee.profileImage;
+    const oldInstagram = employee.instagram || '';
+    if (req.body.instagram !== undefined) {
+      const ig = parseInstagramHandle(req.body.instagram);
+      if (!ig.ok) return res.status(400).json({ message: ig.message, field: 'instagram' });
+      if (ig.handle && (await Employee.exists({ instagram: ig.handle, _id: { $ne: employee._id } }))) {
+        return res.status(409).json({ message: `@${ig.handle} is already on another person's profile.`, field: 'instagram' });
+      }
+      employee.instagram = ig.handle;
+    }
     if (salaryType !== undefined) employee.salaryType = salaryType;
     if (baseSalary !== undefined) employee.baseSalary = Number(baseSalary) || 0;
     if (allowances !== undefined) employee.allowances = Number(allowances) || 0;
@@ -610,6 +626,8 @@ export const updateEmployee = async (req, res) => {
       req, entity: 'Employee', entityId: employee._id, employeeId: employee._id,
       action: 'update', before: auditBefore, after: employee, fields: EMPLOYEE_AUDIT_FIELDS,
     });
+    // a new Instagram handle: the posts that tag it (or tagged the old one) are credited again (the artists' portfolio)
+    if ((employee.instagram || '') !== oldInstagram) await creditQuietly('an Instagram handle change', captionFilter([oldInstagram, employee.instagram]));
 
     // A driver set Inactive must not be able to sign in: the login follows the profile's
     // status (before this, "Inactive" only changed the profile and the login kept working).
@@ -686,19 +704,38 @@ export const deleteEmployee = async (req, res) => {
     }
 
     // Never leave a working login or dangling references behind: people with a
-    // login, direct reports or a department to head are offboarded, not deleted.
-    const [login, reportCount, headedDepts] = await Promise.all([
-      User.exists({ employeeId: employee._id }),
+    // staff login, work history, direct reports or a department to head are
+    // offboarded, not deleted. A record entered by mistake may go — with the
+    // self-service login the HRMS invite gave it, if any.
+    const [logins, reportCount, headedDepts, history] = await Promise.all([
+      User.find({ employeeId: employee._id }).select('role name email').lean(),
       Employee.countDocuments({ reportingManagerId: employee._id }),
       Department.find({ head: employee._id }).select('name').lean(),
+      workHistoryOf(employee._id),
     ]);
+    const staffLogin = (logins || []).find((u) => !SELF_SERVICE_ROLES.includes(String(u.role || '').trim().toLowerCase()));
     const blocked = deleteBlockedMessage({
       name: employee.name,
-      hasLogin: Boolean(login),
+      staffLoginRole: staffLogin ? String(staffLogin.role || 'staff') : '',
+      history,
       reportCount,
       headOf: (headedDepts || []).map((d) => d.name),
     });
     if (blocked) return res.status(409).json({ message: blocked });
+
+    for (const u of logins || []) {
+      await User.deleteOne({ _id: u._id });
+      await logChange({
+        req,
+        entity: 'User',
+        entityId: u._id,
+        employeeId: employee._id,
+        action: 'login deleted',
+        before: { name: u.name, email: u.email, role: u.role },
+        note: `Removed with ${employee.name || 'the'} employee record (entered by mistake).`,
+        always: true,
+      });
+    }
 
     // A Timebox-linked person HR deletes must not be re-imported by the sync.
     if (employee.timeboxEmployeeId != null) {
@@ -709,7 +746,8 @@ export const deleteEmployee = async (req, res) => {
       );
     }
     await employee.deleteOne();
-    res.json({ message: 'Employee removed' });
+    const loginsRemoved = (logins || []).length;
+    res.json({ message: loginsRemoved ? 'Employee and their self-service login removed' : 'Employee removed', loginsRemoved });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

@@ -23,6 +23,7 @@ import * as T from '../utils/marketingTeamStats.js';
 import { metaConfig } from '../utils/metaLeads.js';
 import { adsConfig } from '../utils/metaAds.js';
 import MetaAdsSync from '../models/MetaAdsSync.js';
+import MetaLeadSettings from '../models/MetaLeadSettings.js';
 import { tagMetaLeads } from '../services/metaLeadTags.js';
 import { metaStatusWord } from '../utils/metaAds.js';
 
@@ -204,6 +205,9 @@ const importShape = (l) => ({
  *  `leadAds` says whether Lead Ads forms reach the CRM on their own. */
 const metaCard = async (lastImport) => {
   const ready = adsConfig().ready;
+  // Lead Ads reach the CRM only once a Page sends them here (its subscription, read on the Lead Ads screen): the keys alone do not
+  const leadsReady = metaConfig().ready;
+  const pagesCheck = leadsReady ? (await MetaLeadSettings.findOne({ key: 'meta' }).select('pagesCheck').lean())?.pagesCheck : null;
   const s = ready ? await MetaAdsSync.findOne({ key: 'ads' }).select('lastRun lastOkAt autoSync unlinked').lean() : null;
   const failed = !!s?.lastRun?.at && s.lastRun.ok === false;
   const connected = ready && !!s?.lastOkAt;
@@ -211,7 +215,8 @@ const metaCard = async (lastImport) => {
     connected,
     status: !ready ? 'not_connected' : failed ? 'error' : connected ? 'connected' : 'not_synced',
     lastImport,
-    leadAds: metaConfig().ready,
+    leadAds: leadsReady && (pagesCheck?.connected ?? 0) > 0,
+    leadAdsKeys: leadsReady, // set up on the server, the Page perhaps not connected yet
     sync: ready
       ? { lastOkAt: s?.lastOkAt ?? null, lastRunAt: s?.lastRun?.at ?? null, ok: !failed, problem: failed ? s.lastRun.problem || '' : '', unlinked: s?.unlinked?.length ?? 0, autoSync: s?.autoSync !== false }
       : null,

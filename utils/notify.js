@@ -17,6 +17,9 @@ export const NOTIFICATION_TYPES = {
   LEAD_WAITING: 'lead_waiting',
   // An artist put a work's footage in Dropbox: Marketing is told it is ready to edit.
   FOOTAGE_UPLOADED: 'footage_uploaded',
+  // The artists' portfolio: the Artist Head reviewed an artist's work / a work day's photos and videos are not in Dropbox yet.
+  ARTIST_WORK_REVIEWED: 'artist_work_reviewed',
+  ARTIST_CONTENT_DUE: 'artist_content_due',
   // the smart booking allocation (services/artistAllocation.js): a work given to an artist team / taken off it; an EXTRA slot to OK
   ARTIST_ASSIGNED: 'artist_assigned',
   ARTIST_UNASSIGNED: 'artist_unassigned',

@@ -39,6 +39,7 @@ const District = await imp('models/District.js');
 const Pincode = await imp('models/Pincode.js');
 const Notification = await imp('models/Notification.js');
 const MetaLeadEvent = await imp('models/MetaLeadEvent.js');
+const { _setAnswerWait } = await import(new URL('utils/answerSoon.js', root));
 const { _setMetaFetch, _resetMetaCaches, drainMetaLeads } = await import(new URL('services/metaLeads.js', root));
 const { sanitizeErrorResponses, errorHandler } = await import(new URL('middleware/errorMiddleware.js', root));
 
@@ -63,11 +64,14 @@ const LEADS = {
 const FORMS = { 77: 'Bridal Nov form', 78: 'Callback form', 79: 'Old form' };
 const fail = { 9100: 'token' }; // leadgen id → how Meta refuses it (changed by the checks)
 let pageTokenDown = false; // Meta will not hand out the Page's token
+const APP_ID = '4242';
+let subscribedFields = []; // the fields THIS app is subscribed to on the Page (none until it is connected)
 const calls = [];
-_setMetaFetch(async (url) => {
+_setMetaFetch(async (url, opts = {}) => {
   const u = new URL(url);
   const token = u.searchParams.get('access_token');
-  calls.push({ host: u.hostname, path: u.pathname, params: Object.fromEntries(u.searchParams), token });
+  const method = opts.method ?? 'GET';
+  calls.push({ host: u.hostname, path: u.pathname, params: Object.fromEntries(u.searchParams), token, method });
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   if (u.hostname !== 'graph.facebook.com') return json(500, { error: { message: 'off graph' } });
   // every call carries the proof made from ITS token with the app secret
@@ -78,6 +82,16 @@ _setMetaFetch(async (url) => {
   if (parts[0] !== 'v25.0') return json(400, { error: { code: 2635, message: 'no version' } });
   const [, id, edge] = parts;
   if (id === 'me') return json(200, { id: '5', name: 'Nizan Leads Bot' });
+  if (id === 'app') return json(200, { id: APP_ID, name: 'Team N ERP' });
+  if (id === PAGE && edge === 'subscribed_apps') {
+    if (token !== PAGE_TOKEN) return json(400, { error: { code: 200, message: '(#200) Requires pages_manage_metadata on the Page' } });
+    if (method === 'POST') {
+      subscribedFields = String(u.searchParams.get('subscribed_fields') ?? '').split(',').filter(Boolean);
+      return json(200, { success: true });
+    }
+    const other = { id: '999', name: 'Another app', subscribed_fields: ['feed'] };
+    return json(200, { data: subscribedFields.length ? [other, { id: APP_ID, name: 'Team N ERP', subscribed_fields: subscribedFields }] : [other] });
+  }
   if (id === PAGE && !edge && u.searchParams.get('fields') === 'access_token') return pageTokenDown ? json(503, {}) : json(200, { id: PAGE, access_token: PAGE_TOKEN });
   if (id === PAGE && !edge) return json(200, { id: PAGE, name: 'Team N Makeovers' });
   if (id === PAGE && edge === 'leadgen_forms') {
@@ -307,13 +321,14 @@ await check('a refused token: kept with a plain reason and a next try; Retry tak
   assert.equal((await call(`/meta/events/${e._id}/retry`, { token: member.token, method: 'POST' })).status, 409, 'only a failed lead');
 });
 
-await check('a lead Meta no longer has is not tried again; a form without a phone is shown with its e-mail', async () => {
+await check('a lead Meta will not give (deleted — or a right missing: Graph says the same) is tried again later; a form without a phone is shown with its e-mail', async () => {
   await hook(['9200', '9300']);
   await settle();
   const gone = await ev('9200');
   assert.equal(gone.problemCode, 'missing');
-  assert.equal(gone.retry, false);
-  assert.equal(gone.nextTryAt, null);
+  assert.equal(gone.retry, true, 'Graph\'s 100/33 also means a missing right');
+  assert.ok(gone.nextTryAt instanceof Date);
+  assert.match(gone.problemText, /leads_retrieval/);
   const noPhone = await ev('9300');
   assert.equal(noPhone.problemCode, 'no_phone');
   assert.equal(await Lead.exists({ name: 'Fida' }), null);
@@ -379,6 +394,59 @@ await check('the status screen: what is set (never the values), counts, Pages le
     for (const secret of [SECRET, TOKEN, PAGE_TOKEN, VERIFY]) assert.equal(text.includes(secret), false, 'a secret left the server');
   }
   assert.equal((await call('/meta/status', { token: head.token })).body.canManage, true);
+});
+
+await check('the Pages: whether their leads reach the CRM; the Marketing Manager connects them with one press — as the Page, once', async () => {
+  const before = await call('/meta/pages', { token: member.token });
+  assert.equal(before.status, 200, before.text);
+  assert.equal(before.body.appId, APP_ID);
+  assert.deepEqual(before.body.pages.map((p) => [p.id, p.name, p.connected]), [[PAGE, 'Team N Makeovers', false]], 'another app on the Page is not ours');
+  assert.equal((await call('/meta/pages/connect', { token: member.token, method: 'POST' })).status, 403, 'not for Marketing staff');
+  const r = await call('/meta/pages/connect', { token: head.token, method: 'POST' });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.body.pages.map((p) => [p.connected, p.connectedNow, p.problem]), [[true, true, '']]);
+  const posts = () => calls.filter((c) => c.method === 'POST' && c.path.endsWith('/subscribed_apps'));
+  assert.equal(posts().length, 1);
+  assert.equal(posts()[0].token, PAGE_TOKEN, 'subscribed as the Page, with the Page\'s token');
+  assert.equal(posts()[0].params.subscribed_fields, 'leadgen');
+  const again = await call('/meta/pages/connect', { token: head.token, method: 'POST' });
+  assert.deepEqual(again.body.pages.map((p) => [p.connected, p.connectedNow]), [[true, false]]);
+  assert.equal(posts().length, 1, 'a connected Page is not subscribed again');
+  assert.deepEqual((await call('/meta/pages', { token: member.token })).body.pages.map((p) => p.connected), [true]);
+  const s = await call('/meta/status', { token: member.token });
+  assert.deepEqual([s.body.pagesCheck.total, s.body.pagesCheck.connected], [1, 1], 'the status knows a Page sends its leads here');
+});
+
+await check('Check for missed leads takes in a lead whose fetching failed for good (a long token outage) — never a form without a phone', async () => {
+  LEADS[9650] = { form_id: '78', created_time: ago(0.02), field_data: ans({ full_name: 'Hima', phone_number: '+919000012399' }) };
+  await MetaLeadEvent.create({ leadgenId: '9650', pageId: PAGE, formId: '78', status: 'failed', attempts: 6, retry: false, nextTryAt: null, problemCode: 'token', problemText: 'Meta refused the access token' });
+  const r = await call('/meta/check', { token: member.token, method: 'POST', body: { days: 7 } });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual([r.body.added, r.body.retaken], [1, 1]);
+  { const e9650 = await ev('9650'); assert.equal(e9650.status, 'created', JSON.stringify([e9650.status, e9650.problemCode, e9650.problemText])); }
+  assert.ok(await Lead.exists({ name: 'Hima' }));
+  assert.equal((await ev('9300')).status, 'failed', 'the form without a phone stays as it was');
+  assert.ok(r.body.at, 'the answer says when');
+  assert.equal(r.body.byName, 'Saeeda');
+});
+
+await check('a long check answers "still checking" and goes on; the status shows it running, then its result', async () => {
+  _setAnswerWait(0);
+  try {
+    const r = await call('/meta/check', { token: member.token, method: 'POST', body: { days: 7 } });
+    assert.equal(r.status, 202, r.text);
+    assert.equal(r.body.running, true);
+    let s;
+    for (let i = 0; i < 50; i += 1) {
+      s = await call('/meta/status', { token: member.token });
+      if (!s.body.checking) break;
+      await new Promise((ok) => setTimeout(ok, 100));
+    }
+    assert.equal(s.body.checking, false);
+    assert.ok(Date.now() - new Date(s.body.lastCheck.at).getTime() < 30_000, 'its result is there');
+  } finally {
+    _setAnswerWait(25_000);
+  }
 });
 
 await check('only the Marketing team (and admin / manager) may open it', async () => {

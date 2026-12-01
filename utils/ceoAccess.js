@@ -30,6 +30,8 @@ const WRITE_ALLOW = [
   // decide on what is waiting for them (approve / reject / defer) and set what reaches them
   { methods: ['POST'], re: /^\/api\/decisions\/[^/]+\/decide$/ },
   { methods: ['PUT'], re: /^\/api\/decision-policy$/ },
+  // the setup of their own dashboard (fiscal year lock, sections) — the user's choice, 2026-11-27
+  { methods: ['PUT'], re: /^\/api\/ceo-books\/settings$/ },
 ];
 
 // Pay, bank details, people's documents and the keys to the system: not even readable. (The user LIST stays readable — the
@@ -143,8 +145,8 @@ export const LEADERSHIP_DENIED_MOUNTS = [
 // fields on every record), /api/offboarding (settlement), /api/recruitment (offers), /api/timebox (payroll).
 export const LEADERSHIP_READ_OK_MOUNTS = [
   '/api', '/api/account-reports', '/api/accounting', '/api/addon-services', '/api/admin-expenses', '/api/app-clients',
-  '/api/allocation', '/api/approvals', '/api/artist-payouts', '/api/artist-teams', '/api/assets', '/api/associate-works', '/api/attendances', '/api/auth', '/api/blocked-dates',
-  '/api/booking-advances', '/api/bookings', '/api/budgets', '/api/cash-transactions', '/api/ceo', '/api/chat', '/api/client',
+  '/api/allocation', '/api/approvals', '/api/artist-payouts', '/api/artist-portfolio', '/api/artist-teams', '/api/assets', '/api/associate-works', '/api/attendances', '/api/auth', '/api/blocked-dates',
+  '/api/booking-advances', '/api/bookings', '/api/budgets', '/api/cash-transactions', '/api/ceo', '/api/ceo-books', '/api/chat', '/api/client',
   '/api/client/auth', '/api/collections', '/api/company-reports', '/api/consultations', '/api/content', '/api/countries', '/api/creative', '/api/crm', '/api/customers',
   '/api/dashboard', '/api/decision-policy', '/api/decisions', '/api/departments', '/api/designations', '/api/districts', '/api/employee-assets', '/api/employees',
   '/api/engagement', '/api/enquiry-counts', '/api/expense-categories', '/api/expenses', '/api/fleet',

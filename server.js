@@ -55,6 +55,8 @@ import marketingEodRoutes from './routes/marketingEodRoutes.js';
 import marketingTeamRoutes from './routes/marketingTeamRoutes.js';
 import marketingSocialsRoutes from './routes/marketingSocialsRoutes.js';
 import creativeRoutes from './routes/creativeRoutes.js';
+import ceoBooksRoutes from './routes/ceoBooksRoutes.js';
+import artistPortfolioRoutes from './routes/artistPortfolioRoutes.js';
 import marketingPortfolioRoutes from './routes/marketingPortfolioRoutes.js';
 import marketingLeadReportRoutes from './routes/marketingLeadReportRoutes.js';
 import marketingCampaignHubRoutes from './routes/marketingCampaignHubRoutes.js';
@@ -66,6 +68,7 @@ import marketingMediaRoutes from './routes/marketingMediaRoutes.js';
 import { startMarketingReportScheduler } from './services/marketingReportScheduler.js';
 import { seedMarketingMasterData } from './utils/seedMarketingMaster.js';
 import { startMarketingEodReminders } from './services/marketingEodReminders.js';
+import { startPortfolioReminders } from './services/portfolioReminders.js';
 import { startReviewAutoSend } from './services/reviewAutoSend.js';
 import trialRoutes from './routes/trialRoutes.js';
 import consultationRoutes from './routes/consultationRoutes.js';
@@ -308,7 +311,9 @@ app.use('/api/marketing/reports', marketingReportsRoutes); // Saved + scheduled 
 app.use('/api/marketing/portfolio', marketingPortfolioRoutes); // Creative Portfolio: shoot planner, production calendar, shoot reports
 app.use('/api/work-footage', workFootageRoutes); // footage from works: the artists' Dropbox links / upload page → Creative Portfolio → Footage
 app.use('/api/marketing/socials', marketingSocialsRoutes); // Socials module: overview, calendar, assets, accounts, performance, reports
+app.use('/api/ceo-books', ceoBooksRoutes); // the CEO dashboard (Zoho-style books view) and its setup
 app.use('/api/creative', creativeRoutes); // the Creative Director dashboard (shoots, posts, gallery approvals, creative tasks — read-only)
+app.use('/api/artist-portfolio', artistPortfolioRoutes); // the artists' portfolio: their works (Instagram posts + Dropbox raw files), colleagues' work, reviews
 app.use('/api/trials', trialRoutes);
 app.use('/api/consultations', consultationRoutes);       // Stylist video consultations (SRS v1.2)
 app.use('/api/stylist-clients', stylistClientRoutes);    // Stylist client files (Team N + Nizan)
@@ -406,6 +411,7 @@ const startServer = async () => {
     await migrateAndSyncAll();
     await seedMarketingMasterData();
     startMarketingEodReminders();
+    startPortfolioReminders(); // artists' portfolio: 10:00 IST reminders for work days whose photos and videos are not in Dropbox (off with PORTFOLIO_REMINDERS=off)
     startMarketingReportScheduler(); // scheduled marketing reports (off with MARKETING_REPORT_SCHEDULER=off)
     startReviewAutoSend(); // off unless REVIEW_AUTO_SEND_FROM is set
     startMetaLeadRetries(); // Meta Lead Ads: off unless META_APP_SECRET, META_ACCESS_TOKEN and META_WEBHOOK_VERIFY_TOKEN are set

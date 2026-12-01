@@ -69,6 +69,19 @@ const contentItemSchema = mongoose.Schema(
     // published post linked to a shoot counts as one of that shoot's delivered outputs (utils/marketingPortfolioStats.js).
     shootId: { type: mongoose.Schema.Types.ObjectId, ref: 'MarketingShoot', default: null },
 
+    // WHOSE WORK it is — the artists' portfolio (utils/postCredit.js): the work (booking) behind it, the artists credited, how they were
+    // found ('work' = the work's artists, 'caption' = @handles in the caption, 'manual' = picked by Marketing, never changed by the
+    // automatic credit; '' = nobody yet) and the tags it got by itself (look, district, month, brand).
+    bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', default: null },
+    artistIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Employee' }], default: [] },
+    creditSource: { type: String, enum: ['', 'work', 'caption', 'manual'], default: '' },
+    workTags: { type: [String], default: [] },
+    // From the Instagram sync: what the post is, and its picture as Instagram gives it (a link that EXPIRES after a few days — the
+    // portfolio shows portfolioThumbUrl, the copy kept in Cloudinary once the post is credited: services/portfolioThumbs.js).
+    mediaType: { type: String, enum: ['', 'image', 'video', 'carousel'], default: '' },
+    igPictureUrl: { type: String, default: '', trim: true },
+    portfolioThumbUrl: { type: String, default: '', trim: true },
+
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { timestamps: true },
@@ -78,6 +91,11 @@ contentItemSchema.index({ scheduledDate: 1 });
 contentItemSchema.index({ brand: 1, status: 1, scheduledDate: 1 });
 contentItemSchema.index({ shootId: 1 });
 contentItemSchema.index({ assetId: 1 });
+contentItemSchema.index({ artistIds: 1, publishedDate: -1 });
+contentItemSchema.index({ bookingId: 1 });
+// the Creative Director's dashboard: posts published in a range, and the posts waiting for review
+contentItemSchema.index({ publishedDate: -1 });
+contentItemSchema.index({ status: 1, updatedAt: 1 });
 contentItemSchema.index({ igMediaId: 1 }, { unique: true, partialFilterExpression: { igMediaId: { $type: 'string', $gt: '' } } });
 
 export default mongoose.model('ContentItem', contentItemSchema);

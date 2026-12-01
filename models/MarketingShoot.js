@@ -120,5 +120,8 @@ const marketingShootSchema = new mongoose.Schema(
 marketingShootSchema.index({ shootDate: 1, brand: 1 });
 marketingShootSchema.index({ status: 1, shootDate: 1 });
 marketingShootSchema.index({ bookingId: 1 });
+// the Creative Director's dashboard: shoots made, or with a step done, since the range began
+marketingShootSchema.index({ createdAt: -1 });
+marketingShootSchema.index({ 'milestones.doneAt': 1 });
 
 export default mongoose.model('MarketingShoot', marketingShootSchema);

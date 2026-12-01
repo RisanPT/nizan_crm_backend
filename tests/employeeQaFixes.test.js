@@ -1,6 +1,7 @@
 // Pure unit tests (no database, no network): node --test tests/employeeQaFixes.test.js
 // HRMS QA fixes 2026-11-25 in employeeController:
-//  - delete refuses (409) when the person has a login, direct reports or heads a department
+//  - delete refuses (409) when the person has a staff login, work history, direct reports or heads a department; a record entered by
+//    mistake goes, with its self-service login (2026-11-26)
 //  - reporting-loop guard shared by updateEmployee and setReportingDetails
 //  - updateEmployee follows a department-name change to its departmentId
 //  - duplicate Timebox ids are refused (409) on update
@@ -16,6 +17,7 @@ import {
   reportingLoopError,
   deleteBlockedMessage,
 } from '../controllers/employeeController.js';
+import { EMPLOYEE_HISTORY } from '../services/employeeHistory.js';
 
 const q = (v) => {
   const o = { select: () => o, lean: () => o, sort: () => o, populate: () => o, limit: () => o, then: (r, j) => Promise.resolve(v).then(r, j) };
@@ -41,25 +43,67 @@ test('reportingLoopError: self, loop and clean chains', async () => {
 });
 
 test('deleteBlockedMessage lists every reason, null when safe', () => {
-  assert.equal(deleteBlockedMessage({ name: 'X', hasLogin: false, reportCount: 0, headOf: [] }), null);
-  const msg = deleteBlockedMessage({ name: 'Asha', hasLogin: true, reportCount: 2, headOf: ['HR'] });
-  assert.match(msg, /CRM login/);
+  assert.equal(deleteBlockedMessage({ name: 'X', staffLoginRole: '', history: [], reportCount: 0, headOf: [] }), null);
+  const msg = deleteBlockedMessage({ name: 'Asha', staffLoginRole: 'sales', history: ['bookings', 'attendance'], reportCount: 2, headOf: ['HR'] });
+  assert.match(msg, /CRM login \(sales\)/);
+  assert.match(msg, /work history \(bookings, attendance\)/);
   assert.match(msg, /2 staff/);
   assert.match(msg, /head of HR/);
   assert.match(msg, /Inactive or use Offboarding/);
 });
 
-test('deleteEmployee refuses with 409 when a login is linked, deletes nothing', async (t) => {
-  t.after(restore);
-  let removed = 0;
-  stub(Employee, 'findById', async () => ({ _id: 'e1', name: 'Asha', deleteOne: async () => { removed++; } }));
-  stub(User, 'exists', async () => ({ _id: 'u1' }));
+// the record being deleted, its logins and its history — no database
+const deleteSetup = ({ logins = [], history = [] } = {}) => {
+  const seen = { removed: 0, loginsDeleted: [] };
+  stub(Employee, 'findById', async () => ({ _id: 'e1', name: 'Asha', deleteOne: async () => { seen.removed++; } }));
+  stub(User, 'find', () => q(logins));
+  stub(User, 'deleteOne', async (f) => { seen.loginsDeleted.push(f._id); });
   stub(Employee, 'countDocuments', async () => 0);
   stub(Department, 'find', () => q([]));
+  stub(AuditLog, 'create', async () => null);
+  for (const h of EMPLOYEE_HISTORY) stub(h.model, 'exists', async () => (history.includes(h.label) ? { _id: 'x' } : null));
+  return seen;
+};
+
+test('deleteEmployee refuses with 409 when a STAFF login is linked, deletes nothing', async (t) => {
+  t.after(restore);
+  const seen = deleteSetup({ logins: [{ _id: 'u1', role: 'sales' }] });
   const res = mockRes();
   await deleteEmployee({ params: { id: 'e1' }, user: { _id: 'u9' } }, res);
   assert.equal(res.statusCode, 409);
-  assert.equal(removed, 0);
+  assert.match(res.body.message, /CRM login \(sales\)/);
+  assert.deepEqual([seen.removed, seen.loginsDeleted.length], [0, 0]);
+});
+
+test('deleteEmployee refuses with 409 when the person has work history, even with only a self-service login', async (t) => {
+  t.after(restore);
+  const seen = deleteSetup({ logins: [{ _id: 'u1', role: 'employee' }], history: ['bookings', 'payroll'] });
+  const res = mockRes();
+  await deleteEmployee({ params: { id: 'e1' }, user: { _id: 'u9' } }, res);
+  assert.equal(res.statusCode, 409);
+  assert.match(res.body.message, /work history \(bookings, payroll\)/);
+  assert.match(res.body.message, /Inactive or use Offboarding/);
+  assert.deepEqual([seen.removed, seen.loginsDeleted.length], [0, 0]);
+});
+
+test('a record entered by mistake is deleted with its self-service login (the HRMS invite gave it one)', async (t) => {
+  t.after(restore);
+  const seen = deleteSetup({ logins: [{ _id: 'u1', role: 'employee', name: 'Asha', email: 'a@x.in' }] });
+  const res = mockRes();
+  await deleteEmployee({ params: { id: 'e1' }, user: { _id: 'u9', role: 'hr' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(res.body.loginsRemoved, 1);
+  assert.deepEqual(seen.loginsDeleted, ['u1']);
+  assert.equal(seen.removed, 1);
+});
+
+test('a record with no login and no history is deleted as before', async (t) => {
+  t.after(restore);
+  const seen = deleteSetup();
+  const res = mockRes();
+  await deleteEmployee({ params: { id: 'e1' }, user: { _id: 'u9', role: 'hr' } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual([res.body.message, res.body.loginsRemoved, seen.removed], ['Employee removed', 0, 1]);
 });
 
 const fakeEmployee = (over = {}) => ({

@@ -5,6 +5,11 @@ import MarketingAsset from '../models/MarketingAsset.js';
 import MarketingShoot from '../models/MarketingShoot.js';
 import { permissionsForRole } from './roleController.js';
 import { isUsableAsset, platformOf } from '../utils/marketingSocialsInput.js';
+import Booking from '../models/Booking.js';
+import Employee from '../models/Employee.js';
+import { manualCredit, MAX_CREDITED } from '../utils/postCredit.js';
+import { creditQuietly } from '../services/postCredit.js';
+import { WORK_BOOKING_FIELDS } from '../services/workQuality.js';
 
 // Marketing access — role fast-path plus the permission-driven check, so a
 // custom role granted the `marketing` feature also works (see the IT module).
@@ -74,6 +79,61 @@ const postLinks = async (b, current = null) => {
   return { assetId: null, shootId: new mongoose.Types.ObjectId(shootId) };
 };
 
+const idOf = (v) => (v == null ? '' : String(v._id ?? v));
+
+/**
+ * Marketing's own credit for a post — whose work it is, for the artists' portfolio (utils/postCredit.js). Body: `bookingId` (the
+ * work; its artists are credited unless `artistIds` says who), `artistIds` (Employee ids, up to 12), or `credit: 'auto'` to give the
+ * post back to the automatic credit (its work, else the @handles in its caption).
+ * → {} (nothing sent) | { auto: true } | { work, artistIds } | { error }
+ */
+const creditFrom = async (b, current = null) => {
+  if (b.credit === 'auto') return { auto: true };
+  const sentWork = b.bookingId !== undefined;
+  const sentArtists = b.artistIds !== undefined;
+  if (!sentWork && !sentArtists) return {};
+  const workId = sentWork ? (b.bookingId ? String(b.bookingId) : '') : idOf(current?.bookingId);
+  let work = null;
+  if (workId) {
+    if (!mongoose.isValidObjectId(workId)) return { error: 'That booking was not found.' };
+    work = await Booking.findById(workId).select(WORK_BOOKING_FIELDS).lean();
+    if (!work) return { error: 'That booking no longer exists.' };
+  }
+  let artistIds = null; // null = the work's artists
+  if (sentArtists) {
+    if (!Array.isArray(b.artistIds)) return { error: 'Choose the artists from the list.' };
+    const ids = [...new Set(b.artistIds.map((x) => String(x ?? '')))].filter(Boolean);
+    if (ids.length > MAX_CREDITED) return { error: `Credit up to ${MAX_CREDITED} artists on one post.` };
+    if (ids.some((x) => !mongoose.isValidObjectId(x)) || (await Employee.countDocuments({ _id: { $in: ids } })) !== ids.length) return { error: 'One of those artists was not found.' };
+    artistIds = ids;
+  } else if (!sentWork && current?.creditSource === 'manual') {
+    artistIds = (current.artistIds ?? []).map(idOf);
+  }
+  return { work, artistIds };
+};
+
+/** Apply [credit] (from creditFrom) to [item] before it is saved. → true when the automatic credit should run after the save. */
+const applyCredit = (item, credit) => {
+  if (credit.auto) {
+    item.creditSource = '';
+    return true;
+  }
+  if (credit.work === undefined) return item.creditSource !== 'manual';
+  const c = manualCredit(item, { work: credit.work, artistIds: credit.artistIds });
+  item.bookingId = c.bookingId;
+  item.artistIds = c.artistIds;
+  item.creditSource = 'manual';
+  item.workTags = c.workTags;
+  return false;
+};
+
+/** The post as saved, once the automatic credit (when it applies) has run on it. */
+const afterSave = async (item, autoCredit) => {
+  if (!autoCredit) return item;
+  await creditQuietly('a post change', { _id: item._id });
+  return (await ContentItem.findById(item._id)) ?? item;
+};
+
 // @route GET /api/content — list content, optionally within a [from,to] window.
 export const getContentItems = asyncHandler(async (req, res) => {
   if (!(await canEnterCreative(req.user))) { res.status(403); throw new Error('Only marketing can view content'); }
@@ -107,7 +167,9 @@ export const createContentItem = asyncHandler(async (req, res) => {
   if (!platform) bad(res, 'Choose a platform from the list.');
   const links = await postLinks(b);
   if (links.error) bad(res, links.error);
-  const item = await ContentItem.create({
+  const credit = await creditFrom(b);
+  if (credit.error) bad(res, credit.error);
+  const item = new ContentItem({
     title: String(b.title).trim(),
     description: String(b.description ?? '').trim(),
     platform,
@@ -130,7 +192,9 @@ export const createContentItem = asyncHandler(async (req, res) => {
     notes: String(b.notes ?? ''),
     createdBy: req.user._id,
   });
-  res.status(201).json(item);
+  const autoCredit = applyCredit(item, credit);
+  await item.save();
+  res.status(201).json(await afterSave(item, autoCredit));
 });
 
 // @route PUT /api/content/:id
@@ -146,6 +210,8 @@ export const updateContentItem = asyncHandler(async (req, res) => {
   }
   const links = await postLinks(b, item);
   if (links.error) bad(res, links.error);
+  const credit = await creditFrom(b, item);
+  if (credit.error) bad(res, credit.error);
   if (links.assetId !== undefined) {
     item.assetId = links.assetId;
     item.shootId = links.shootId;
@@ -169,8 +235,9 @@ export const updateContentItem = asyncHandler(async (req, res) => {
     if (b.status === 'published' && !item.publishedDate) item.publishedDate = new Date();
   }
   if (b.publishedDate !== undefined) item.publishedDate = b.publishedDate ? new Date(b.publishedDate) : null;
+  const autoCredit = applyCredit(item, credit);
   await item.save();
-  res.json(item);
+  res.json(await afterSave(item, autoCredit));
 });
 
 // @route DELETE /api/content/:id
@@ -179,6 +246,39 @@ export const deleteContentItem = asyncHandler(async (req, res) => {
   const item = await ContentItem.findByIdAndDelete(req.params.id);
   if (!item) { res.status(404); throw new Error('Content not found'); }
   res.json({ message: 'Content deleted' });
+});
+
+// @route GET /api/content/:id/credit — whose work a post is, with names (the post editor's "Work" and "Credit artists").
+export const getContentCredit = asyncHandler(async (req, res) => {
+  if (!(await canEnterCreative(req.user))) { res.status(403); throw new Error('Only marketing can view content'); }
+  if (!mongoose.isValidObjectId(req.params.id)) { res.status(404); throw new Error('Content not found'); }
+  const item = await ContentItem.findById(req.params.id).select('bookingId artistIds creditSource workTags').lean();
+  if (!item) { res.status(404); throw new Error('Content not found'); }
+  const [work, artists] = await Promise.all([
+    item.bookingId ? Booking.findById(item.bookingId).select('bookingNumber customerName service selectedDates').lean() : null,
+    (item.artistIds ?? []).length ? Employee.find({ _id: { $in: item.artistIds } }).select('name artistRole instagram').lean() : [],
+  ]);
+  const byId = new Map(artists.map((e) => [idOf(e), e]));
+  res.json({
+    creditSource: item.creditSource ?? '',
+    workTags: item.workTags ?? [],
+    work: work ? { id: idOf(work), bookingNumber: work.bookingNumber ?? '', customerName: work.customerName ?? '', service: work.service ?? '', eventDay: String(work.selectedDates?.[0] ?? '').slice(0, 10) } : null,
+    artists: (item.artistIds ?? []).map(idOf).filter((id) => byId.has(id)).map((id) => ({ id, name: byId.get(id).name, artistRole: byId.get(id).artistRole ?? '', instagram: byId.get(id).instagram ?? '' })),
+  });
+});
+
+// @route GET /api/content/credit-artists?q= — the artists a post can be credited to (artists and assistants; a narrow list: no pay,
+// bank or contact fields).
+export const getCreditArtists = asyncHandler(async (req, res) => {
+  if (!(await canEnterCreative(req.user))) { res.status(403); throw new Error('Only marketing can view content'); }
+  const q = String(req.query.q ?? '').trim().slice(0, 60);
+  const filter = { artistRole: { $in: ['artist', 'assistant'] }, status: { $ne: 'inactive' } };
+  if (q) {
+    const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    filter.$or = [{ name: rx }, { instagram: rx }];
+  }
+  const rows = await Employee.find(filter).select('name artistRole instagram profileImage isAssociate').sort({ name: 1 }).limit(200).lean();
+  res.json(rows.map((e) => ({ id: idOf(e), name: e.name, artistRole: e.artistRole ?? '', instagram: e.instagram ?? '', profileImage: e.profileImage ?? '', associate: !!e.isAssociate })));
 });
 
 // @route GET /api/content/stats — dashboard counters.

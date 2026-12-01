@@ -5,6 +5,8 @@ import SocialAccount from '../models/SocialAccount.js';
 import { isManagerOrAdmin } from './marketingEodController.js';
 import { IG_SYNC_DAYS, IG_SYNC_EVERY_HOURS, IG_SYNC_MAX_DAYS, igConfig, igDays } from '../utils/metaIg.js';
 import { MetaProblem } from '../services/metaGraph.js';
+import { STILL_RUNNING, answerSoon } from '../utils/answerSoon.js';
+import { handlesInCaption } from '../utils/instagramHandle.js';
 import { IgRefusal, addIgMedia, findIgAccounts, ignoreIgMedia, linkIgMedia, loadIgState, restoreIgMedia, runIgSync } from '../services/metaIgSync.js';
 
 // /api/meta/ig — the Instagram insights sync (behind login + the Marketing gate in routes/metaLeadRoutes.js). Anyone on the Marketing
@@ -56,7 +58,7 @@ export const getIgStatus = async (req, res) => {
     lastOkAt: s.lastOkAt ?? null,
     nextAutoAt: cfg.ready && s.autoSync !== false ? new Date((lastAt ?? new Date()).getTime() + IG_SYNC_EVERY_HOURS * 3600 * 1000) : null,
     syncedPosts: synced,
-    unmatched: (s.unmatched ?? []).map((u) => ({ mediaId: u.mediaId, username: u.username, brand: u.brand, contentType: u.contentType, caption: String(u.caption ?? '').slice(0, 300), permalink: u.permalink, at: u.at, metrics: u.metrics })),
+    unmatched: (s.unmatched ?? []).map((u) => ({ mediaId: u.mediaId, username: u.username, brand: u.brand, contentType: u.contentType, caption: String(u.caption ?? '').slice(0, 300), handles: handlesInCaption(u.caption).slice(0, 12), permalink: u.permalink, at: u.at, metrics: u.metrics })),
     ignored: s.ignored ?? [],
     postChoices: choices.map((p) => ({ id: String(p._id), title: p.title, brand: p.brand, contentType: p.contentType, status: p.status, scheduledDate: p.scheduledDate })),
   });
@@ -70,7 +72,8 @@ export const igSyncNow = async (req, res) => {
   const days = igDays(req.body?.days);
   if (days == null) return res.status(400).json({ message: `Choose 1 to ${IG_SYNC_MAX_DAYS} days.` });
   try {
-    const run = await runIgSync({ days, trigger: 'manual', actor: req.user });
+    const run = await answerSoon(runIgSync({ days, trigger: 'manual', actor: req.user }), 'Instagram sync');
+    if (run === STILL_RUNNING) return res.status(202).json({ running: true, message: 'Still syncing — the figures come in as it finishes.' });
     if (run.busy) return res.status(409).json({ message: 'A sync is already running. Try again in a minute.', code: 'busy' });
     res.json({ run: runView(run) });
   } catch (err) {

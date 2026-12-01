@@ -30,7 +30,7 @@ const bad = (res, message, status = 400) => {
   res.status(status);
   throw new Error(message);
 };
-const BOOKING_FIELDS = 'bookingNumber customerName service status selectedDates bookingDate serviceStart bookingItems.selectedDates assignedStaff.employeeId assignedStaff.artistName bookingItems.assignedStaff.employeeId bookingItems.assignedStaff.artistName contentCreationRequired';
+export const FOOTAGE_BOOKING_FIELDS = 'bookingNumber customerName service status selectedDates bookingDate serviceStart bookingItems.selectedDates assignedStaff.employeeId assignedStaff.artistName bookingItems.assignedStaff.employeeId bookingItems.assignedStaff.artistName contentCreationRequired';
 const MB = 1024 * 1024;
 
 const dropboxFailure = (res, e) => {
@@ -41,7 +41,7 @@ const dropboxFailure = (res, e) => {
 /** The booking, and what this person may do with its footage. */
 const access = async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.bookingId)) bad(res, 'That work was not found.', 404);
-  const booking = await Booking.findById(req.params.bookingId).select(BOOKING_FIELDS).lean();
+  const booking = await Booking.findById(req.params.bookingId).select(FOOTAGE_BOOKING_FIELDS).lean();
   if (!booking) bad(res, 'That work was not found.', 404);
   const marketing = await canEnterCreative(req.user); // Marketing, or the Creative Director
   const onTeam = isOnBookingTeam(booking, req.user?.employeeId);
@@ -252,14 +252,25 @@ export const checkUpload = asyncHandler(async (req, res) => {
   const a = await access(req, res);
   if (!dropboxEnabled()) bad(res, 'Dropbox is not connected on this server yet — paste the link instead.', 409);
   const day = dayOf(req, res, a.booking);
-  const rec = await recordFor(a.booking, day);
-  const path = rec.folderPath || footageFolderPath(dropboxRoot(), a.booking, day);
-  let entries;
+  let found = 0;
   try {
-    entries = await listFolder(path);
+    ({ found } = await syncWorkFolder(a.booking, day, req.user));
   } catch (e) {
     dropboxFailure(res, e);
   }
+  res.json({ ...(await bookingView(a.booking, req, a)), found });
+});
+
+/**
+ * Read a work day's Dropbox folder now (Dropbox connected): its files go on the day's record; the first time there are files the folder
+ * is shared, its link added (a raw asset in Marketing's library) and Marketing told — so nobody types the link. Used by "Check the
+ * upload" and by the artists' portfolio photo upload. [booking] with FOOTAGE_BOOKING_FIELDS. Throws DropboxProblem.
+ * → { rec, found, first }
+ */
+export const syncWorkFolder = async (booking, day, user) => {
+  const rec = await recordFor(booking, day);
+  const path = rec.folderPath || footageFolderPath(dropboxRoot(), booking, day);
+  const entries = await listFolder(path);
   const { files, totalBytes } = footageFiles(entries);
   // read before the new files are put on it: was nothing in?
   const wasWaiting = footageState(rec) === 'waiting';
@@ -271,23 +282,21 @@ export const checkUpload = asyncHandler(async (req, res) => {
   if (first) freshStart(rec);
   const shared = rec.links.find((l) => l.source === 'dropbox');
   if (files.length && !shared) {
-    let url;
-    try {
-      url = await sharedLinkFor(path);
-    } catch (e) {
-      dropboxFailure(res, e);
-    }
-    rec.links.push({ url, label: 'Dropbox folder', provider: 'dropbox', kind: 'folder', source: 'dropbox', addedBy: req.user._id, addedByName: req.user.name ?? '' });
+    const url = await sharedLinkFor(path);
+    rec.links.push({ url, label: 'Dropbox folder', provider: 'dropbox', kind: 'folder', source: 'dropbox', addedBy: user?._id ?? null, addedByName: user?.name ?? '' });
     await rec.save();
     const link = rec.links[rec.links.length - 1];
-    link.assetId = await assetFor(rec, link, a.booking, req.user, { sizeMb: totalBytes / MB });
+    link.assetId = await assetFor(rec, link, booking, user, { sizeMb: totalBytes / MB });
   } else if (shared?.assetId) {
     await MarketingAsset.updateOne({ _id: shared.assetId }, { $set: { sizeMb: Math.round((totalBytes / MB) * 10) / 10 } });
   }
   await rec.save();
-  if (first) await tellMarketing(rec, a.booking, req.user.name);
-  res.json({ ...(await bookingView(a.booking, req, a)), found: files.length });
-});
+  if (first) await tellMarketing(rec, booking, user?.name);
+  return { rec, found: files.length, first };
+};
+
+/** The day's record, made (not saved) when there is none yet — for the portfolio's photo upload, which needs the folder's path. */
+export const footageRecordFor = (booking, day) => recordFor(booking, day);
 
 // ── Marketing ──────────────────────────────────────────────────────────────────
 
@@ -315,7 +324,7 @@ export const getInbox = asyncHandler(async (req, res) => {
       { $or: [{ selectedDates: { $gte: from, $lte: today } }, { 'bookingItems.selectedDates': { $gte: from, $lte: today } }, { bookingDate: { $gte: istStart(from), $lte: istEnd(today) } }] },
     ],
   })
-    .select(BOOKING_FIELDS)
+    .select(FOOTAGE_BOOKING_FIELDS)
     .limit(500)
     .lean();
   const recentIds = recent.map((b) => b._id);

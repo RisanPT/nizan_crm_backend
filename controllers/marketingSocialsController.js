@@ -19,6 +19,7 @@ import * as T from '../utils/marketingTeamStats.js';
 import { withBrands } from '../services/marketingLeadReportData.js';
 import { parseAssetSearch, assetClauses, combineClauses, rankAssets, termRegex } from '../utils/assetSearch.js';
 import { cleanKeywords, keywordAsStored, normalizeKeyword, renameKeyword, applyKeywordChange, rankKeywordSuggestions, MAX_KEYWORDS } from '../utils/assetKeywords.js';
+import { creditQuietly } from '../services/postCredit.js';
 import { workOfAssets, workClauses, workFacets, LINKED } from '../services/workQuality.js';
 
 // The Socials module — Overview, Content Calendar, Content & Assets, Publishing & Accounts, Performance, Reports & Insights
@@ -97,6 +98,10 @@ const shapeItem = (it) => ({
   metricsSyncedAt: it.metricsSyncedAt ?? null,
   assetId: it.assetId ? idOf(it.assetId) : null,
   shootId: it.shootId ? idOf(it.shootId) : null,
+  // whose work it is (the artists' portfolio — utils/postCredit.js): names come from GET /api/content/:id/credit
+  bookingId: it.bookingId ? idOf(it.bookingId) : null,
+  artistIds: (it.artistIds ?? []).map(idOf),
+  creditSource: it.creditSource ?? '',
 });
 
 // ── Overview ──────────────────────────────────────────────────────────────────
@@ -501,7 +506,7 @@ export const updateAsset = asyncHandler(async (req, res) => {
   const manager = canManageCreative(req.user);
   if (!manager && v.value.stage && ['approved', 'rejected'].includes(v.value.stage) && v.value.stage !== asset.stage) bad(res, 'Only a Marketing Manager or the Creative Director can approve or reject an asset.', 403);
   if (!manager && v.value.isFinal !== undefined && v.value.isFinal !== !!asset.isFinal) bad(res, MANAGER_ONLY_ASSET, 403);
-  const before = { stage: asset.stage, isFinal: asset.isFinal, approvedAt: asset.approvedAt, shootId: asset.shootId ? idOf(asset.shootId) : null };
+  const before = { stage: asset.stage, isFinal: asset.isFinal, approvedAt: asset.approvedAt, shootId: asset.shootId ? idOf(asset.shootId) : null, bookingId: idOf(asset.bookingId) };
   let fields = { ...v.value };
   await checkAssetBooking(res, fields.bookingId);
   // a new file behind an approved (or final) asset is not what was approved: it goes back for review unless a manager changed it
@@ -517,6 +522,8 @@ export const updateAsset = asyncHandler(async (req, res) => {
   await asset.save();
   // the posts made from it follow it to its new shoot
   if ((shootId ?? null) !== before.shootId) await ContentItem.updateMany({ assetId: asset._id }, { $set: { shootId: shootId ?? null } });
+  // a new work (or shoot) behind it: the posts made from it are credited to that work's artists now (the artists' portfolio)
+  if ((shootId ?? null) !== before.shootId || idOf(asset.bookingId) !== before.bookingId) await creditQuietly('an asset change', { assetId: asset._id });
   const works = await workOfAssets([asset.toObject()]);
   res.json(assetShape(asset.toObject(), await uploaderNames([asset]), works.get(idOf(asset)) ?? null));
 });

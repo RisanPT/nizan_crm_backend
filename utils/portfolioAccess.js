@@ -1,0 +1,25 @@
+// WHO is in the artists' portfolio and who may judge their work (pure — tests/portfolioAccess.test.js).
+//   - a portfolio artist: a login with the `artist` role (artists and assistants) linked to her Employee record;
+//   - "her work": a booking she is on — the whole booking or one of its packages — never as its driver (teamOfBooking leaves
+//     drivers out; utils/crmCare.js isOnBookingTeam counts them, which is right for the care calls but not for a portfolio);
+//   - the reviewers above the artists: the Artist Head (role or flag), the Creative Director (flag) and management.
+import { teamOfBooking } from './workReview.js';
+import { isArtistHead } from './allocationAccess.js';
+
+const lc = (v) => String(v ?? '').trim().toLowerCase();
+const idOf = (v) => (v == null ? '' : String(v._id ?? v));
+
+/** An artist (or assistant) with her own portfolio: the `artist` role and a linked Employee. */
+export const isPortfolioArtist = (u) => lc(u?.role) === 'artist' && !!idOf(u?.employeeId);
+
+/** Is [employeeId] one of the artists on [booking] (booking-level or a package; drivers never count)? */
+export const isWorkArtist = (booking, employeeId) => {
+  const id = idOf(employeeId);
+  return !!id && teamOfBooking(booking).some((m) => m.id === id);
+};
+
+/** May write the Artist Head's review of an artist's work, and read the reviews artists write of each other. */
+export const canHeadReview = (u) => ['admin', 'manager'].includes(lc(u?.role)) || isArtistHead(u) || u?.creativeDirector === true;
+
+/** May open the portfolio screens at all: the artists themselves and the reviewers above them. */
+export const canOpenPortfolio = (u) => isPortfolioArtist(u) || canHeadReview(u);

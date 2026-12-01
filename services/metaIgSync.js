@@ -24,18 +24,25 @@ import {
   IG_UNMATCHED_MAX,
   contentTypeOf,
   hashtagsOf,
+  igShortcode,
   igConfig,
   igSyncDue,
   igTime,
   insightValues,
   istDayOf,
   matchMedia,
+  knownMetricKeys,
   mediaMetrics,
   titleFromCaption,
 } from '../utils/metaIg.js';
+import { mediaTypeOf, pictureOf } from '../utils/postCredit.js';
+import { creditQuietly } from './postCredit.js';
 
 const RUN_STALE_MS = 30 * 60 * 1000;
 const STOPS_THE_RUN = new Set(['token', 'rate_limit', 'unreachable', 'meta_down']); // one post's refusal never does
+// …but a missing right on the insights is the account's, not one post's (e.g. instagram_manage_insights not granted yet): every post
+// would come back empty, so the run stops and says which rights to give — it never writes the posts' figures as gaps
+const STOPS_INSIGHTS = new Set([...STOPS_THE_RUN, 'permission']);
 const SAVE_FAILED = { code: 'save_failed', retry: true, text: 'The figures could not be saved in the CRM. Try again.' };
 const escapeRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -59,12 +66,12 @@ const insightsOf = async (cfg, mediaId) => {
   try {
     return { values: insightValues(await graphGet(cfg, `${mediaId}/insights`, { metric: IG_METRICS }, cfg.token)), gap: false };
   } catch (e) {
-    if (STOPS_THE_RUN.has(e.problem?.code)) throw e;
+    if (STOPS_INSIGHTS.has(e.problem?.code)) throw e;
   }
   try {
     return { values: insightValues(await graphGet(cfg, `${mediaId}/insights`, { metric: IG_METRICS_FALLBACK }, cfg.token)), gap: true };
   } catch (e) {
-    if (STOPS_THE_RUN.has(e.problem?.code)) throw e;
+    if (STOPS_INSIGHTS.has(e.problem?.code)) throw e;
     return { values: {}, gap: true };
   }
 };
@@ -84,7 +91,7 @@ const readAccount = async (cfg, account, since) => {
         continue;
       }
       if (contentTypeOf(m) === 'story') continue;
-      media.push({ ...m, id: String(m.id), at, brand: account.brand, accountId: account.id, username: String(profile.username ?? '') });
+      media.push({ ...m, id: String(m.id), at, brand: account.brand, accountId: account.id, username: String(profile.username ?? ''), pictureUrl: pictureOf(m), mediaType: mediaTypeOf(m) });
     }
     const next = body.paging?.next;
     if (older || !next || !isGraphUrl(next)) break;
@@ -95,6 +102,7 @@ const readAccount = async (cfg, account, since) => {
     const { values, gap } = await insightsOf(cfg, m.id);
     if (gap) gaps += 1;
     m.metrics = mediaMetrics(m, values);
+    if (gap) m.knownMetrics = knownMetricKeys(m, values); // a linked post keeps what it has for the figures Meta did not give
   }
   return { profile, media, gaps };
 };
@@ -102,34 +110,35 @@ const readAccount = async (cfg, account, since) => {
 /** The Socials account of an Instagram account: by Instagram's id, else brand + handle; added when there is none. */
 const writeAccount = async (account, profile, now) => {
   const username = String(profile.username ?? '').trim().replace(/^@/, '');
-  const followers = Math.max(0, Math.round(Number(profile.followers_count) || 0));
+  // a profile answer without followers_count (a right missing, Meta leaving it out) keeps the figure and history the account has
+  const known = profile.followers_count != null && Number.isFinite(Number(profile.followers_count));
+  const followers = known ? Math.max(0, Math.round(Number(profile.followers_count))) : null;
   let acc = await SocialAccount.findOne({ igUserId: account.id });
   if (!acc && username) acc = await SocialAccount.findOne({ platform: 'instagram', brand: account.brand, handle: new RegExp(`^@?${escapeRx(username)}$`, 'i') });
   if (!acc) acc = new SocialAccount({ brand: account.brand, platform: 'instagram', handle: username || account.id });
   const today = istDayOf(now);
-  acc.set({ igUserId: account.id, status: 'connected', followers, syncedAt: now });
-  acc.history = [...(acc.history ?? []).filter((h) => h.day !== today), { day: today, followers }].slice(-400);
+  acc.set({ igUserId: account.id, status: 'connected', syncedAt: now, ...(known ? { followers } : {}) });
+  if (known) acc.history = [...(acc.history ?? []).filter((h) => h.day !== today), { day: today, followers }].slice(-400);
   await acc.save();
 };
 
-const figures = (metrics) => ({
-  'metrics.reach': metrics.reach ?? 0,
-  'metrics.views': metrics.views ?? 0,
-  'metrics.likes': metrics.likes ?? 0,
-  'metrics.comments': metrics.comments ?? 0,
-  'metrics.shares': metrics.shares ?? 0,
-  'metrics.saves': metrics.saves ?? 0,
-});
+const FIGURES = ['reach', 'views', 'likes', 'comments', 'shares', 'saves'];
+/** The figures written over a linked post: all six, or — for a gap — only those Meta gave ([known]). */
+const figures = (metrics, known = null) =>
+  Object.fromEntries(FIGURES.filter((k) => !known || known.includes(k)).map((k) => [`metrics.${k}`, metrics[k] ?? 0]));
 
 /** A Socials post becomes (or stays) this Instagram post: its figures, and — when missing — its link, published state and day. */
 const linkSet = (post, m, now) => ({
   igMediaId: m.id ?? m.mediaId,
   metricsSource: 'instagram',
   metricsSyncedAt: now,
-  ...figures(m.metrics ?? {}),
+  ...figures(m.metrics ?? {}, m.knownMetrics ?? null),
   ...(post.permalink ? {} : { permalink: m.permalink ?? '' }),
   ...(post.status === 'published' ? {} : { status: 'published' }),
   ...(post.publishedDate ? {} : { publishedDate: m.at }),
+  // the picture as Instagram gives it now (its links expire — the portfolio keeps a copy: services/portfolioThumbs.js) and the kind
+  ...((m.pictureUrl ?? m.thumbUrl) ? { igPictureUrl: m.pictureUrl ?? m.thumbUrl } : {}),
+  ...(m.mediaType ? { mediaType: m.mediaType } : {}),
 });
 
 /** Write the posts read. → { updated, linked, unmatched: [media] } */
@@ -168,8 +177,11 @@ const unmatchedEntry = (m) => ({
   contentType: contentTypeOf(m),
   caption: String(m.caption ?? '').slice(0, 2200),
   permalink: String(m.permalink ?? ''),
+  thumbUrl: m.pictureUrl ?? '',
+  mediaType: m.mediaType ?? '',
   at: m.at,
   metrics: m.metrics,
+  ...(m.knownMetrics ? { knownMetrics: m.knownMetrics } : {}),
 });
 
 /**
@@ -202,6 +214,8 @@ export const runIgSync = async ({ days = IG_SYNC_DAYS, trigger = 'manual', actor
 
     Object.assign(lastRun, { ok: true, doneAt: new Date(), media: media.length, updated: w.updated, linked: w.linked, unmatched: unmatched.length, gaps: read.reduce((t, r) => t + r.gaps, 0) });
     await MetaIgSync.updateOne({ key: 'ig' }, { $set: { lastRun, lastOkAt: lastRun.doneAt, unmatched, running: false, runningSince: null } });
+    // whose work each post is (the artists' portfolio), and a kept copy of its picture — never fails the sync
+    if (media.length) await creditQuietly('the Instagram sync', { igMediaId: { $in: media.map((m) => m.id) } });
     return lastRun;
   } catch (err) {
     const p = err instanceof MetaProblem ? withIgWords(err.problem) : SAVE_FAILED;
@@ -232,6 +246,20 @@ export const addIgMedia = async ({ mediaIds, actor }) => {
   let added = 0;
   for (const e of entries) {
     if (await ContentItem.exists({ igMediaId: e.mediaId })) continue;
+    // a Socials post already carrying this post's link (typed another way: /p/ for /reel/, the account name in it…) IS this post —
+    // it gets linked rather than a second, published copy made beside it
+    const code = igShortcode(e.permalink);
+    const typed = code
+      ? await ContentItem.find({ platform: 'instagram', igMediaId: { $in: ['', null] }, permalink: { $regex: `/(?:p|reel|reels|tv)/${escapeRx(code)}(?:[/?#]|$)` } })
+          .select('title platform status permalink igMediaId publishedDate')
+          .limit(2)
+          .lean()
+      : [];
+    if (typed.length === 1) {
+      await ContentItem.updateOne({ _id: typed[0]._id }, { $set: linkSet(typed[0], { ...e, id: e.mediaId }, now) });
+      added += 1;
+      continue;
+    }
     await ContentItem.create({
       title: titleFromCaption(e.caption, e.at),
       caption: e.caption,
@@ -244,6 +272,8 @@ export const addIgMedia = async ({ mediaIds, actor }) => {
       publishedDate: e.at,
       permalink: e.permalink,
       igMediaId: e.mediaId,
+      igPictureUrl: e.thumbUrl || '',
+      mediaType: e.mediaType || '',
       metrics: { reach: e.metrics?.reach ?? 0, views: e.metrics?.views ?? 0, likes: e.metrics?.likes ?? 0, comments: e.metrics?.comments ?? 0, shares: e.metrics?.shares ?? 0, saves: e.metrics?.saves ?? 0 },
       metricsSource: 'instagram',
       metricsSyncedAt: now,
@@ -252,6 +282,7 @@ export const addIgMedia = async ({ mediaIds, actor }) => {
     added += 1;
   }
   await forget(entries.map((e) => e.mediaId));
+  await creditQuietly('adding Instagram posts', { igMediaId: { $in: entries.map((e) => e.mediaId) } });
   return added;
 };
 
@@ -267,6 +298,7 @@ export const linkIgMedia = async ({ mediaId, contentId }) => {
   if (await ContentItem.exists({ igMediaId: mediaId, _id: { $ne: post._id } })) throw new IgRefusal(409, 'Another post is already linked to this Instagram post.');
   await ContentItem.updateOne({ _id: post._id }, { $set: linkSet(post, { ...e, id: e.mediaId }, new Date()) });
   await forget([mediaId]);
+  await creditQuietly('linking an Instagram post', { _id: post._id });
 };
 
 export const ignoreIgMedia = (mediaId) => MetaIgSync.updateOne({ key: 'ig' }, { $pull: { unmatched: { mediaId } }, $addToSet: { ignored: mediaId } });

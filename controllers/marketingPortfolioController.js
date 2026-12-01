@@ -20,6 +20,7 @@ import { cleanShootInput, defaultMilestoneDates } from '../utils/marketingPortfo
 import * as P from '../utils/marketingPortfolioStats.js';
 import * as T from '../utils/marketingTeamStats.js';
 import { shootFromLogs, syncShootFromLogs } from '../services/marketingShootSync.js';
+import { creditQuietly } from '../services/postCredit.js';
 
 // The Creative Portfolio — Shoot Planner, Production Calendar, Shoot Reports (the Gallery reads the shared asset library in the Socials
 // controller). Routes: routes/marketingPortfolioRoutes.js, /api/marketing/portfolio. Every number is defined in
@@ -239,6 +240,7 @@ export const updateShoot = asyncHandler(async (req, res) => {
   if (!v.ok) bad(res, v.message);
   const { milestoneDates, crew, ...fields } = v.value;
   await checkBooking(res, fields.bookingId);
+  const oldBooking = shoot.bookingId ? String(shoot.bookingId) : '';
   const oldDay = shoot.shootDate;
   const moved = !!fields.shootDate && fields.shootDate !== oldDay;
   if (moved) shoot.rescheduleCount = (shoot.rescheduleCount ?? 0) + 1;
@@ -257,6 +259,8 @@ export const updateShoot = asyncHandler(async (req, res) => {
   const next = shootFromLogs(shoot.toObject(), logs);
   shoot.milestones = next.milestones;
   await shoot.save();
+  // the shoot now covers another work: its posts are credited to that work's artists (the artists' portfolio)
+  if ((shoot.bookingId ? String(shoot.bookingId) : '') !== oldBooking) await creditQuietly('a shoot change', { shootId: shoot._id });
   res.json(summary(shoot.toObject()));
 });
 

@@ -204,3 +204,45 @@ export const fetchSharedLinkFile = async (url, path, { range = null, signal = nu
     clearTimeout(timer);
   }
 };
+
+// ── files the CRM puts in / hands out (the artists' portfolio) ───────────────
+
+/**
+ * Put [bytes] at [path] in the company Dropbox (a name already taken gets " (1)" — nothing is overwritten) → the saved file's
+ * { name, path, size }. Uses files.content.write.
+ */
+export const uploadFile = async (path, bytes) => {
+  const t = await accessToken();
+  let res;
+  try {
+    res = await fetchImpl(`${contentBase()}/2/files/upload`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${t}`, 'content-type': 'application/octet-stream', 'dropbox-api-arg': headerJson({ path, mode: 'add', autorename: true, mute: true }) },
+      body: bytes,
+    });
+  } catch {
+    throw new DropboxProblem('Dropbox could not be reached just now. Try again in a minute.', { code: 'network' });
+  }
+  const text = await res.text();
+  let json = {};
+  try {
+    json = text ? JSON.parse(text) : {};
+  } catch {
+    json = { error_summary: text };
+  }
+  if (res.ok) return { name: String(json.name ?? ''), path: String(json.path_display ?? path), size: Number(json.size) || 0 };
+  if (res.status === 401) {
+    const scope = missingScopeOf(json);
+    if (scope) throw new DropboxProblem(missingScopeMessage(scope), { code: 'scope' });
+    token = null;
+    throw new DropboxProblem('Dropbox refused the CRM\'s key. Ask IT to reconnect Dropbox.', { code: 'auth' });
+  }
+  if (res.status === 429) throw new DropboxProblem('Dropbox asks to slow down. Try again in a minute.', { status: 429, code: 'rate' });
+  throw new DropboxProblem(`Dropbox could not save the photo (${json.error_summary || `HTTP ${res.status}`}).`, { code: 'upload' });
+};
+
+/** A short-lived (4 hours) direct link to the file at [path] — handed out only for files the person may see. '' when Dropbox has none. */
+export const temporaryLink = async (path) => {
+  const r = await dropboxRpc('files/get_temporary_link', { path });
+  return r.error ? '' : String(r.link ?? '');
+};
