@@ -11,6 +11,7 @@ import TimeboxIgnoredEmployee from '../models/TimeboxIgnoredEmployee.js';
 import { redactEmployee, isSelfServiceOnly } from '../utils/hrAccess.js';
 import { getHrScope } from '../utils/hrDeptScope.js';
 import { logChange, snapshot } from '../utils/audit.js';
+import { authorizeUserChange } from '../utils/userAccess.js';
 
 // Employee fields tracked in the HR change log (pay, bank, IDs, job facts).
 const EMPLOYEE_AUDIT_FIELDS = [
@@ -91,8 +92,17 @@ export const deleteBlockedMessage = ({ name, hasLogin, reportCount, headOf }) =>
   if (reportCount > 0) reasons.push(`is the reporting manager of ${reportCount} staff`);
   if (headOf && headOf.length) reasons.push(`is head of ${headOf.join(', ')}`);
   if (!reasons.length) return null;
-  return `${name || 'This employee'} ${reasons.join(' and ')}. Mark them Inactive or use Offboarding instead of deleting.`;
+  // 2026-12-02: the old text said "use Offboarding instead", but neither Inactive nor
+  // Offboarding removed the link, so delete stayed blocked for good. Leavers can now be
+  // deleted (their links are cleaned up first) — this message is for ACTIVE staff only.
+  return `${name || 'This employee'} ${reasons.join(' and ')}. Mark them Inactive or complete Offboarding first, then delete.`;
 };
+
+/// Has this employee left (Inactive, or Offboarding completed)? Only leavers
+/// can be deleted when they still have a login / reports / a department.
+export const hasLeft = (employee) =>
+  String(employee?.status || '').toLowerCase() === 'inactive' ||
+  String(employee?.employmentStatus || '').toLowerCase() === 'exited';
 
 /// 409 message when a Timebox id is already linked to another employee, else null.
 const timeboxTakenMessage = async (tbId, selfId = null) => {
@@ -685,20 +695,59 @@ export const deleteEmployee = async (req, res) => {
       return res.status(404).json({ message: 'Employee not found' });
     }
 
-    // Never leave a working login or dangling references behind: people with a
-    // login, direct reports or a department to head are offboarded, not deleted.
-    const [login, reportCount, headedDepts] = await Promise.all([
-      User.exists({ employeeId: employee._id }),
-      Employee.countDocuments({ reportingManagerId: employee._id }),
+    // Never leave a working login or dangling references behind. ACTIVE staff with a
+    // login, direct reports or a department to head can't be deleted. Since 2026-12-02 a
+    // LEAVER (Inactive / offboarded) can: their switched-off login is removed, their
+    // reports move up to their own manager and departments they headed get no head.
+    // `?preview=true` only describes that, changing nothing (the app's confirm dialog).
+    const preview = String(req.query?.preview || '') === 'true';
+    const [logins, reports, headedDepts] = await Promise.all([
+      User.find({ employeeId: employee._id }).select('name email role active').lean(),
+      Employee.find({ reportingManagerId: employee._id }).select('name').lean(),
       Department.find({ head: employee._id }).select('name').lean(),
     ]);
-    const blocked = deleteBlockedMessage({
-      name: employee.name,
-      hasLogin: Boolean(login),
-      reportCount,
-      headOf: (headedDepts || []).map((d) => d.name),
-    });
-    if (blocked) return res.status(409).json({ message: blocked });
+    const headOf = (headedDepts || []).map((d) => d.name);
+    const linked = Boolean(logins.length || reports.length || headOf.length);
+
+    let refusal = null;
+    if (linked && !hasLeft(employee)) {
+      refusal = deleteBlockedMessage({ name: employee.name, hasLogin: logins.length > 0, reportCount: reports.length, headOf });
+    } else if (logins.some((u) => String(u.role || '').toLowerCase() === 'admin')) {
+      // The admin login is never removed from here (the business must not be locked out).
+      refusal = `${employee.name || 'This employee'} is linked to an administrator login, so the record can't be deleted.`;
+    } else if (logins.some((u) => u.active !== false)) {
+      refusal = `${employee.name || 'This employee'} still has a CRM login that is switched on. Turn it off in Settings → Users first, then delete.`;
+    } else {
+      // Removing a login follows the same rules as deleting it in Settings → Users.
+      for (const u of logins) {
+        const verdict = authorizeUserChange(req.user, u);
+        if (!verdict.ok) { refusal = `${verdict.message} (${employee.name || 'this employee'}'s CRM login)`; break; }
+      }
+    }
+
+    const manager = reports.length && employee.reportingManagerId
+      ? await Employee.findById(employee.reportingManagerId).select('name').lean()
+      : null;
+    if (preview) {
+      return res.json({
+        canDelete: !refusal,
+        message: refusal,
+        loginsRemoved: logins.map((u) => u.email || u.name || 'login'),
+        reportsMoved: reports.length,
+        newManager: manager?.name || null,
+        departmentsCleared: headOf,
+      });
+    }
+    if (refusal) return res.status(409).json({ message: refusal });
+
+    if (reports.length) {
+      await Employee.updateMany(
+        { reportingManagerId: employee._id },
+        { $set: { reportingManagerId: manager ? manager._id : null } },
+      );
+    }
+    if (headOf.length) await Department.updateMany({ head: employee._id }, { $set: { head: null } });
+    if (logins.length) await User.deleteMany({ _id: { $in: logins.map((u) => u._id) }, role: { $ne: 'admin' } });
 
     // A Timebox-linked person HR deletes must not be re-imported by the sync.
     if (employee.timeboxEmployeeId != null) {
