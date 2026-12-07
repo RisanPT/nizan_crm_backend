@@ -166,11 +166,11 @@ test('M5 deleting a Timebox-linked employee records them so the sync skips them'
   stub(Employee, 'findById', async () => ({ _id: 'e9', name: 'Gone', email: 'g@x.in', timeboxEmployeeId: 9, deleteOne: async () => { removed++; } }));
   stub(TimeboxIgnoredEmployee, 'updateOne', async (f, u, o) => { recorded = { f, u, o }; });
   // No login, no direct reports, heads no department: the delete is allowed.
-  stub(User, 'exists', async () => null);
-  stub(Employee, 'countDocuments', async () => 0);
+  stub(User, 'find', () => q([]));
+  stub(Employee, 'find', () => q([]));
   stub(Department, 'find', () => q([]));
   const res = mockRes();
-  await deleteEmployee({ params: { id: 'e9' }, user: { _id: 'u1' } }, res);
+  await deleteEmployee({ params: { id: 'e9' }, query: {}, user: { _id: 'u1' } }, res);
   assert.equal(removed, 1);
   assert.deepEqual(recorded.f, { timeboxEmployeeId: 9 });
   assert.equal(recorded.o.upsert, true);

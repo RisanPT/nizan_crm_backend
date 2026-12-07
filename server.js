@@ -79,6 +79,7 @@ import reviewRoutes from './routes/reviewRoutes.js';
 import clientAuthRoutes from './routes/clientAuthRoutes.js';
 import clientRoutes from './routes/clientRoutes.js';
 import chatRoutes from './routes/chatRoutes.js';
+import mailRoutes from './routes/mailRoutes.js';
 import staffClientRoutes from './routes/staffClientRoutes.js';
 import crmRoutes from './routes/crmRoutes.js';
 import allocationRoutes from './routes/allocationRoutes.js';
@@ -249,6 +250,8 @@ app.options('*', cors());
 app.use('/api/fleet/gps-km', express.json({ limit: '4mb' }), gpsKmRoutes);
 // Meta Lead Ads webhook: Meta signs the RAW body, so it is read as bytes here, before the JSON parser. No login (Meta calls it).
 app.use('/api/meta/webhook', express.raw({ type: () => true, limit: '1mb' }), metaWebhookRoutes);
+// Internal mail: a long formatted mail can pass the 100 kb default, so it gets its own limit (routes are mounted below).
+app.use('/api/mail', express.json({ limit: '1mb' }));
 app.use(express.json());
 
 // Routes
@@ -367,6 +370,7 @@ app.use('/api/reviews', reviewRoutes);                // Post-service client rev
 app.use('/api/client/auth', clientAuthRoutes);        // Client app: phone-OTP / magic-link login (public)
 app.use('/api/client', clientRoutes);                 // Client app: my-profile / my-bookings (protectClient)
 app.use('/api/chat', chatRoutes);                     // Concierge chat (client + staff)
+app.use('/api/mail', mailRoutes);                     // Internal staff-to-staff mail (Gmail-style, never leaves the CRM)
 app.use('/api/app-clients', staffClientRoutes);       // Staff: view bridal app clients (brides)
 app.use('/api/meta', metaLeadRoutes);                  // Meta: Lead Ads (who gets leads, missed-lead check) + the ad spend sync (/ads); the webhook is above
 app.use('/api/allocation', allocationRoutes);          // smart booking allocation: suggestions, confirm, the Allocation Board, extras

@@ -19,6 +19,8 @@ const taskSchema = new mongoose.Schema(
     owner: { type: String, default: '' },
     dueDate: { type: Date, default: null },
     note: { type: String, default: '' },
+    // Ticking this step assigns the department's orientation plan (2026-12-02).
+    assignsOrientation: { type: Boolean, default: false },
   },
   { _id: false }
 );
@@ -37,6 +39,9 @@ const onboardingSchema = new mongoose.Schema(
     completedOn: { type: Date, default: null },
     status: { type: String, enum: ONBOARDING_STATUSES, default: 'in_progress' },
     tasks: { type: [taskSchema], default: [] },
+    // Seeded from an HR-editable template (2026-12-02): the orientation step is
+    // the flagged one. Older rows match the step by its title instead.
+    fromTemplate: { type: Boolean, default: false },
     documents: {
       type: [
         {

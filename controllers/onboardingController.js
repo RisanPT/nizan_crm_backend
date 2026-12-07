@@ -1,8 +1,19 @@
 import asyncHandler from 'express-async-handler';
-import Onboarding, { DEFAULT_ONBOARDING_TASKS } from '../models/Onboarding.js';
+import Onboarding from '../models/Onboarding.js';
 import Employee from '../models/Employee.js';
 import Candidate from '../models/Candidate.js';
-import { getHrScope, assertEmployeeInScope } from '../utils/hrDeptScope.js';
+import OnboardingTemplate from '../models/OnboardingTemplate.js';
+import OrientationAssignment from '../models/OrientationAssignment.js';
+import { getHrScope, assertEmployeeInScope, isHrWide } from '../utils/hrDeptScope.js';
+import {
+  onboardingSeed,
+  cleanTemplateBody,
+  deptKeyOf,
+  BUILT_IN_TASKS,
+  BUILT_IN_DOCUMENTS,
+  orientationTaskIndex,
+} from '../utils/onboardingTemplates.js';
+import { ensureOrientationForEmployee } from '../utils/orientationAssign.js';
 
 // Dept heads only manage onboarding for their own department; these keys
 // (plus admin/manager/staff/HR head) grant company-wide access.
@@ -61,6 +72,7 @@ const cleanTasks = (tasks) =>
       owner: String(t.owner || '').trim(),
       dueDate: t.dueDate ? new Date(t.dueDate) : null,
       note: String(t.note || '').trim(),
+      assignsOrientation: t.assignsOrientation === true,
     }));
 
 const cleanDocuments = (docs) =>
@@ -84,7 +96,22 @@ const getOnboardings = asyncHandler(async (req, res) => {
   if (req.query.status && req.query.status !== 'all') filter.status = req.query.status;
   filter = { ...filter, ...(await onboardingScopeFilter(req)) };
   const rows = await Onboarding.find(filter).populate(empPopulate).sort({ createdAt: -1 }).limit(300);
-  res.json(rows);
+  // Each new hire's orientation progress for the board (2026-12-02).
+  const empIds = rows.map((r) => r.employeeId?._id || r.employeeId).filter(Boolean);
+  const orientations = empIds.length
+    ? await OrientationAssignment.find({ employeeId: { $in: empIds } })
+      .select('employeeId roleTitle status days.signedOff createdAt').sort({ createdAt: -1 }).lean()
+    : [];
+  const latest = new Map();
+  for (const a of orientations) if (!latest.has(String(a.employeeId))) latest.set(String(a.employeeId), a);
+  res.json(rows.map((r) => {
+    const o = typeof r.toObject === 'function' ? r.toObject() : { ...r };
+    const a = latest.get(String(r.employeeId?._id || r.employeeId || ''));
+    o.orientation = a
+      ? { roleTitle: a.roleTitle, status: a.status, signedDays: (a.days || []).filter((d) => d.signedOff).length, totalDays: (a.days || []).length }
+      : null;
+    return o;
+  }));
 });
 
 const createOnboarding = asyncHandler(async (req, res) => {
@@ -100,25 +127,21 @@ const createOnboarding = asyncHandler(async (req, res) => {
     throw new Error(`${employee.name || 'This employee'} already has an open onboarding`);
   }
 
-  const tasks = Array.isArray(req.body.tasks) && req.body.tasks.length
-    ? cleanTasks(req.body.tasks)
-    : DEFAULT_ONBOARDING_TASKS.map((t) => ({ title: t, done: false }));
-
+  // HR's template for the department → their default → built-in (2026-12-02).
+  const department = req.body.department || employee.department || '';
+  const seed = await onboardingSeed(department, { employeeName: employee.name });
+  const ownTasks = Array.isArray(req.body.tasks) && req.body.tasks.length;
+  const tasks = ownTasks ? cleanTasks(req.body.tasks) : seed.tasks;
   const documents = Array.isArray(req.body.documents) && req.body.documents.length
     ? cleanDocuments(req.body.documents)
-    : [
-        { name: 'Signed offer letter', owner: employee.name, required: true, status: 'Pending' },
-        { name: 'Aadhaar & PAN', owner: employee.name, required: true, status: 'Pending' },
-        { name: 'Bank account proof', owner: employee.name, required: true, status: 'Pending' },
-        { name: 'Previous experience letter', owner: employee.name, required: false, status: 'Pending' },
-        { name: 'Education certificates', owner: employee.name, required: true, status: 'Pending' },
-      ];
+    : seed.documents;
 
   const row = await Onboarding.create({
     employeeId,
     employeeName: employee.name,
-    department: req.body.department || employee.department || '',
+    department,
     role: req.body.role || employee.role || '',
+    fromTemplate: !ownTasks,
     joiningDate: req.body.joiningDate ? new Date(req.body.joiningDate) : new Date(Date.now() + 14 * 86400000),
     tasks,
     documents,
@@ -133,7 +156,16 @@ const updateOnboarding = asyncHandler(async (req, res) => {
   const row = await Onboarding.findById(req.params.id);
   if (!row) { res.status(404); throw new Error('Onboarding not found'); }
   await assertOnboardingInScope(req, res, row);
-  if (Array.isArray(req.body.tasks)) row.tasks = cleanTasks(req.body.tasks);
+  // C (2026-12-02): ticking the orientation step assigns the department's plan.
+  const stepIdx = orientationTaskIndex(row.tasks, row.fromTemplate);
+  const stepWasDone = stepIdx >= 0 && row.tasks[stepIdx]?.done === true;
+  if (Array.isArray(req.body.tasks)) {
+    const next = cleanTasks(req.body.tasks);
+    // An older app doesn't send the flag: keep it on the step with the same title.
+    const flagged = new Set(row.tasks.filter((t) => t.assignsOrientation).map((t) => t.title));
+    for (const t of next) if (!t.assignsOrientation && flagged.has(t.title)) t.assignsOrientation = true;
+    row.tasks = next;
+  }
   if (Array.isArray(req.body.documents)) row.documents = cleanDocuments(req.body.documents);
   if (req.body.role !== undefined) row.role = String(req.body.role).trim();
   if (req.body.department !== undefined) row.department = String(req.body.department).trim();
@@ -153,8 +185,68 @@ const updateOnboarding = asyncHandler(async (req, res) => {
     row.completedOn = null;
   }
   await row.save();
+
+  let orientationNote = null;
+  const newIdx = orientationTaskIndex(row.tasks, row.fromTemplate);
+  if (newIdx >= 0 && row.tasks[newIdx]?.done === true && !stepWasDone) {
+    try {
+      const r = await ensureOrientationForEmployee(row.employeeId, { roleHint: row.role, userId: req.user?._id || null });
+      orientationNote = r.message;
+    } catch (err) {
+      console.warn('[Onboarding] orientation assign failed:', err?.message || err);
+      orientationNote = 'The orientation could not be assigned automatically. Assign it in Training & LMS.';
+    }
+  }
   await row.populate(empPopulate);
+  res.json({ ...row.toObject(), orientationNote });
+});
+
+// ── Templates (2026-12-02) ───────────────────────────────────────────────────
+// HR edits the default template and optional per-department templates. Only
+// new onboardings use them; running ones keep their own checklist.
+
+const assertTemplateEditor = async (req, res) => {
+  const role = String(req.user?.role || '').toLowerCase();
+  if (['admin', 'manager', 'hr'].includes(role) || (await isHrWide(req, KEYS))) return;
+  res.status(403);
+  throw new Error('Only HR can change onboarding templates');
+};
+
+// GET /onboarding/templates → { builtIn, templates: [...] } (default first)
+const getOnboardingTemplates = asyncHandler(async (req, res) => {
+  guard(req, res);
+  const rows = await OnboardingTemplate.find({}).sort({ deptKey: 1 }).lean();
+  res.json({ builtIn: { tasks: BUILT_IN_TASKS, documents: BUILT_IN_DOCUMENTS }, templates: rows });
+});
+
+// PUT /onboarding/templates  { department ('' = default), tasks, documents }
+const saveOnboardingTemplate = asyncHandler(async (req, res) => {
+  guard(req, res);
+  await assertTemplateEditor(req, res);
+  let body;
+  try {
+    body = cleanTemplateBody(req.body);
+  } catch (msg) {
+    res.status(400);
+    throw new Error(String(msg));
+  }
+  const department = String(req.body.department || '').trim().slice(0, 120);
+  const row = await OnboardingTemplate.findOneAndUpdate(
+    { deptKey: deptKeyOf(department) },
+    { $set: { department, deptKey: deptKeyOf(department), ...body, updatedByName: String(req.user?.name || '') } },
+    { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true },
+  );
   res.json(row);
+});
+
+// DELETE /onboarding/templates/:id — a department falls back to the default;
+// deleting the default falls back to the built-in list.
+const deleteOnboardingTemplate = asyncHandler(async (req, res) => {
+  guard(req, res);
+  await assertTemplateEditor(req, res);
+  const row = await OnboardingTemplate.findByIdAndDelete(req.params.id);
+  if (!row) { res.status(404); throw new Error('Template not found'); }
+  res.json({ message: 'Template removed', id: req.params.id });
 });
 
 const deleteOnboarding = asyncHandler(async (req, res) => {
@@ -171,4 +263,12 @@ const deleteOnboarding = asyncHandler(async (req, res) => {
   res.json({ message: 'Onboarding removed', id: req.params.id });
 });
 
-export { getOnboardings, createOnboarding, updateOnboarding, deleteOnboarding };
+export {
+  getOnboardings,
+  createOnboarding,
+  updateOnboarding,
+  deleteOnboarding,
+  getOnboardingTemplates,
+  saveOnboardingTemplate,
+  deleteOnboardingTemplate,
+};

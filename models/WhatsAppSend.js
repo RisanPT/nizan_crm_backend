@@ -1,12 +1,14 @@
 import mongoose from 'mongoose';
 
-// One row per quotation / invoice the CRM sent to TeamN Chat (WhatsApp).
+// One row per quotation / invoice the CRM sent to TeamN Chat (WhatsApp), and
+// per staff review-request resend (mode 'template', kind 'review';
+// documentId = TeamN Chat message id — services/reviewResend.js).
 // TeamN Chat doesn't de-duplicate, so this is the CRM's own record of who sent
 // what, to whom, and how it went.
 const whatsAppSendSchema = mongoose.Schema(
   {
-    mode: { type: String, enum: ['handover', 'send'], required: true },
-    kind: { type: String, enum: ['quotation', 'invoice', 'confirmation'], required: true },
+    mode: { type: String, enum: ['handover', 'send', 'template'], required: true },
+    kind: { type: String, enum: ['quotation', 'invoice', 'confirmation', 'review'], required: true },
     reference: { type: String, default: '', trim: true },
     bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', default: null },
     customerName: { type: String, default: '', trim: true },

@@ -20,6 +20,10 @@ import { getOnboardings } from '../controllers/onboardingController.js';
 import { linkHiredCandidateToOnboarding } from '../controllers/recruitmentController.js';
 import { getBands } from '../controllers/compensationController.js';
 import { hrWideOnly } from '../middleware/hrWideOnly.js';
+import OnboardingTemplate from '../models/OnboardingTemplate.js';
+
+// Onboarding seeds from HR templates since 2026-12-02: none saved here → built-in list.
+OnboardingTemplate.find = () => ({ lean: async () => [] });
 
 const q = (v) => {
   const o = { select: () => o, lean: () => o, sort: () => o, populate: () => o, limit: () => o, then: (r, j) => Promise.resolve(v).then(r, j) };
@@ -118,7 +122,8 @@ test('B2 opening the Onboarding list creates nothing', async (t) => {
   stub(Onboarding, 'find', () => q([{ _id: 'o1' }]));
   const { res, error } = await call(getOnboardings, { user: { role: 'admin' }, query: {} });
   assert.equal(error, null);
-  assert.deepEqual(res.body, [{ _id: 'o1' }]);
+  // Each row carries its orientation progress since 2026-12-02 (none here).
+  assert.deepEqual(res.body, [{ _id: 'o1', orientation: null }]);
   assert.equal(candidateLookups, 0);
   assert.equal(created, 0);
 });

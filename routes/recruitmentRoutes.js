@@ -9,6 +9,8 @@ import {
   bulkImportCandidates,
   updateCandidate,
   deleteCandidate,
+  bulkDeleteCandidates,
+  roundDecision,
   getOffers,
   createOffer,
   updateOffer,
@@ -63,6 +65,8 @@ router.route('/job-posts/:id').put(updateJobPost).delete(deleteJobPost);
 
 router.route('/candidates').get(getCandidates).post(createCandidate);
 router.post('/candidates/bulk-import', bulkImportCandidates);
+router.post('/candidates/bulk-delete', bulkDeleteCandidates);
+router.post('/candidates/round-decision', roundDecision);
 router.route('/candidates/:id').put(updateCandidate).delete(deleteCandidate);
 
 router.route('/offers').get(getOffers).post(createOffer);

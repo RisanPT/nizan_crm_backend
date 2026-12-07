@@ -10,6 +10,12 @@ const dayProgressSchema = new mongoose.Schema(
     signedOffAt: { type: Date, default: null },
     status: { type: String, enum: ['Signed', 'In progress', 'Upcoming', 'Pending'], default: 'Upcoming' },
     notes: { type: String, default: '' },
+    // Copied from the plan's day when assigned (2026-12-02).
+    objective: { type: String, default: '' },
+    sessions: {
+      type: [{ time: String, activity: String, facilitator: String, _id: false }],
+      default: [],
+    },
   },
   { _id: false }
 );

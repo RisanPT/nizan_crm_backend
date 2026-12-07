@@ -12,6 +12,10 @@ import Offer from '../models/Offer.js';
 import JobPost from '../models/JobPost.js';
 import Onboarding from '../models/Onboarding.js';
 import * as ctrl from '../controllers/recruitmentController.js';
+import OnboardingTemplate from '../models/OnboardingTemplate.js';
+
+// Onboarding seeds from HR templates since 2026-12-02: none saved here → built-in list.
+OnboardingTemplate.find = () => ({ lean: async () => [] });
 const { linkHiredCandidateToOnboarding } = ctrl;
 
 // A chainable, awaitable stand-in for a mongoose Query.

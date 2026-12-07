@@ -3,7 +3,19 @@ import JobPost from '../models/JobPost.js';
 import Candidate from '../models/Candidate.js';
 import Offer from '../models/Offer.js';
 import Employee from '../models/Employee.js';
-import Onboarding, { DEFAULT_ONBOARDING_TASKS } from '../models/Onboarding.js';
+import Onboarding from '../models/Onboarding.js';
+import { onboardingSeed } from '../utils/onboardingTemplates.js';
+import { applyRoundDecision, cleanRounds, roundsOf, DEFAULT_INTERVIEW_ROUNDS } from '../utils/interviewRounds.js';
+
+// Interview rounds from the app → cleaned list, or a 400 (2026-12-03).
+const roundsFromBody = (b, res) => {
+  try {
+    return cleanRounds(b.interviewRounds);
+  } catch (msg) {
+    res.status(400);
+    throw new Error(String(msg));
+  }
+};
 import JobRole from '../models/JobRole.js';
 import HiringPlan from '../models/HiringPlan.js';
 import Notification from '../models/Notification.js';
@@ -114,6 +126,7 @@ const createJobPost = asyncHandler(async (req, res) => {
     type: req.body.type || 'full-time',
     openings: Number(req.body.openings) || 1,
     description: String(req.body.description || '').trim(),
+    interviewRounds: req.body.interviewRounds !== undefined ? roundsFromBody(req.body, res) : DEFAULT_INTERVIEW_ROUNDS,
     status: req.body.status || 'open',
     createdBy: req.user?._id || null,
   });
@@ -135,6 +148,7 @@ const updateJobPost = asyncHandler(async (req, res) => {
   if (b.type !== undefined) post.type = b.type;
   if (b.openings !== undefined) post.openings = Number(b.openings) || 1;
   if (b.description !== undefined) post.description = String(b.description).trim();
+  if (b.interviewRounds !== undefined) post.interviewRounds = roundsFromBody(b, res);
   if (b.status !== undefined) {
     post.status = b.status;
     if (b.status === 'closed' && !post.closedOn) post.closedOn = new Date();
@@ -264,7 +278,8 @@ const bulkImportCandidates = asyncHandler(async (req, res) => {
       email,
       phone,
       jobPostId: jobPost?._id || req.body.jobPostId || null,
-      jobTitle: String(item.jobTitle || defaultJobTitle).trim(),
+      // A chosen job post decides the title; otherwise the file's Job Title / Position column (2026-12-02).
+      jobTitle: String(jobPost?.title || item.jobTitle || defaultJobTitle).trim(),
       source: item.source || defaultSource,
       referrer: String(item.referrer || campaignName || 'Ad Campaign / Bulk CV Ingestion').trim(),
       stage: importStage(item.stage) || importStage(req.body.stage) || 'applied',
@@ -419,20 +434,12 @@ export const linkHiredCandidateToOnboarding = async (candidate, userId = null, o
     await acceptLinkedOffer(offer, employee._id);
   }
 
-  const tasks = DEFAULT_ONBOARDING_TASKS.map((t) => ({
-    title: t,
-    done: false, // nothing is ticked until HR actually does it
-    owner: 'HR Team',
-    note: '',
-  }));
-
-  const documents = [
-    { name: 'Signed offer letter', owner: employee.name, required: true, status: 'Pending' },
-    { name: 'Aadhaar & PAN', owner: employee.name, required: true, status: 'Pending' },
-    { name: 'Bank account proof', owner: employee.name, required: true, status: 'Pending' },
-    { name: 'Previous experience letter', owner: employee.name, required: false, status: 'Pending' },
-    { name: 'Education certificates', owner: employee.name, required: true, status: 'Pending' },
-  ];
+  // HR's onboarding template for the department (2026-12-02); nothing is
+  // ticked until HR actually does it.
+  const { tasks, documents } = await onboardingSeed(employee.department || department, {
+    employeeName: employee.name,
+    taskOwner: 'HR Team',
+  });
 
   onboarding = await Onboarding.create({
     employeeId: employee._id,
@@ -444,6 +451,7 @@ export const linkHiredCandidateToOnboarding = async (candidate, userId = null, o
     offerId: offer?._id || null,
     tasks,
     documents,
+    fromTemplate: true,
     createdBy: userId,
   });
 
@@ -511,6 +519,11 @@ const updateCandidate = asyncHandler(async (req, res) => {
         res.status(409);
         throw new Error('This candidate is already hired (employee record created). Delete the candidate or handle it in Onboarding instead');
       }
+      // Entering Interview from an earlier stage starts at round 1 (2026-12-03).
+      if (b.stage === 'interview' && ['applied', 'screening', 'rejected'].includes(cand.stage)) {
+        cand.interviewRound = 1;
+        cand.roundStatus = 'pending';
+      }
       cand.stage = b.stage;
     }
   }
@@ -520,6 +533,47 @@ const updateCandidate = asyncHandler(async (req, res) => {
   if (b.notes !== undefined) cand.notes = String(b.notes).trim();
   await cand.save();
   res.json(cand);
+});
+
+// POST /recruitment/candidates/round-decision { ids, decision: shortlist|hold|reject, notes?, rating? }
+// Interview rounds (2026-12-03): shortlist moves to the next round of the
+// candidate's job post (the last round → Offer), hold keeps them, reject ends it.
+// Works for one or many; candidates not in Interview or outside a department
+// head's scope are skipped and counted.
+const roundDecision = asyncHandler(async (req, res) => {
+  guard(req, res);
+  const raw = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const ids = [...new Set(raw.map((x) => String(x || '').trim()))].filter((x) => /^[a-f0-9]{24}$/i.test(x));
+  const decision = String(req.body?.decision || '');
+  if (!ids.length) { res.status(400); throw new Error('Choose at least one candidate'); }
+  if (ids.length > 2000) { res.status(400); throw new Error('Too many candidates in one request (max 2000)'); }
+  if (!['shortlist', 'hold', 'reject'].includes(decision)) { res.status(400); throw new Error('Unknown decision'); }
+
+  const scopeIds = await scopedJobPostIds(req); // null = HR-wide
+  const cands = await Candidate.find({ _id: { $in: ids } });
+  const postIds = [...new Set(cands.map((c) => String(c.jobPostId || '')).filter(Boolean))];
+  const posts = postIds.length ? await JobPost.find({ _id: { $in: postIds } }).select('interviewRounds').lean() : [];
+  const roundsByPost = new Map(posts.map((p) => [String(p._id), roundsOf(p)]));
+
+  const counts = { next_round: 0, to_offer: 0, hold: 0, rejected: 0, skipped: 0 };
+  for (const c of cands) {
+    if (scopeIds !== null && (!c.jobPostId || !scopeIds.includes(String(c.jobPostId)))) { counts.skipped++; continue; }
+    const rounds = roundsByPost.get(String(c.jobPostId || '')) || DEFAULT_INTERVIEW_ROUNDS;
+    const r = applyRoundDecision(c, rounds, decision, {
+      notes: req.body?.notes, rating: req.body?.rating, byName: String(req.user?.name || ''),
+    });
+    if (!r.ok) { counts.skipped++; continue; }
+    await c.save();
+    counts[r.outcome]++;
+  }
+  counts.skipped += ids.length - cands.length;
+  const parts = [];
+  if (counts.next_round) parts.push(`${counts.next_round} moved to the next round`);
+  if (counts.to_offer) parts.push(`${counts.to_offer} moved to Offer`);
+  if (counts.hold) parts.push(`${counts.hold} on hold`);
+  if (counts.rejected) parts.push(`${counts.rejected} rejected`);
+  if (counts.skipped) parts.push(`${counts.skipped} skipped (not in Interview)`);
+  res.json({ message: parts.join(' · ') || 'Nothing changed', ...counts });
 });
 
 const deleteCandidate = asyncHandler(async (req, res) => {
@@ -552,6 +606,46 @@ const deleteCandidate = asyncHandler(async (req, res) => {
   await Candidate.findByIdAndDelete(req.params.id);
 
   res.json({ message: 'Candidate removed', id: req.params.id });
+});
+
+// Bulk delete (2026-12-02): removes the chosen candidates and their offers.
+// Hired candidates are skipped unless `includeHired` is true, and even then
+// their Employee and Onboarding records are KEPT — removing a real employee
+// stays a one-by-one decision (single delete). Candidates outside a
+// department head's scope are skipped, not refused.
+const bulkDeleteCandidates = asyncHandler(async (req, res) => {
+  guard(req, res);
+  const raw = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const ids = [...new Set(raw.map((x) => String(x || '').trim()))].filter((x) => /^[a-f0-9]{24}$/i.test(x));
+  if (ids.length === 0) { res.status(400); throw new Error('Choose at least one candidate to delete'); }
+  if (ids.length > 5000) { res.status(400); throw new Error('Too many candidates in one request (max 5000)'); }
+  const includeHired = req.body?.includeHired === true;
+
+  const scopeIds = await scopedJobPostIds(req); // null = HR-wide
+  const rows = await Candidate.find({ _id: { $in: ids } }).select('_id stage jobPostId').lean();
+
+  const toDelete = [];
+  let skippedHired = 0;
+  let skippedScope = 0;
+  for (const c of rows) {
+    if (scopeIds !== null && (!c.jobPostId || !scopeIds.includes(String(c.jobPostId)))) { skippedScope++; continue; }
+    if (c.stage === 'hired' && !includeHired) { skippedHired++; continue; }
+    toDelete.push(c._id);
+  }
+
+  let deleted = 0;
+  let offersDeleted = 0;
+  if (toDelete.length) {
+    offersDeleted = (await Offer.deleteMany({ candidateId: { $in: toDelete } })).deletedCount || 0;
+    deleted = (await Candidate.deleteMany({ _id: { $in: toDelete } })).deletedCount || 0;
+  }
+
+  const parts = [`Deleted ${deleted} candidate${deleted === 1 ? '' : 's'}`];
+  if (skippedHired) parts.push(`${skippedHired} hired skipped`);
+  if (skippedScope) parts.push(`${skippedScope} outside your department skipped`);
+  const notFound = ids.length - rows.length;
+  if (notFound > 0) parts.push(`${notFound} already gone`);
+  res.json({ message: parts.join(' · '), deleted, offersDeleted, skippedHired, skippedScope, notFound });
 });
 
 const deleteOffer = asyncHandler(async (req, res) => {
@@ -1060,8 +1154,11 @@ const rejectHiringPlan = asyncHandler(async (req, res) => {
 
 const deleteHiringPlan = asyncHandler(async (req, res) => {
   guard(req, res);
-  const existingPlan = await HiringPlan.findById(req.params.id).select('department').lean();
+  const existingPlan = await HiringPlan.findById(req.params.id).select('department status').lean();
   if (existingPlan) await assertDeptInScope(req, res, existingPlan.department);
+  // An approved plan was HR's decision, so only HR may remove it (2026-12-02).
+  // Its job posts and candidates are not linked to the plan and stay as they are.
+  if (existingPlan?.status === 'approved') await assertHrDecides(req, res);
   const plan = await HiringPlan.findByIdAndDelete(req.params.id);
   if (!plan) { res.status(404); throw new Error('Hiring plan not found'); }
   await withdrawFor('hiring_plan', plan._id, { user: req.user, reason: 'The plan was deleted' }).catch(() => null);
@@ -1321,6 +1418,8 @@ export {
   bulkImportCandidates,
   updateCandidate,
   deleteCandidate,
+  bulkDeleteCandidates,
+  roundDecision,
   getOffers,
   createOffer,
   updateOffer,
