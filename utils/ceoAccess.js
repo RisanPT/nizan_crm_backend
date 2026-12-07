@@ -32,6 +32,8 @@ const WRITE_ALLOW = [
   { methods: ['PUT'], re: /^\/api\/decision-policy$/ },
   // the setup of their own dashboard (fiscal year lock, sections) — the user's choice, 2026-11-27
   { methods: ['PUT'], re: /^\/api\/ceo-books\/settings$/ },
+  // their own internal mail (send, drafts, attachments, read / star / trash) — it only ever touches their own mailbox
+  { methods: ['POST', 'PUT', 'PATCH', 'DELETE'], re: /^\/api\/mail\/(send|attachments|settings|drafts(\/[^/]+)?|templates(\/[^/]+)?|threads\/[^/]+)$/ },
 ];
 
 // Pay, bank details, people's documents and the keys to the system: not even readable. (The user LIST stays readable — the
@@ -155,7 +157,7 @@ export const LEADERSHIP_READ_OK_MOUNTS = [
   '/api/engagement', '/api/enquiry-counts', '/api/expense-categories', '/api/expenses', '/api/fleet',
   '/api/fleet/availability', '/api/fleet/gps-km', '/api/food-allowances', '/api/fuel-expenses', '/api/fuel-prices', '/api/geo', '/api/geography', '/api/booking-intel',
   '/api/goals', '/api/grievances', '/api/help', '/api/hr', '/api/hr-analytics', '/api/inventory', '/api/it-tasks',
-  '/api/leads', '/api/leave', '/api/leave-cover', '/api/lms', '/api/manpower', '/api/marketing', '/api/marketing/campaign-hub', '/api/marketing/coordinations', '/api/marketing/eod', '/api/marketing/lead-report', '/api/marketing/portfolio', '/api/marketing/socials', '/api/marketing/strategies', '/api/marketing/weekly', '/api/marketing/reports', '/api/marketing/media', '/api/marketing/team', '/api/meta', '/api/monthly-objectives',
+  '/api/leads', '/api/leave', '/api/leave-cover', '/api/lms', '/api/mail', '/api/manpower', '/api/marketing', '/api/marketing/campaign-hub', '/api/marketing/coordinations', '/api/marketing/eod', '/api/marketing/lead-report', '/api/marketing/portfolio', '/api/marketing/socials', '/api/marketing/strategies', '/api/marketing/weekly', '/api/marketing/reports', '/api/marketing/media', '/api/marketing/team', '/api/meta', '/api/monthly-objectives',
   '/api/notifications', '/api/offboarding', '/api/okrs', '/api/onboarding', '/api/packages', '/api/performance',
   '/api/pincodes', '/api/project-docs', '/api/projects', '/api/recruitment', '/api/regions', '/api/regularizations',
   '/api/reimbursements', '/api/reports', '/api/reviews', '/api/sales-reports', '/api/sales-returns', '/api/sales-targets',

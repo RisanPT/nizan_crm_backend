@@ -106,6 +106,8 @@ export const NOTIFICATION_TYPES = {
   CRM_ASSIGNED: 'crm_assigned',
   CRM_CASE_OPENED: 'crm_case_opened',
   CRM_OVERDUE: 'crm_overdue',
+  // Internal staff mail (controllers/mailController.js): sent WITHOUT the admin copy, mail is private.
+  MAIL_RECEIVED: 'mail_received',
 };
 
 // Admins see EVERY notification (2026-11-26, replacing the old "month-end

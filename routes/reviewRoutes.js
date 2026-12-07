@@ -9,6 +9,7 @@ import {
   updateReview,
   createReviewForBooking,
   trackReview,
+  resendReview,
 } from '../controllers/reviewController.js';
 import { protect, attachRolePermissions } from '../middleware/authMiddleware.js';
 
@@ -28,6 +29,7 @@ router.get('/', getReviews);
 router.get('/analytics', getReviewAnalytics);
 router.get('/artist/:employeeId', getArtistReviewPerformance);
 router.post('/for-booking/:bookingId', createReviewForBooking);
+router.post('/:id/resend', resendReview); // Not submitted → Resend through TeamN Chat
 router.get('/:id', getReviewById);
 router.put('/:id', updateReview);
 

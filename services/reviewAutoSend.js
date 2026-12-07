@@ -40,7 +40,14 @@ const config = () => {
   };
 };
 
-const IST_LONG_DATE = new Intl.DateTimeFormat('en-IN', {
+/// The WhatsApp template + TeamN Chat number the review request goes out on —
+/// shared with the staff "Resend" (services/reviewResend.js).
+export const reviewTemplateConfig = () => {
+  const { template, channel } = config();
+  return { template, channel };
+};
+
+const IST_LONG_DATE =new Intl.DateTimeFormat('en-IN', {
   timeZone: 'Asia/Kolkata',
   day: 'numeric',
   month: 'long',

@@ -16,6 +16,8 @@ const clearanceSchema = new mongoose.Schema(
     label: { type: String, required: true },
     cleared: { type: Boolean, default: false },
     owner: { type: String, default: '' },
+    // Linked exit document (2026-12-03): ticked when that document is issued.
+    docKey: { type: String, default: '' },
   },
   { _id: false }
 );
@@ -35,6 +37,12 @@ const offboardingSchema = new mongoose.Schema(
     finalSettlementAmount: { type: Number, default: 0 },
     settlementPaid: { type: Boolean, default: false },
     experienceLetterIssued: { type: Boolean, default: false },
+    // Exit documents issued from this exit (2026-12-03): final_payslip,
+    // experience_letter, salary_certificate, settlement_statement.
+    issuedDocs: {
+      type: [{ key: String, issuedAt: Date, issuedByName: { type: String, default: '' }, _id: false }],
+      default: [],
+    },
     notes: { type: String, default: '' },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },

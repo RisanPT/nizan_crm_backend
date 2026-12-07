@@ -1,5 +1,5 @@
 import asyncHandler from 'express-async-handler';
-import Offboarding, { DEFAULT_CLEARANCE_ITEMS } from '../models/Offboarding.js';
+import Offboarding from '../models/Offboarding.js';
 import Employee from '../models/Employee.js';
 import User from '../models/User.js';
 import EmployeeAsset from '../models/EmployeeAsset.js';
@@ -9,6 +9,16 @@ import { scopeFilter, assertEmployeeInScope, isHrWide } from '../utils/hrDeptSco
 import { prorateFinalSettlement } from '../utils/settlementMath.js';
 import { istDayKey } from '../utils/istDate.js';
 import { notify, getUserIdsByRoles, NOTIFICATION_TYPES } from '../utils/notify.js';
+import OffboardingTemplate from '../models/OffboardingTemplate.js';
+import {
+  BUILT_IN_CLEARANCE,
+  EXIT_DOCS,
+  EXIT_DOC_KEYS,
+  cleanTemplateItems,
+  deptKeyOf,
+  markDocIssued,
+  resolveClearanceTemplate,
+} from '../utils/offboardingTemplates.js';
 
 // Dept heads only manage exits for their own department's staff.
 const KEYS = ['offboarding'];
@@ -34,7 +44,12 @@ const guard = (req, res) => {
 const cleanItems = (items) =>
   (Array.isArray(items) ? items : [])
     .filter((i) => i && String(i.label || '').trim())
-    .map((i) => ({ label: String(i.label).trim(), cleared: Boolean(i.cleared), owner: String(i.owner || '').trim() }));
+    .map((i) => ({
+      label: String(i.label).trim(),
+      cleared: Boolean(i.cleared),
+      owner: String(i.owner || '').trim(),
+      docKey: EXIT_DOC_KEYS.includes(String(i.docKey || '')) ? String(i.docKey) : '',
+    }));
 
 const getOffboardings = asyncHandler(async (req, res) => {
   guard(req, res);
@@ -58,9 +73,11 @@ const createOffboarding = asyncHandler(async (req, res) => {
     throw new Error(`${employee.name || 'This employee'} already has an open exit`);
   }
 
+  // HR's checklist template for the department → default → built-in (2026-12-03).
   const items = Array.isArray(req.body.clearanceItems) && req.body.clearanceItems.length
     ? cleanItems(req.body.clearanceItems)
-    : DEFAULT_CLEARANCE_ITEMS.map((l) => ({ label: l, cleared: false }));
+    : (await resolveClearanceTemplate(employee.department)).items
+      .map((i) => ({ label: i.label, docKey: i.docKey || '', cleared: false, owner: '' }));
 
   const row = await Offboarding.create({
     employeeId,
@@ -142,12 +159,19 @@ const updateOffboarding = asyncHandler(async (req, res) => {
     }
   }
 
-  if (Array.isArray(b.clearanceItems)) row.clearanceItems = cleanItems(b.clearanceItems);
+  if (Array.isArray(b.clearanceItems)) {
+    const next = cleanItems(b.clearanceItems);
+    // An older app doesn't send docKey: keep the link on the item with the same label.
+    const links = new Map((row.clearanceItems || []).filter((i) => i.docKey).map((i) => [i.label, i.docKey]));
+    for (const i of next) if (!i.docKey && links.has(i.label)) i.docKey = links.get(i.label);
+    row.clearanceItems = next;
+  }
   if (b.reason !== undefined) row.reason = b.reason;
   if (b.lastWorkingDay !== undefined) row.lastWorkingDay = b.lastWorkingDay ? new Date(b.lastWorkingDay) : null;
   if (b.finalSettlementAmount !== undefined) row.finalSettlementAmount = Number(b.finalSettlementAmount) || 0;
   if (b.settlementPaid !== undefined) row.settlementPaid = Boolean(b.settlementPaid);
-  if (b.experienceLetterIssued !== undefined) row.experienceLetterIssued = Boolean(b.experienceLetterIssued);
+  if (b.experienceLetterIssued === true) markDocIssued(row, 'experience_letter', String(req.user?.name || ''));
+  else if (b.experienceLetterIssued !== undefined) row.experienceLetterIssued = Boolean(b.experienceLetterIssued);
   if (forcedNote) {
     // The forced reason is appended to (never replaces) the existing notes.
     row.notes = [String(row.notes || '').trim(), forcedNote].filter(Boolean).join('\n');
@@ -204,8 +228,8 @@ const settlementFor = async (req, res) => {
     allowances: employee.allowances,
     lastWorkingDay: lwd,
   });
-  const existing = await Salary.findOne({ employeeId: employee._id, month: calc.month, year: calc.year })
-    .select('status netAmount baseSalary allowances notes').lean();
+  // The whole slip (2026-12-03): the app prints the final payslip from it.
+  const existing = await Salary.findOne({ employeeId: employee._id, month: calc.month, year: calc.year }).lean();
   const locked = await isPayrollLocked(calc.month, calc.year);
   const warnings = [];
   if (employee.salaryType && employee.salaryType !== 'fixed_monthly') {
@@ -228,6 +252,7 @@ const getSettlement = asyncHandler(async (req, res) => {
     ...calc,
     payrollLocked: locked,
     existingSlip: slipSummary(existing),
+    slip: existing || null,
     canCreateSlip: !locked && (!existing || ['draft', 'cancelled'].includes(existing.status)),
     warnings,
   });
@@ -299,7 +324,71 @@ const createSettlementSlip = asyncHandler(async (req, res) => {
   res.status(existing ? 200 : 201).json({ offboarding: row, slip, settlement: calc, updated: Boolean(existing) });
 });
 
+// ── Exit documents (2026-12-03) ─────────────────────────────────────────────
+// POST /api/offboarding/:id/documents/:key — the app generated / downloaded the
+// document (final_payslip, experience_letter, salary_certificate,
+// settlement_statement); record it and tick its checklist item.
+const markExitDocument = asyncHandler(async (req, res) => {
+  guard(req, res);
+  const key = String(req.params.key || '');
+  if (!EXIT_DOC_KEYS.includes(key)) { res.status(400); throw new Error('Unknown exit document'); }
+  const row = await Offboarding.findById(req.params.id);
+  if (!row) { res.status(404); throw new Error('Offboarding not found'); }
+  await assertEmployeeInScope(req, res, row.employeeId, KEYS);
+  markDocIssued(row, key, String(req.user?.name || ''));
+  await row.save();
+  await row.populate(empPopulate);
+  res.json(row);
+});
+
+// ── Checklist templates (2026-12-03) ────────────────────────────────────────
+const assertTemplateEditor = async (req, res) => {
+  const role = String(req.user?.role || '').toLowerCase();
+  if (['admin', 'manager', 'hr'].includes(role) || (await isHrWide(req, KEYS))) return;
+  res.status(403);
+  throw new Error('Only HR can change the exit checklist');
+};
+
+// GET /api/offboarding/templates → { builtIn, documents, templates }
+const getClearanceTemplates = asyncHandler(async (req, res) => {
+  guard(req, res);
+  const rows = await OffboardingTemplate.find({}).sort({ deptKey: 1 }).lean();
+  res.json({ builtIn: { items: BUILT_IN_CLEARANCE }, documents: EXIT_DOCS, templates: rows });
+});
+
+// PUT /api/offboarding/templates  { department ('' = default), items: [{ label, docKey }] }
+const saveClearanceTemplate = asyncHandler(async (req, res) => {
+  guard(req, res);
+  await assertTemplateEditor(req, res);
+  let items;
+  try {
+    items = cleanTemplateItems(req.body.items);
+  } catch (msg) {
+    res.status(400);
+    throw new Error(String(msg));
+  }
+  const department = String(req.body.department || '').trim().slice(0, 120);
+  const row = await OffboardingTemplate.findOneAndUpdate(
+    { deptKey: deptKeyOf(department) },
+    { $set: { department, deptKey: deptKeyOf(department), items, updatedByName: String(req.user?.name || '') } },
+    { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true },
+  );
+  res.json(row);
+});
+
+const deleteClearanceTemplate = asyncHandler(async (req, res) => {
+  guard(req, res);
+  await assertTemplateEditor(req, res);
+  const row = await OffboardingTemplate.findByIdAndDelete(req.params.id);
+  if (!row) { res.status(404); throw new Error('Template not found'); }
+  res.json({ message: 'Template removed', id: req.params.id });
+});
+
 export {
+  markExitDocument,
+  getClearanceTemplates,
+  saveClearanceTemplate,
+  deleteClearanceTemplate,
   getOffboardings,
   createOffboarding,
   updateOffboarding,

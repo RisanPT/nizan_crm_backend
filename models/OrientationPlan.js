@@ -7,6 +7,21 @@ const daySchema = new mongoose.Schema(
     topics: [{ type: String }],
     mandatorySignOff: { type: Boolean, default: true },
     notes: { type: String, default: '' },
+    // 2026-12-02: the day as HR plans it — an objective and timed sessions
+    // (time, activity, facilitator). `topics` is derived from the sessions
+    // so older screens / the printed plan keep working.
+    objective: { type: String, default: '' },
+    sessions: {
+      type: [
+        {
+          time: { type: String, default: '' },
+          activity: { type: String, default: '' },
+          facilitator: { type: String, default: '' },
+          _id: false,
+        },
+      ],
+      default: [],
+    },
   },
   { _id: false }
 );
@@ -24,6 +39,19 @@ const orientationPlanSchema = new mongoose.Schema(
         'Structured 7-day technical & operational onboarding plan designed to ramp up the new hire smoothly from initial setup to autonomous execution.',
     },
     documentUrl: { type: String, default: '' },
+    // 2026-12-02: end-of-orientation success checklist and follow-up check-ins
+    // (e.g. Day 8 / 15 / 30), as in the departments' orientation PDFs.
+    successChecklist: { type: [String], default: [] },
+    followUps: {
+      type: [{ day: { type: Number, default: 0 }, note: { type: String, default: '' }, _id: false }],
+      default: [],
+    },
+    // The department's own orientation PDF, uploaded by HR (2026-12-02). Replaced on
+    // re-upload; opened through GET /lms/orientations/plans/:id/document.
+    documentName: { type: String, default: '' },
+    documentSize: { type: Number, default: 0 },
+    documentUploadedAt: { type: Date, default: null },
+    documentUploadedBy: { type: String, default: '' },
     documentContent: {
       type: String,
       default: '',

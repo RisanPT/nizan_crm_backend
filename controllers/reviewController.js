@@ -9,6 +9,7 @@ import { flippedCaseKinds, reviewCaseKinds } from '../utils/crmCaseRules.js';
 import { openReviewCases } from '../services/crmCases.js';
 import { getCrmSettings } from '../services/crmSettings.js';
 import { mayReadClientReviews, mayReadReviewAnalytics, mayReadArtistReviews, maySendReviewLink, reviewForStaff } from '../utils/reviewAccess.js';
+import { resendReviewRequest } from '../services/reviewResend.js';
 
 // ── Snapshot helpers ─────────────────────────────────────────────────────────
 
@@ -163,6 +164,22 @@ export const createReviewForBooking = async (req, res) => {
     res.json({ reviewUrl: reviewFormUrl(req, review.token), token: review.token });
   } catch (error) {
     res.status(500).json({ message: error.message });
+  }
+};
+
+// @route POST /api/reviews/:id/resend  (auth)
+// "Resend" on the Not submitted list: sends the review_request WhatsApp
+// template through TeamN Chat, like the automatic next-day send. Always
+// answers { ok, error? } — see services/reviewResend.js.
+export const resendReview = async (req, res) => {
+  if (!/^[a-f\d]{24}$/i.test(String(req.params.id))) {
+    return res.status(400).json({ ok: false, error: 'Invalid review.' });
+  }
+  try {
+    const { status, body } = await resendReviewRequest({ reviewId: req.params.id, user: req.user });
+    res.status(status).json(body);
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error.message });
   }
 };
 
