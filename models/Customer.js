@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import geoSnapshotSchema from './geoSnapshotSchema.js';
 
 const customerSchema = mongoose.Schema(
   {
@@ -26,6 +27,8 @@ const customerSchema = mongoose.Schema(
       type: String,
       default: '',
     },
+    // Where she lives — worked out by the server from the pincode / address on save (services/geographySnapshot.js).
+    geo: { type: geoSnapshotSchema, default: undefined },
     company: {
       type: String,
     },

@@ -35,6 +35,13 @@ const leaveRequestSchema = mongoose.Schema(
     reason: { type: String, default: '' },
     documentUrl: { type: String, default: '' },
 
+    // EMERGENCY LEAVE (2026-12-07): raised on the day or the day before — by the artist from My Works, or for her by the Artist
+    // Head / CRM / HR — and approved at once (no approval chain): she is blocked for new works straight away and her works on those
+    // days open cover cases (models/CoverCase.js). HR settles the pay afterwards.
+    emergency: { type: Boolean, default: false },
+    reportedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    reportedByName: { type: String, default: '', trim: true },
+
     status: { type: String, enum: LEAVE_STATUSES, default: 'pending' },
     approvalId: {
       type: mongoose.Schema.Types.ObjectId,

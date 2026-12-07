@@ -85,6 +85,11 @@ test('a colleague\'s post NEVER carries the client: no title, caption, booking â
   assert.deepEqual([v.likes, v.views], [120, 5000]);
   assert.deepEqual(v.myReviews, [{ artistId: 'asst', overall: 4 }]);
   assert.deepEqual(othersPostView({ ...post, artistIds: ['gone'] }, new Map()).artists, [], 'an artist no longer there is not named');
+  // the bride's name comes ONLY in the Artist Gallery's own view
+  const clients = new Map([['b1', 'Amina K']]);
+  assert.equal(JSON.stringify(othersPostView(post, new Map(), { clients })).includes('Amina'), false, 'Other Artists: never, even if a name is at hand');
+  assert.equal(othersPostView(post, new Map(), { withWork: true, clients }).client, 'Amina K', 'the gallery: whose bride it was');
+  assert.equal(othersPostView({ ...post, bookingId: null }, new Map(), { withWork: true, clients }).client, '');
 });
 
 test('the Other Artists query: published, credited, not hers; the filters', () => {

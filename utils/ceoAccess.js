@@ -54,6 +54,7 @@ const DENY = [
   /^\/api\/accounting\/(journal|ledger)(\/|$)/, // vouchers such as "Salary · <name>" and "HRA · <name>"
   /^\/api\/offboarding\/[^/]+\/settlement(\/|$)/, // base salary and the final settlement
   /^\/api\/recruitment\/offers(\/|$)/, // the salary offered to a candidate
+  /^\/api\/finance-head(\/|$)/, // the Finance Head dashboard: department expense totals include salaries (a small department = one person's pay)
 ];
 
 // Fields taken out of the people list on its way to the CEO.
@@ -138,6 +139,8 @@ export const scrubPayText = (value) => {
 export const LEADERSHIP_DENIED_MOUNTS = [
   '/api/salaries', '/api/hra', '/api/compensation', '/api/bank-accounts', '/api/employee-documents', '/api/letters',
   '/api/backup', '/api/roles', '/api/audit', '/api/meta/webhook',
+  // the Finance Head dashboard: its department split carries salary totals (a small department's total is one person's pay)
+  '/api/finance-head',
 ];
 
 // Readable (the guard still refuses every write except the decisions below, and strips or scrubs pay where a response carries it).
@@ -150,9 +153,9 @@ export const LEADERSHIP_READ_OK_MOUNTS = [
   '/api/client/auth', '/api/collections', '/api/company-reports', '/api/consultations', '/api/content', '/api/countries', '/api/creative', '/api/crm', '/api/customers',
   '/api/dashboard', '/api/decision-policy', '/api/decisions', '/api/departments', '/api/designations', '/api/districts', '/api/employee-assets', '/api/employees',
   '/api/engagement', '/api/enquiry-counts', '/api/expense-categories', '/api/expenses', '/api/fleet',
-  '/api/fleet/availability', '/api/fleet/gps-km', '/api/food-allowances', '/api/fuel-expenses', '/api/fuel-prices', '/api/geo',
+  '/api/fleet/availability', '/api/fleet/gps-km', '/api/food-allowances', '/api/fuel-expenses', '/api/fuel-prices', '/api/geo', '/api/geography', '/api/booking-intel',
   '/api/goals', '/api/grievances', '/api/help', '/api/hr', '/api/hr-analytics', '/api/inventory', '/api/it-tasks',
-  '/api/leads', '/api/leave', '/api/lms', '/api/manpower', '/api/marketing', '/api/marketing/campaign-hub', '/api/marketing/coordinations', '/api/marketing/eod', '/api/marketing/lead-report', '/api/marketing/portfolio', '/api/marketing/socials', '/api/marketing/strategies', '/api/marketing/weekly', '/api/marketing/reports', '/api/marketing/media', '/api/marketing/team', '/api/meta', '/api/monthly-objectives',
+  '/api/leads', '/api/leave', '/api/leave-cover', '/api/lms', '/api/manpower', '/api/marketing', '/api/marketing/campaign-hub', '/api/marketing/coordinations', '/api/marketing/eod', '/api/marketing/lead-report', '/api/marketing/portfolio', '/api/marketing/socials', '/api/marketing/strategies', '/api/marketing/weekly', '/api/marketing/reports', '/api/marketing/media', '/api/marketing/team', '/api/meta', '/api/monthly-objectives',
   '/api/notifications', '/api/offboarding', '/api/okrs', '/api/onboarding', '/api/packages', '/api/performance',
   '/api/pincodes', '/api/project-docs', '/api/projects', '/api/recruitment', '/api/regions', '/api/regularizations',
   '/api/reimbursements', '/api/reports', '/api/reviews', '/api/sales-reports', '/api/sales-returns', '/api/sales-targets',

@@ -765,7 +765,7 @@ export const updateLead = async (req, res) => {
     // bookingController), so a lead-form save never rewrites them. An unlinked lead's pincode and
     // district become consistent geography.
     if (existing.bookingId && leadData.bookingId !== null) {
-      for (const key of ['pincode', 'districtId', ...DERIVED_KEYS]) delete leadData[key];
+      for (const key of ['pincode', 'districtId', 'geo', ...DERIVED_KEYS]) delete leadData[key];
     } else {
       try {
         await applyLeadGeography(leadData);

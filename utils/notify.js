@@ -27,7 +27,15 @@ export const NOTIFICATION_TYPES = {
   EXTRA_SLOT_DECISION: 'extra_slot_decision',
   // automatic allocation: a new work the ERP could not give on its own (to CRM) / the artist team a salesperson's booking got
   ALLOCATION_NEEDED: 'allocation_needed',
+  // Booking intelligence (services/bookingIntel.js): a booked slot freed close to the event; a region's quiet day ahead.
+  SLOT_FREED: 'slot_freed',
+  QUIET_DAY: 'quiet_day',
   BOOKING_ARTIST_ASSIGNED: 'booking_artist_assigned',
+  // Leave cover (services/leaveCover.js): an artist's leave falls on her works — they need another artist / one was covered; an
+  // artist reported an emergency leave (HR and the Artist Head hear of it).
+  COVER_NEEDED: 'cover_needed',
+  COVER_DONE: 'cover_done',
+  EMERGENCY_LEAVE: 'emergency_leave',
   FOLLOWUP_ASSIGNED: 'followup_assigned',
   FOLLOWUP_DUE: 'followup_due',
   FOLLOWUP_MISSED: 'followup_missed',

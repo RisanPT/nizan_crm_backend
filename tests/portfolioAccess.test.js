@@ -1,7 +1,7 @@
 // Pure unit tests: node --test tests/portfolioAccess.test.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isPortfolioArtist, isWorkArtist, canHeadReview, canOpenPortfolio } from '../utils/portfolioAccess.js';
+import { isPortfolioArtist, isWorkArtist, canHeadReview, canOpenPortfolio, isGalleryViewer, mayManageGallery } from '../utils/portfolioAccess.js';
 
 test('a portfolio artist: the artist role (artists and assistants) with a linked employee', () => {
   assert.equal(isPortfolioArtist({ role: 'artist', employeeId: 'e1' }), true);
@@ -46,4 +46,15 @@ test('who opens the portfolio: artists with a profile and the reviewers', () => 
   assert.equal(canOpenPortfolio({ role: 'artist_head' }), true);
   assert.equal(canOpenPortfolio({ role: 'driver', employeeId: 'd' }), false);
   assert.equal(canOpenPortfolio({ role: 'sales' }), false);
+});
+
+test('the CEO and the Executive Director see the Artist Gallery — and add, review and open no portfolio of their own', () => {
+  for (const role of ['ceo', 'executive_director', 'CEO']) {
+    const u = { role };
+    assert.equal(isGalleryViewer(u), true, role);
+    assert.equal(mayManageGallery(u), false, `${role} adds nothing`);
+    assert.equal(canHeadReview(u), false, `${role} reviews nothing`);
+    assert.equal(canOpenPortfolio(u), false, `${role} has no works of their own`);
+  }
+  for (const u of [{ role: 'sales' }, { role: 'artist', employeeId: 'e1' }, { role: 'admin' }, null]) assert.equal(isGalleryViewer(u), false);
 });

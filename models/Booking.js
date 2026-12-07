@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import geoSnapshotSchema from './geoSnapshotSchema.js';
 
 const generateBookingNumberCandidate = () => {
   const now = new Date();
@@ -133,6 +134,12 @@ const bookingItemSchema = mongoose.Schema(
     endTime: {
       type: String,
       default: '',
+    },
+    // The person making the booking marked this package's time "not fixed yet" (Add Booking): no time — it does NOT take the
+    // booking's times, and the artist allocation treats it as time not set (CRM decides once the time is known).
+    timeNotFixed: {
+      type: Boolean,
+      default: false,
     },
     // Per-item travel — each package/date can have its own commute independently
     // of the other items. Empty/0 = inherit the booking-level travel fields.
@@ -273,6 +280,9 @@ const bookingSchema = mongoose.Schema(
       type: String,
       default: '',
     },
+    // Where the venue is — worked out by the server from the pincode / address / map link on save (services/geographySnapshot.js).
+    // Read-only geography: it never changes districtId (the pricing district) or the territory scoping.
+    venueGeo: { type: geoSnapshotSchema, default: undefined },
     service: {
       type: String,
       required: true,
@@ -496,6 +506,25 @@ const bookingSchema = mongoose.Schema(
     // Never filled in for the past — a booking from before this has none of it, and the CRM figures say "—".
     // '' = from before this was recorded; 'public' = a request from the public booking form; 'staff' = made in the app.
     origin: { type: String, enum: ['', 'public', 'staff'], default: '' },
+    // Booking intelligence (services/bookingIntel.js): every change of the booking's dates (the old days, the new days, when, who) —
+    // updateBooking overwrites the dates, so without this a moved date leaves no trace; and when it was cancelled, and why.
+    dateChanges: {
+      type: [
+        new mongoose.Schema(
+          {
+            fromDays: { type: [String], default: [] },
+            toDays: { type: [String], default: [] },
+            at: { type: Date, default: Date.now },
+            by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+            byName: { type: String, default: '' },
+          },
+          { _id: false }
+        ),
+      ],
+      default: undefined,
+    },
+    cancelledAt: { type: Date, default: null },
+    cancelReason: { type: String, enum: ['', 'price', 'date_changed', 'competitor', 'family', 'other'], default: '' },
     statusHistory: {
       type: [
         new mongoose.Schema(

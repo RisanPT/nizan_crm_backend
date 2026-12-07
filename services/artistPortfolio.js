@@ -1,7 +1,6 @@
 // The artists' portfolio, against the database (the rules: utils/artistPortfolio.js, utils/workReviewRules.js, utils/postCredit.js).
 import mongoose from 'mongoose';
 import Booking from '../models/Booking.js';
-import ContentItem from '../models/ContentItem.js';
 import Employee from '../models/Employee.js';
 import Review from '../models/Review.js';
 import WorkFootage from '../models/WorkFootage.js';
@@ -14,31 +13,37 @@ import { reviewOut } from '../utils/workReviewRules.js';
 import { eventDaysOf } from '../utils/crmCare.js';
 import { istStart, istEnd } from '../utils/istDate.js';
 import { dropboxEnabled, dropboxRoot, listFolder, temporaryLink } from './dropbox.js';
+import { countPortfolioPosts, findPortfolioPosts } from './portfolioPosts.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 export const oid = (v) => new mongoose.Types.ObjectId(String(v));
 
 export const PORTFOLIO_BOOKING_FIELDS = `${WORK_BOOKING_FIELDS} serviceStart contentCreationRequired`;
-const POST_FIELDS = 'title contentType mediaType status platform permalink thumbUrl igPictureUrl portfolioThumbUrl publishedDate scheduledDate metrics workTags creditSource bookingId artistIds';
 
 /** The IST time window of the days [from]..[to]. */
 export const dayRange = (from, to) => ({ $gte: istStart(from), $lte: istEnd(to) });
 
-/** The bookings [employeeId] is on (the booking, or one of its packages) with a day in [from]..[to]. */
+/** The bookings [employeeId] is on (the booking, or one of its packages) with a day in [from]..[to] — or, with no [from], any day
+ * (her latest 500). */
 export const bookingsOf = (employeeId, { from, to }) =>
   Booking.find({
     $and: [
       { $or: [{ 'assignedStaff.employeeId': oid(employeeId) }, { 'bookingItems.assignedStaff.employeeId': oid(employeeId) }] },
-      {
-        $or: [
-          { selectedDates: { $elemMatch: { $gte: from, $lte: `${to}￿` } } },
-          { 'bookingItems.selectedDates': { $elemMatch: { $gte: from, $lte: `${to}￿` } } },
-          { selectedDates: { $size: 0 }, bookingDate: dayRange(from, to) },
-        ],
-      },
+      ...(from
+        ? [
+            {
+              $or: [
+                { selectedDates: { $elemMatch: { $gte: from, $lte: `${to}￿` } } },
+                { 'bookingItems.selectedDates': { $elemMatch: { $gte: from, $lte: `${to}￿` } } },
+                { selectedDates: { $size: 0 }, bookingDate: dayRange(from, to) },
+              ],
+            },
+          ]
+        : []),
     ],
   })
     .select(PORTFOLIO_BOOKING_FIELDS)
+    .sort({ serviceStart: -1, bookingDate: -1, _id: -1 })
     .limit(500)
     .lean();
 
@@ -64,7 +69,7 @@ export const myWorks = async (employeeId, { from, to, today }) => {
   if (!bookings.length) return [];
   const ids = bookings.map((w) => w.b._id);
   const [posts, footage, reviews, mine] = await Promise.all([
-    ContentItem.find({ bookingId: { $in: ids }, artistIds: oid(employeeId), status: 'published' }).select(POST_FIELDS).sort({ publishedDate: -1 }).lean(),
+    findPortfolioPosts({ bookingId: { $in: ids }, artistIds: oid(employeeId), status: 'published' }, { limit: 2000 }), // Instagram posts and Dropbox works
     WorkFootage.find({ bookingId: { $in: ids } }).select('bookingId day folderName links files totalBytes status fileRequestUrl').lean(),
     reviewsOfBookings(ids.map(String)),
     ArtistWorkReview.find({ artistId: oid(employeeId), bookingId: { $in: ids }, kind: 'head' }).lean(),
@@ -100,7 +105,7 @@ export const headerOf = async (employeeId) => {
   const [emp, works, posts, rated] = await Promise.all([
     Employee.findById(employeeId).select('name profileImage instagram artistRole').lean(),
     Booking.countDocuments({ $or: [{ 'assignedStaff.employeeId': oid(employeeId) }, { 'bookingItems.assignedStaff.employeeId': oid(employeeId) }], status: { $nin: ['cancelled', 'canceled', 'rejected', 'lost', 'draft', 'pending', 'postponed'] } }),
-    ContentItem.countDocuments({ artistIds: oid(employeeId), status: 'published' }),
+    countPortfolioPosts({ artistIds: oid(employeeId), status: 'published' }),
     Review.find(clientReviewsFilter(employeeId)).select('overall brideScore teamMemberScore').limit(2000).lean(),
   ]);
   const scores = rated.map(workScore).filter((s) => s > 0);

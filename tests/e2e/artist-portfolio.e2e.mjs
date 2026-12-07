@@ -34,6 +34,7 @@ const { ensureDefaultRoles } = await import(new URL('controllers/roleController.
 const { sanitizeErrorResponses, errorHandler } = await import(new URL('middleware/errorMiddleware.js', root));
 await import(new URL('utils/asyncErrors.js', root));
 const { _setThumbCopier } = await import(new URL('services/portfolioThumbs.js', root));
+const { _setFrameGrabber, _setThumbUploader, _resetVideoThumbs } = await import(new URL('services/videoThumbs.js', root));
 const { addIgMedia } = await import(new URL('services/metaIgSync.js', root));
 const { runPortfolioReminders } = await import(new URL('services/portfolioReminders.js', root));
 const { addDays, todayIst } = await import(new URL('utils/istDate.js', root));
@@ -47,6 +48,15 @@ _setThumbCopier(async (src, name) => {
   copies.push({ src, name });
   return `https://res.cloudinary.com/test/${name}.jpg`;
 });
+// a video's picture: what ffmpeg would be pointed at, and the frame it would give (never Dropbox itself, never Cloudinary)
+const frames = [];
+let frameFails = false;
+_setFrameGrabber(async (sources) => {
+  frames.push(sources);
+  if (frameFails) throw new Error('Dropbox refused the file');
+  return Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+});
+_setThumbUploader(async (jpg, name) => `https://res.cloudinary.com/test/${name}.jpg`);
 
 // ── a stand-in Dropbox ──────────────────────────────────────────────────────
 const dbx = { folders: new Set(), files: new Map(), uploads: 0 };
@@ -463,6 +473,269 @@ await check('a work day owing its photos and videos: its artists are told once, 
   const again = await runPortfolioReminders(new Date());
   assert.deepEqual([again.told, again.digest], [0, false]);
   assert.equal(await Notification.countDocuments({ type: 'artist_content_due' }), 2);
+});
+
+console.log('\nPhase 6 — the Artist Gallery: Meta (credit an Instagram post) and Dropbox links (the Creative Director / admin)');
+const cd = await login('Cee Director', 'artist', { extra: { creativeDirector: true } });
+const boss = await login('Ada Admin', 'admin');
+const BX = await raw({ bookingNumber: 'BK-X', customerName: 'Nobody Yet', service: 'Bridal Makeup', selectedDates: [yesterday], assignedStaff: [] });
+const PHOTO = 'https://www.dropbox.com/scl/fi/p1/Amina%20bridal.jpg?rlkey=k1&dl=0';
+const VIDEO = 'https://www.dropbox.com/scl/fi/v1/amina-reel.mp4?rlkey=k2&dl=0';
+const Item = M('PortfolioItem');
+let photoId, videoId;
+await check('Dropbox: admin pastes photo and video links of a work → its artists\' gallery (never the driver); folders and other files refused in words', async () => {
+  const r = await call('POST', '/artist-portfolio/manage/dropbox', boss, { bookingId: String(B1), links: `${PHOTO}\n${VIDEO}\nhttps://www.dropbox.com/scl/fo/f1/folder?rlkey=x\nhttps://www.dropbox.com/s/z/brief.pdf` });
+  assert.equal(r.status, 201, r.text);
+  assert.deepEqual(r.body.added.map((a) => [a.fileName, a.mediaType]), [['Amina bridal.jpg', 'image'], ['amina-reel.mp4', 'video']]);
+  assert.deepEqual(ids(r.body.added[0].artistIds), ids([nihala.id, anu.id]), 'the work\'s artists — not Ravi the driver');
+  assert.deepEqual(r.body.skipped.map((x) => /folder/.test(x.reason) || /not a photo or a video/.test(x.reason)), [true, true]);
+  [photoId, videoId] = r.body.added.map((a) => a.id);
+  const doc = await Item.findById(photoId).lean();
+  assert.ok(doc.workTags.includes('bridal') && doc.workTags.includes('kozhikode'), doc.workTags.join(','));
+  assert.equal(doc.link, 'https://www.dropbox.com/scl/fi/p1/Amina%20bridal.jpg?rlkey=k1', 'kept as pasted (rlkey), dl off');
+  assert.ok(doc.fileUrl.endsWith('raw=1'));
+  // the photo's picture kept in Cloudinary once (the video has none to copy)
+  for (let i = 0; i < 20 && !(await Item.findById(photoId).lean()).portfolioThumbUrl; i += 1) await new Promise((ok) => setTimeout(ok, 50));
+  assert.equal((await Item.findById(photoId).lean()).portfolioThumbUrl, `https://res.cloudinary.com/test/ig_dbx_${photoId}.jpg`);
+  // the video's own picture: a frame grabbed in the background, read from Dropbox's https address only
+  await _resetVideoThumbs();
+  assert.equal((await Item.findById(videoId).lean()).portfolioThumbUrl, `https://res.cloudinary.com/test/dbx_${videoId}.jpg`);
+  assert.equal(frames.length, 1, 'one frame, for the video only');
+  assert.ok(frames[0].length && frames[0].every((u) => u.startsWith('https://') && /dropbox/.test(new URL(u).hostname)), frames[0].join(' '));
+  assert.ok(frames[0].at(-1).endsWith('raw=1'), 'the shared link last');
+  const again = await call('POST', '/artist-portfolio/manage/dropbox', cd, { bookingId: String(B1), links: [PHOTO] });
+  assert.equal(again.status, 200, again.text);
+  assert.deepEqual([again.body.added.length, again.body.skipped[0]?.reason], [0, 'Already in this work\'s gallery.'], 'the Creative Director may add; the same file once');
+});
+await check('a video whose picture could not be made gets it when next opened (not again within the hour); every tile then shows it', async () => {
+  await Item.updateOne({ _id: videoId }, { $set: { portfolioThumbUrl: '' } });
+  frameFails = true;
+  const n = frames.length;
+  assert.equal((await call('GET', `/artist-portfolio/items/${videoId}/media`, boss)).status, 200);
+  await new Promise((ok) => setTimeout(ok, 30));
+  assert.equal(frames.length, n + 1, 'opened without a picture → tried');
+  assert.equal((await Item.findById(videoId).lean()).portfolioThumbUrl, '', 'it failed: nothing saved, nothing broken');
+  assert.equal((await call('GET', `/artist-portfolio/items/${videoId}/media`, boss)).status, 200);
+  await new Promise((ok) => setTimeout(ok, 30));
+  assert.equal(frames.length, n + 1, 'not tried again within the hour');
+  await _resetVideoThumbs(); // the hour is up
+  frameFails = false;
+  const m = await call('GET', `/artist-portfolio/items/${videoId}/media`, boss);
+  assert.equal(m.status, 200);
+  await _resetVideoThumbs();
+  const pic = `https://res.cloudinary.com/test/dbx_${videoId}.jpg`;
+  assert.equal((await Item.findById(videoId).lean()).portfolioThumbUrl, pic);
+  const g = await call('GET', '/artist-portfolio/others?scope=gallery&source=dropbox', boss);
+  assert.equal(g.body.posts.find((p) => p.id === String(videoId))?.picture, pic, 'the gallery tile shows the video\'s own picture');
+});
+await check('Dropbox: only the Creative Director and admin add — not Marketing, the Artist Head, an artist, sales; a cancelled work or one with nobody on it is refused', async () => {
+  for (const who of [mkt, nihala, head, sales]) assert.equal((await call('POST', '/artist-portfolio/manage/dropbox', who, { bookingId: String(B1), links: [VIDEO] })).status, 403, who.user.name);
+  assert.equal((await call('POST', '/artist-portfolio/manage/dropbox', boss, { bookingId: String(B4), links: [VIDEO] })).status, 409);
+  assert.equal((await call('POST', '/artist-portfolio/manage/dropbox', cd, { bookingId: String(BX), links: [VIDEO] })).status, 409);
+  assert.equal((await call('POST', '/artist-portfolio/manage/dropbox', boss, { bookingId: 'nope', links: [VIDEO] })).status, 400);
+  assert.equal((await call('POST', '/artist-portfolio/manage/dropbox', boss, { bookingId: String(B1), links: '' })).status, 400);
+});
+await check('the Dropbox works show next to the Instagram posts: her posts, her work card, Other Artists (no client), the source filter, the counts', async () => {
+  const mine = await call('GET', '/artist-portfolio/posts', nihala);
+  assert.deepEqual(mine.body.posts.filter((p) => p.source === 'dropbox').map((p) => p.fileName).sort(), ['Amina bridal.jpg', 'amina-reel.mp4']);
+  const work = await call('GET', `/artist-portfolio/works/${B1}`, nihala);
+  assert.equal(work.body.posts.filter((p) => p.source === 'dropbox').length, 2);
+  const others = await call('GET', '/artist-portfolio/others?source=dropbox', fida);
+  assert.equal(others.status, 200, others.text);
+  assert.deepEqual(others.body.posts.map((p) => p.source), ['dropbox', 'dropbox']);
+  assert.ok(!others.text.includes('Amina K') && !others.text.includes('BK-1'), 'never the client');
+  const ig = await call('GET', '/artist-portfolio/others?source=instagram', fida);
+  assert.ok(ig.body.posts.every((p) => p.source === 'instagram'));
+  const all = await call('GET', '/artist-portfolio/others', fida);
+  assert.equal(all.body.total, ig.body.total + 2);
+  assert.equal((await call('GET', '/artist-portfolio/others?source=tiktok', fida)).status, 400);
+  const artists = await call('GET', '/artist-portfolio/artists', mkt);
+  assert.equal(artists.status, 200, 'Marketing opens the gallery too');
+  assert.ok(artists.body.artists.find((a) => a.id === anu.id).posts >= 2);
+});
+await check('a Dropbox work opens inside the app (a signed stream address, the Dropbox link) for anyone who may see the gallery', async () => {
+  const m = await call('GET', `/artist-portfolio/items/${videoId}/media`, fida);
+  assert.equal(m.status, 200, m.text);
+  assert.match(m.body.stream, /^\/marketing\/media\/stream\/.+/);
+  assert.equal(m.body.link, 'https://www.dropbox.com/scl/fi/v1/amina-reel.mp4?rlkey=k2');
+  assert.equal((await call('GET', `/artist-portfolio/items/${videoId}/media`, mkt)).status, 200);
+  assert.equal((await call('GET', `/artist-portfolio/items/${videoId}/media`, sales)).status, 403);
+});
+await check('Meta: the Creative Director / admin list the Instagram posts (only those, with their credit) and credit one to a work — its artists get it', async () => {
+  assert.equal((await call('GET', '/artist-portfolio/manage/instagram', mkt)).status, 403, 'Marketing does not credit in the gallery');
+  const list = await call('GET', '/artist-portfolio/manage/instagram', boss);
+  assert.equal(list.status, 200, list.text);
+  const reel = list.body.posts.find((p) => p.permalink === 'https://www.instagram.com/reel/XYZ/');
+  assert.ok(reel, 'the synced post');
+  assert.ok(list.body.posts.every((p) => p.permalink.startsWith('https://www.instagram.com/')), 'only Instagram posts the sync brought in');
+  assert.deepEqual(reel.artists.map((a) => a.name), ['Fida']);
+  const cr = await call('POST', `/artist-portfolio/manage/instagram/${reel.id}/credit`, cd, { bookingId: String(B5) });
+  assert.equal(cr.status, 200, cr.text);
+  const p = await Content.findById(reel.id).lean();
+  assert.deepEqual([p.creditSource, ids(p.artistIds), String(p.bookingId)], ['manual', [anu.id], String(B5)]);
+  assert.ok(p.workTags.includes('engagement'));
+  const anuPosts = await call('GET', '/artist-portfolio/posts', anu);
+  assert.ok(anuPosts.body.posts.some((x) => x.id === reel.id && x.source === 'instagram'));
+  assert.equal((await call('GET', '/artist-portfolio/manage/instagram?uncredited=1', boss)).body.posts.some((x) => x.id === reel.id), false);
+  assert.equal((await call('POST', `/artist-portfolio/manage/instagram/${reel.id}/credit`, mkt, { bookingId: String(B5) })).status, 403);
+  assert.equal((await call('GET', '/artist-portfolio/manage/instagram', nihala)).status, 403);
+  const plain = await publish(mkt, { title: 'Typed by hand' });
+  assert.equal((await call('POST', `/artist-portfolio/manage/instagram/${plain._id}/credit`, boss, { bookingId: String(B5) })).status, 404, 'not a synced Instagram post');
+});
+await check('a Dropbox work taken out of the gallery: gone from her posts and Other Artists; only the CD / admin may (not Marketing)', async () => {
+  assert.equal((await call('DELETE', `/artist-portfolio/manage/items/${photoId}`, nihala)).status, 403);
+  assert.equal((await call('DELETE', `/artist-portfolio/manage/items/${photoId}`, mkt)).status, 403);
+  const r = await call('DELETE', `/artist-portfolio/manage/items/${photoId}`, cd);
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.body.status, 'removed');
+  assert.equal((await call('DELETE', `/artist-portfolio/manage/items/${photoId}`, boss)).status, 404);
+  const mine = await call('GET', '/artist-portfolio/posts', nihala);
+  assert.deepEqual(mine.body.posts.filter((p) => p.source === 'dropbox').map((p) => p.fileName), ['amina-reel.mp4']);
+  assert.equal((await call('GET', `/artist-portfolio/items/${photoId}/media`, fida)).status, 404);
+  assert.equal((await Item.findById(photoId).lean()).removedByName, 'Cee Director');
+});
+
+console.log('\nPhase 7 — the work finder (bride / phone / booking, artist, dates) and a bride with two events and two videos');
+// Ayana: the engagement 6 days ago (Nihala + Anu, Ravi drives) and the wedding 4 days ago (Fida + Anu) — one booking, two works
+const d1 = addDays(today, -6);
+const d2 = addDays(today, -4);
+const BW = await raw({
+  bookingNumber: 'BK-W',
+  customerName: 'Ayana Riyas',
+  phone: '+91 98470 12345',
+  service: 'Wedding Package',
+  district: 'Thrissur',
+  selectedDates: [d1, d2],
+  bookingItems: [
+    { service: 'Engagement', selectedDates: [d1], assignedStaff: [staff(nihala, 'lead', 'Lead Artist'), staff(anu, 'assistant'), staff(ravi, 'driver')] },
+    { service: 'Wedding', selectedDates: [d2], assignedStaff: [staff(fida, 'lead', 'Lead Artist'), staff(anu, 'assistant')] },
+  ],
+});
+const BOLD = await raw({ bookingNumber: 'BK-OLD', customerName: 'Old Bride', service: 'Bridal Makeup', selectedDates: [addDays(today, -90)], assignedStaff: [staff(fida, 'lead')] });
+const works = async (who, qs = '') => call('GET', `/artist-portfolio/manage/works${qs}`, who);
+const rowsOf = (r) => r.body.works.map((w) => `${w.bookingNumber}@${w.day}`);
+await check('the finder: one row per work day (Ayana twice), the newest first, the last 45 days up to today; never a cancelled or future work', async () => {
+  const r = await works(boss);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual([r.body.from, r.body.to], [addDays(today, -44), today]);
+  assert.deepEqual(rowsOf(r), [`BK-1@${yesterday}`, `BK-X@${yesterday}`, `BK-5@${addDays(today, -2)}`, `BK-W@${d2}`, `BK-2@${addDays(today, -5)}`, `BK-W@${d1}`]);
+  assert.deepEqual(r.body.works.find((w) => w.bookingNumber === 'BK-X').artists, [], 'shown, with nobody on it (the app greys it out)');
+  const wed = r.body.works.find((w) => w.day === d2 && w.bookingNumber === 'BK-W');
+  assert.deepEqual([wed.client, wed.dayIndex, wed.dayCount, wed.otherDays, wed.packages, wed.district], ['Ayana Riyas', 2, 2, [d1], ['Wedding'], 'Thrissur']);
+  assert.deepEqual(wed.artists.map((a) => [a.name, a.role]), [['Fida', 'Lead Artist'], ['Anu', 'Assistant']]);
+  const eng = r.body.works.find((w) => w.day === d1);
+  assert.deepEqual(eng.artists.map((a) => a.name), ['Nihala P T', 'Anu'], 'that day\'s artists — never the driver');
+  const amina = r.body.works.find((w) => w.bookingNumber === 'BK-1');
+  assert.deepEqual([amina.gallery.videos, amina.gallery.photos, amina.gallery.files.map((f) => f.fileName)], [1, 0, ['amina-reel.mp4']], 'what is in the gallery already (the photo was taken out)');
+  assert.equal(r.body.works.find((w) => w.bookingNumber === 'BK-5').gallery.instagram, 1);
+});
+await check('the finder search: the bride\'s name, her phone (any spacing) or the booking number — any date', async () => {
+  assert.deepEqual(rowsOf(await works(cd, '?q=ayana')), [`BK-W@${d2}`, `BK-W@${d1}`]);
+  assert.deepEqual(rowsOf(await works(cd, `?q=${encodeURIComponent('98470 12345')}`)), [`BK-W@${d2}`, `BK-W@${d1}`]);
+  assert.deepEqual(rowsOf(await works(cd, '?q=BK-1')), [`BK-1@${yesterday}`]);
+  assert.deepEqual(rowsOf(await works(cd, '?q=old%20bride')), [`BK-OLD@${addDays(today, -90)}`], 'older than 45 days: found by name');
+});
+await check('the finder filters: an artist (only the days she was on), dates, "nothing in the gallery yet"; only the CD / admin', async () => {
+  assert.deepEqual(rowsOf(await works(boss, `?artist=${nihala.id}`)), [`BK-1@${yesterday}`, `BK-W@${d1}`], 'Nihala: the engagement, not the wedding; not the future BK-3 nor the cancelled BK-4');
+  assert.deepEqual(rowsOf(await works(boss, `?artist=${fida.id}&from=${d1}&to=${d2}`)), [`BK-W@${d2}`, `BK-2@${addDays(today, -5)}`], 'Fida: the wedding (not the engagement) and her own BK-2');
+  assert.deepEqual(rowsOf(await works(boss, `?from=${d2}&to=${d1}`)), [`BK-W@${d2}`, `BK-2@${addDays(today, -5)}`, `BK-W@${d1}`], 'from / to the wrong way round');
+  assert.deepEqual(rowsOf(await works(boss, '?empty=1')), [`BK-X@${yesterday}`, `BK-W@${d2}`, `BK-W@${d1}`], 'BK-1 has a video; BK-5 and BK-2 an Instagram post');
+  assert.deepEqual(rowsOf(await works(boss, `?to=${addDays(today, 5)}&from=${today}`)), [`BK-3@${addDays(today, 3)}`], 'later dates when asked');
+  assert.equal((await works(boss, '?from=2026-13-40')).status, 400);
+  assert.equal((await works(boss, '?artist=nope')).status, 400);
+  for (const who of [mkt, head, nihala, sales]) assert.equal((await works(who)).status, 403, who.user.name);
+});
+const FILM = 'https://www.dropbox.com/scl/fi/w1/ayana-engagement-film.mp4?rlkey=a1&dl=0';
+const REEL = 'https://www.dropbox.com/scl/fi/w2/ayana-engagement-reel.mp4?rlkey=a2&dl=0';
+const WED = 'https://www.dropbox.com/scl/fi/w3/ayana-wedding.mp4?rlkey=a3&dl=0';
+let filmId;
+await check('two videos of one event, each with its own name, go to THAT day\'s artists only; the wedding\'s video to the wedding\'s', async () => {
+  const r = await call('POST', '/artist-portfolio/manage/dropbox', cd, { bookingId: String(BW), day: d1, links: [{ link: FILM, title: 'Full film' }, { link: REEL, title: 'Reel' }] });
+  assert.equal(r.status, 201, r.text);
+  assert.deepEqual([r.body.day, r.body.artists], [d1, ['Nihala P T', 'Anu']]);
+  assert.deepEqual(r.body.added.map((a) => [a.fileName, a.title, a.workDay]), [['ayana-engagement-film.mp4', 'Full film', d1], ['ayana-engagement-reel.mp4', 'Reel', d1]]);
+  assert.deepEqual(ids(r.body.added[0].artistIds), ids([nihala.id, anu.id]), 'not Fida (the wedding), not Ravi');
+  filmId = r.body.added[0].id;
+  const doc = await Item.findById(filmId).lean();
+  assert.equal(doc.publishedDate.toISOString(), new Date(`${d1}T12:00:00+05:30`).toISOString());
+  assert.ok(doc.workTags.includes('engagement'), doc.workTags.join(','));
+  const w = await call('POST', '/artist-portfolio/manage/dropbox', boss, { bookingId: String(BW), day: d2, links: `${WED}\n${FILM}`, title: 'Wedding film' });
+  assert.equal(w.status, 201, w.text);
+  assert.deepEqual([w.body.artists, w.body.added.map((a) => [a.fileName, a.title])], [['Fida', 'Anu'], [['ayana-wedding.mp4', 'Wedding film']]]);
+  assert.deepEqual(w.body.skipped.map((x) => x.reason), [`Already added to this booking, for ${d1}.`], 'one file, one work day');
+  assert.equal((await call('POST', '/artist-portfolio/manage/dropbox', boss, { bookingId: String(BW), day: addDays(today, -1), links: [WED] })).status, 400, 'not a day of the work');
+  // each artist sees only her own day's works
+  const fileNames = async (who) => (await call('GET', '/artist-portfolio/posts', who)).body.posts.filter((p) => p.source === 'dropbox').map((p) => p.fileName).sort();
+  assert.deepEqual(await fileNames(nihala), ['amina-reel.mp4', 'ayana-engagement-film.mp4', 'ayana-engagement-reel.mp4']);
+  assert.deepEqual(await fileNames(fida), ['ayana-wedding.mp4']);
+  assert.deepEqual(await fileNames(anu), ['amina-reel.mp4', 'ayana-engagement-film.mp4', 'ayana-engagement-reel.mp4', 'ayana-wedding.mp4']);
+  // the finder shows what each day holds now
+  const after = await works(cd, '?q=ayana');
+  assert.deepEqual(after.body.works.map((x) => [x.day, x.gallery.videos, x.gallery.files.map((f) => f.title)]), [[d2, 1, ['Wedding film']], [d1, 2, ['Full film', 'Reel']]]);
+});
+await check('Meta: an Instagram post credited to one day of the work → that day\'s artists and look', async () => {
+  const igId = (await Content.collection.insertOne({ platform: 'instagram', status: 'published', igMediaId: 'ig-ayana', permalink: 'https://www.instagram.com/reel/AYANA/', title: '', caption: 'Ayana on her wedding day', mediaType: 'video', contentType: 'reel', brand: 'main', publishedDate: new Date(), artistIds: [], hashtags: [], createdAt: new Date() })).insertedId;
+  const r = await call('POST', `/artist-portfolio/manage/instagram/${igId}/credit`, cd, { bookingId: String(BW), day: d2 });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual([r.body.day, r.body.artists], [d2, ['Fida', 'Anu']]);
+  const p = await Content.findById(igId).lean();
+  assert.deepEqual(ids(p.artistIds), ids([fida.id, anu.id]));
+  assert.ok(!p.workTags.includes('engagement'), p.workTags.join(','));
+  assert.equal((await call('POST', `/artist-portfolio/manage/instagram/${igId}/credit`, cd, { bookingId: String(BW), day: 'someday' })).status, 400);
+});
+await check('one work\'s finished works together (the gallery\'s "More from this work"): both sources, each with its name, day and bride', async () => {
+  const r = await call('GET', `/artist-portfolio/others?scope=gallery&work=${BW}`, mkt);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.body.posts.map((p) => [p.source, p.title, p.workDay, p.bookingId]).sort(), [
+    ['dropbox', 'Full film', d1, String(BW)],
+    ['dropbox', 'Reel', d1, String(BW)],
+    ['dropbox', 'Wedding film', d2, String(BW)],
+    ['instagram', '', '', String(BW)],
+  ].sort());
+  assert.deepEqual([...new Set(r.body.posts.map((p) => p.client))], ['Ayana Riyas'], 'the gallery shows whose bride it was');
+  assert.ok(!r.text.includes('98470'), 'never her phone');
+  assert.equal((await call('GET', '/artist-portfolio/others?scope=gallery&work=nope', mkt)).status, 404);
+  // an artist's Other Artists stays as it was: never the booking or the name, and no work filter
+  const art = await call('GET', `/artist-portfolio/others?scope=gallery&work=${BW}`, fida);
+  assert.equal(art.status, 200, art.text);
+  assert.ok(!art.text.includes('bookingId') && !art.text.includes('Full film') && !art.text.includes('Ayana') && !art.text.includes('"client"'), 'a plain artist never gets the work, the title or the bride');
+  assert.ok(art.body.posts.every((p) => !p.artists.some((a) => a.id === fida.id)), 'not her own');
+  // the Creative Director who is also an artist sees the whole gallery, her own works too
+  const cdView = await call('GET', '/artist-portfolio/others?scope=gallery&source=dropbox', cd);
+  assert.equal(cdView.body.total, 4);
+  void BOLD;
+});
+
+// ── leadership (the user, 2026-12-04: "CEO needs show the portfolio") ──
+const chief = await login('Chief', 'ceo', { artistRole: 'staff' });
+const director = await login('Director', 'executive_director', { artistRole: 'staff' });
+
+await check('the CEO and the Executive Director see the Artist Gallery — every work, the bride, its filters, and play its videos', async () => {
+  for (const who of [chief, director]) {
+    const g = await call('GET', '/artist-portfolio/others?scope=gallery&source=dropbox', who);
+    assert.equal(g.status, 200, g.text);
+    assert.equal(g.body.total, 4, 'the whole gallery, as the Creative Director sees it');
+    assert.ok(g.text.includes('"client"'), 'the bride, as in the gallery');
+    assert.equal((await call('GET', `/artist-portfolio/others?scope=gallery&work=${BW}`, who)).status, 200);
+    assert.equal((await call('GET', '/artist-portfolio/others?scope=gallery&source=instagram', who)).status, 200);
+    assert.equal((await call('GET', '/artist-portfolio/filters', who)).status, 200);
+    assert.equal((await call('GET', '/artist-portfolio/artists', who)).status, 200);
+    const m = await call('GET', `/artist-portfolio/items/${g.body.posts[0].id}/media`, who);
+    assert.equal(m.status, 200, m.text);
+  }
+});
+
+await check('…and change nothing: no adding, crediting, removing, reviewing, no finder, no portfolio of their own', async () => {
+  const id = (await call('GET', '/artist-portfolio/others?scope=gallery&source=dropbox', chief)).body.posts[0].id;
+  for (const who of [chief, director]) {
+    assert.equal((await call('POST', '/artist-portfolio/manage/dropbox', who, { bookingId: BW, links: [] })).status, 403);
+    assert.equal((await call('DELETE', `/artist-portfolio/manage/items/${id}`, who)).status, 403);
+    assert.equal((await call('GET', '/artist-portfolio/manage/works', who)).status, 403);
+    assert.equal((await call('GET', '/artist-portfolio/manage/instagram', who)).status, 403);
+    assert.equal((await call('GET', '/artist-portfolio/head/queue', who)).status, 403);
+    assert.equal((await call('GET', '/artist-portfolio/me', who)).status, 403);
+  }
+  assert.equal((await call('GET', `/artist-portfolio/items/${id}/media`)).status, 401, 'never without a login');
 });
 
 console.log(`\n${pass} passed, ${failures.length} failed`);

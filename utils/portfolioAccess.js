@@ -5,6 +5,7 @@
 //   - the reviewers above the artists: the Artist Head (role or flag), the Creative Director (flag) and management.
 import { teamOfBooking } from './workReview.js';
 import { isArtistHead } from './allocationAccess.js';
+import { isLeadership } from './leadership.js';
 
 const lc = (v) => String(v ?? '').trim().toLowerCase();
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
@@ -23,3 +24,16 @@ export const canHeadReview = (u) => ['admin', 'manager'].includes(lc(u?.role)) |
 
 /** May open the portfolio screens at all: the artists themselves and the reviewers above them. */
 export const canOpenPortfolio = (u) => isPortfolioArtist(u) || canHeadReview(u);
+
+/**
+ * Who adds works to the Artist Gallery (Dropbox links, Instagram credits) and takes them out: ONLY the Creative Director, admin and
+ * management (the owner's rule, 2026-12-03). Marketing and the Artist Head see the gallery but do not add to it.
+ */
+export const mayManageGallery = (u) => ['admin', 'manager'].includes(lc(u?.role)) || u?.creativeDirector === true;
+
+/**
+ * Sees the Artist Gallery (every artist's finished work, with the bride) and plays its works, but adds, credits, removes and reviews
+ * nothing: the CEO and the Executive Director (the user, 2026-12-04: "CEO needs show the portfolio"; middleware/ceoGuard.js refuses
+ * their writes anyway). Marketing and the Creative Director are let in by contentController.canEnterCreative.
+ */
+export const isGalleryViewer = (u) => isLeadership(u);

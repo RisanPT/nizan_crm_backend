@@ -44,6 +44,9 @@ export const artistSafeReview = (view) => {
 };
 
 const pictureOf = (p) => p.portfolioThumbUrl || p.thumbUrl || p.igPictureUrl || '';
+/** Where a finished work came from: an Instagram post, or a photo / video added from Dropbox (services/portfolioPosts.js). */
+export const sourceOf = (p) => (p?.source === 'dropbox' ? 'dropbox' : 'instagram');
+export const GALLERY_SOURCES = ['', 'instagram', 'dropbox'];
 const figures = (m = {}) => ({ likes: m.likes ?? 0, comments: m.comments ?? 0, reach: m.reach ?? 0, views: m.views ?? 0, saves: m.saves ?? 0 });
 const dayOf = (d) => {
   const t = d ? new Date(d) : null;
@@ -63,10 +66,13 @@ export const myPostView = (p) => ({
   tags: p.workTags ?? [],
   creditSource: p.creditSource ?? '',
   bookingId: p.bookingId ? idOf(p.bookingId) : null,
+  source: sourceOf(p),
+  fileName: p.fileName ?? '',
+  workDay: sourceOf(p) === 'dropbox' ? p.workDay || '' : '',
 });
 
 /** A COLLEAGUE's post: the work as it went out — never who the client was. [names] = Map(employee id → name). */
-export const othersPostView = (p, names = new Map(), { myReviews = [] } = {}) => ({
+export const othersPostView = (p, names = new Map(), { myReviews = [], withWork = false, clients = new Map() } = {}) => ({
   id: idOf(p),
   contentType: p.contentType ?? '',
   mediaType: p.mediaType ?? '',
@@ -80,13 +86,26 @@ export const othersPostView = (p, names = new Map(), { myReviews = [] } = {}) =>
   artists: (p.artistIds ?? []).map(idOf).filter((id) => names.has(id)).map((id) => ({ id, name: names.get(id) })),
   // the reviews the viewer wrote of this post's artists (her own; nobody else's)
   myReviews,
+  source: sourceOf(p),
+  fileName: p.fileName ?? '',
+  // the Artist Gallery's own view only (never an artist's Other Artists): the work it shows ("More from this work"), its bride
+  // ([clients] = Map(booking id → name)) and, for a Dropbox work, its own name ("Full film") and day
+  ...(withWork
+    ? {
+        bookingId: p.bookingId ? idOf(p.bookingId) : '',
+        client: p.bookingId ? clients.get(idOf(p.bookingId)) ?? '' : '',
+        title: sourceOf(p) === 'dropbox' ? p.title ?? '' : '',
+        workDay: sourceOf(p) === 'dropbox' ? p.workDay || '' : '',
+      }
+    : {}),
 });
 
 /** The Other Artists filter as a query on posts (all optional). [me] = the viewer's employee id: her own posts are not "other". */
-export const othersFilter = ({ me, artist = '', look = '', district = '', month = '' }, { oid, monthRange }) => {
+export const othersFilter = ({ me, artist = '', look = '', district = '', month = '', work = '' }, { oid, monthRange }) => {
   const and = [{ status: 'published' }, { 'artistIds.0': { $exists: true } }];
   if (me) and.push({ artistIds: { $ne: oid(me) } });
   if (artist) and.push({ artistIds: oid(artist) });
+  if (work) and.push({ bookingId: oid(work) }); // one work's finished works (both sources)
   for (const t of [look, district].map(lc).filter(Boolean)) and.push({ workTags: t });
   if (month) and.push({ publishedDate: monthRange(month) });
   return { $and: and };

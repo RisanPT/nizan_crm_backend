@@ -1,9 +1,19 @@
 import mongoose from 'mongoose';
 import { normalizeAssignedStaff, staffByUnit, summarizeAssignedStaff } from '../utils/bookingStaff.js';
-import { autoAllocateBooking, confirmAllocation, dayFullMessage, fourthWorkCheck, logShadowSuggestion, syncAllocationsForBooking } from '../services/artistAllocation.js';
+import { applyBookingTimeChoice, autoAllocateBooking, confirmAllocation, dayFullMessage, fourthWorkCheck, logShadowSuggestion, syncAllocationsForBooking } from '../services/artistAllocation.js';
+import { geoInputsChanged, geographyOf } from '../services/geographySnapshot.js';
 import { mayAllocate } from '../utils/allocationAccess.js';
 
 /// The allocation never stops a booking save: a failure is logged and the save goes on (like safePost for the ledger).
+// Booking intelligence (services/bookingIntel.js): the date-change log, the cancel time and the freed slots — never blocks a save.
+const safeIntel = async (fn) => {
+  try {
+    return await fn();
+  } catch (err) {
+    console.error('booking intelligence failed (booking saved without it):', err?.message ?? err);
+    return null;
+  }
+};
 const safeAllocation = async (fn) => {
   try {
     return await fn();
@@ -40,6 +50,8 @@ import {
   NOTIFICATION_TYPES,
 } from '../utils/notify.js';
 import { creationAudit, recordStatusChange } from '../utils/crmBookingAudit.js';
+import { recordBookingChange, releaseAllocationsOf } from '../services/bookingIntel.js';
+import { bumpCapacity } from '../services/capacity.js';
 
 const EXTRA_DATE_AMOUNT = 3000;
 
@@ -452,6 +464,8 @@ const normalizeBookingItems = async ({
       mapUrl: String(item?.mapUrl ?? '').trim(),
       startTime: String(item?.startTime ?? '').trim(),
       endTime: String(item?.endTime ?? '').trim(),
+      // "time not fixed yet" on Add Booking; a time entered later wins over it (utils/artistAllocation.js workUnits)
+      timeNotFixed: item?.timeNotFixed === true,
       travelMode: String(item?.travelMode ?? '').trim(),
       travelTime: String(item?.travelTime ?? '').trim(),
       travelDistanceKm: Number(item?.travelDistanceKm) || 0,
@@ -536,6 +550,8 @@ const linkLeadsToBooking = async (booking) => {
       lead.districtId = booking.districtId || lead.districtId;
       lead.region = booking.region || lead.region;
       lead.district = booking.district || lead.district;
+      // the venue's stored geography comes with it (read-only — districtId above still decides who sees the lead)
+      if (booking.venueGeo?.pincode || booking.venueGeo?.lat != null) lead.geo = booking.venueGeo;
       await lead.save();
     }
   } catch (error) {
@@ -1344,6 +1360,8 @@ export const createBooking = async (req, res) => {
       ? await Customer.findOne({ $or: query })
       : null;
 
+    // where the place is (pincode / address) — worked out once here, stored on the customer and the booking (services/geographySnapshot.js)
+    const placeGeo = await geographyOf({ pincode, address });
     if (!customerExists) {
       await Customer.create({
         name: customerName,
@@ -1351,6 +1369,7 @@ export const createBooking = async (req, res) => {
         phone,
         address,
         pincode,
+        ...(placeGeo ? { geo: placeGeo } : {}),
         eventDate: effectiveSchedule.bookingDateValue,
         status: 'Active',
       });
@@ -1379,6 +1398,8 @@ export const createBooking = async (req, res) => {
           (!existingEmail.trim() || existingEmail.includes('@placeholder'))) {
         updates.email = normalizedEmail;
       }
+      // the customer's place changed (a pincode / address filled in): its geography follows
+      if ((updates.pincode || updates.address) && placeGeo) updates.geo = placeGeo;
       if (Object.keys(updates).length > 0) {
         await Customer.updateOne(
           { _id: customerExists._id },
@@ -1488,6 +1509,11 @@ export const createBooking = async (req, res) => {
           : null),
       regionId: normalizedRegionId,
       districtId: normalizedDistrictId,
+      // the venue's geography (the map link's position when there is one) — read-only, never the pricing district above
+      ...(await (async () => {
+        const venueGeo = mapUrl ? await geographyOf({ pincode, address, mapUrl }) : placeGeo;
+        return venueGeo ? { venueGeo } : {};
+      })()),
       driverId: normalizedDriverId,
       tripStatus: normalizedDriverId ? 'assigned' : 'unassigned',
       artistTripOtp: (normalizedDriverId && summaryAssignedStaff?.length > 0) ? generate4DigitOtp() : null,
@@ -1604,14 +1630,19 @@ export const createBooking = async (req, res) => {
     await safePost(() => syncBookingAdvance(booking, undefined, req.user?._id || null));
     // the smart allocation (best-effort): slots for staff put on a new booking; in shadow mode, what the ERP would have suggested
     await safeAllocation(() => syncAllocationsForBooking(booking.toObject(), { user: req.user, source: 'create' }));
+    bumpCapacity(); // a new booking takes slots: the booking-intelligence grid counts again
     await safeAllocation(() => logShadowSuggestion(booking.toObject()));
+    // the Add Booking "Artist" step: the artists chosen (or left for CRM) on the form go on now — re-checked against this moment; a pick
+    // that no longer fits is chosen again by its maker (artistPick.repick). An older app sends no choice: the paths below, as before.
+    const choice = req.user && req.body?.artistAllocation && typeof req.body.artistAllocation === 'object' ? req.body.artistAllocation : null;
+    const artistPick = choice ? await safeAllocation(() => applyBookingTimeChoice(booking.toObject(), choice, req.user)) : null;
     // a 4th work on a full date: straight to the artist found for it (the Artist Head OKs a work past her slots)
-    const fourthWork = fourthPlan
+    const fourthWork = fourthPlan && !choice
       ? await safeAllocation(async () => (await confirmAllocation({ user: req.user, bookingId: booking._id, bookingUpdatedAt: null /* just made here — the save's own steps touched it since */, picks: fourthPlan.units.map((u) => ({ unitKey: u.unitKey, teamId: u.fit.teamId })), source: 'fourth' })).results)
       : null;
     // automatic allocation (when switched on): a staff-made booking is confirmed — clean matches get their team now
-    const allocation = fourthPlan ? null : await safeAllocation(() => autoAllocateBooking(booking.toObject(), { user: req.user, source: 'create' }));
-    const fresh = allocation || fourthWork ? await Booking.findById(booking._id) : null;
+    const allocation = fourthPlan || choice ? null : await safeAllocation(() => autoAllocateBooking(booking.toObject(), { user: req.user, source: 'create' }));
+    const fresh = allocation || fourthWork || artistPick ? await Booking.findById(booking._id) : null;
 
     res.status(201).json({
       ...(fresh ?? booking).toObject(),
@@ -1619,6 +1650,7 @@ export const createBooking = async (req, res) => {
       driverDay,
       ...(allocation ? { allocation } : {}),
       ...(fourthWork ? { fourthWork } : {}),
+      ...(artistPick ? { artistPick } : {}),
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -1634,8 +1666,12 @@ export const updateBooking = async (req, res) => {
     }
     // To tell whether the advance changed in this edit.
     const previousAdvance = booking.advanceAmount;
+    // the booking as it was: for the booking intelligence (dates moved, cancelled, freed slots)
+    const intelBefore = booking.toObject();
     // who worked each package before this edit — the allocation tells the artists put on / taken off (services/artistAllocation.js)
     const staffBefore = staffByUnit(booking.toObject());
+    // the venue before this edit — its stored geography is worked out again only when it moved
+    const geoBefore = { pincode: booking.pincode, address: booking.address, mapUrl: booking.mapUrl };
     // The driver / vehicle before this edit — for the one-driver-per-artist-day rule.
     const previousFleet = { driverId: booking.driverId, vehicleId: booking.vehicleId };
 
@@ -1963,6 +1999,11 @@ export const updateBooking = async (req, res) => {
     } catch (driverDayErr) {
       console.error('driver-day rule failed (booking saved without it):', driverDayErr);
     }
+    // the venue moved (pincode / address / map link changed): its stored geography follows — best effort, never blocks the save
+    if (geoInputsChanged(geoBefore, booking)) {
+      const venueGeo = await geographyOf({ pincode: booking.pincode, address: booking.address, mapUrl: booking.mapUrl });
+      booking.venueGeo = venueGeo ?? undefined;
+    }
     let updatedBooking = await booking.save();
     if (bookedAtOverride) {
       await Booking.collection.updateOne(
@@ -1983,6 +2024,7 @@ export const updateBooking = async (req, res) => {
     await linkLeadsToBooking(updatedBooking);
     // the smart allocation's slots follow the staff of a NEW booking; in shadow mode, note what the ERP would have suggested
     await safeAllocation(() => syncAllocationsForBooking(updatedBooking.toObject(), { before: staffBefore, user: req.user, intent: req.body?.allocationIntent ?? null, source: 'manage' }));
+    await safeIntel(() => recordBookingChange({ before: intelBefore, after: updatedBooking.toObject(), user: req.user, reason: String(req.body?.cancelReason ?? '') }));
     if (previousStatus === 'pending' && String(updatedBooking.status ?? '').toLowerCase() === 'confirmed') {
       await safeAllocation(() => logShadowSuggestion(updatedBooking.toObject()));
     }
@@ -2082,7 +2124,11 @@ export const deleteBooking = async (req, res) => {
     const booking = await Booking.findById(req.params.id);
 
     if (booking) {
+      const intelBefore = booking.toObject();
       await booking.deleteOne();
+      // its artists' slots are free again, and the freed days are recorded (booking intelligence)
+      await safeIntel(() => releaseAllocationsOf(booking._id));
+      await safeIntel(() => recordBookingChange({ before: intelBefore, after: null, user: req.user }));
       // Remove its ledger voucher too, so revenue/A/R don't keep an orphan.
       await safePost(() => unpostDoc('Booking', booking._id));
       await unpostBookingAdvance(booking._id);

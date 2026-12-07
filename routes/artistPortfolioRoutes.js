@@ -9,6 +9,8 @@ import {
 
 // /api/artist-portfolio — the artists' portfolio (controllers/artistPortfolioController.js). Every handler checks who may (the artist
 // herself, or the Artist Head / Creative Director / management).
+import { addDropboxWorks, creditInstagramPost, getGalleryWorks, getInstagramPosts, getItemMedia, removeDropboxWork } from '../controllers/artistGalleryController.js';
+
 const router = express.Router();
 router.use(protect);
 
@@ -26,6 +28,13 @@ router.put('/others/:postId/reviews/:artistId', putPeerReview);
 router.get('/works/:bookingId', getMyWork);
 router.get('/works/:bookingId/raw', getMyRaw);
 router.post('/works/:bookingId/photos', artistsOnly, portfolioPhotoUpload, uploadMyPhotos);
+// the Artist Gallery's two ways in — Meta (credit an Instagram post to a work) and Dropbox links (controllers/artistGalleryController.js)
+router.get('/manage/works', getGalleryWorks);
+router.get('/manage/instagram', getInstagramPosts);
+router.post('/manage/instagram/:postId/credit', creditInstagramPost);
+router.post('/manage/dropbox', addDropboxWorks);
+router.delete('/manage/items/:id', removeDropboxWork);
+router.get('/items/:id/media', getItemMedia);
 router.get('/head/queue', getHeadQueue);
 router.get('/head/artist/:employeeId', getHeadArtist);
 router.put('/head/works/:bookingId/reviews/:artistId', putHeadReview);

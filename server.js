@@ -56,6 +56,7 @@ import marketingTeamRoutes from './routes/marketingTeamRoutes.js';
 import marketingSocialsRoutes from './routes/marketingSocialsRoutes.js';
 import creativeRoutes from './routes/creativeRoutes.js';
 import ceoBooksRoutes from './routes/ceoBooksRoutes.js';
+import financeHeadRoutes from './routes/financeHeadRoutes.js';
 import artistPortfolioRoutes from './routes/artistPortfolioRoutes.js';
 import marketingPortfolioRoutes from './routes/marketingPortfolioRoutes.js';
 import marketingLeadReportRoutes from './routes/marketingLeadReportRoutes.js';
@@ -85,6 +86,7 @@ import chatRoutes from './routes/chatRoutes.js';
 import staffClientRoutes from './routes/staffClientRoutes.js';
 import crmRoutes from './routes/crmRoutes.js';
 import allocationRoutes from './routes/allocationRoutes.js';
+import leaveCoverRoutes from './routes/leaveCoverRoutes.js';
 import artistTeamRoutes from './routes/artistTeamRoutes.js';
 import metaWebhookRoutes from './routes/metaWebhookRoutes.js';
 import metaLeadRoutes from './routes/metaLeadRoutes.js';
@@ -122,6 +124,9 @@ import bookingAdvanceRoutes from './routes/bookingAdvanceRoutes.js';
 import whatsappRoutes from './routes/whatsappRoutes.js';
 import helpRoutes from './routes/helpRoutes.js';
 import geoRoutes from './routes/geoRoutes.js';
+import geographyRoutes from './routes/geographyRoutes.js';
+import bookingIntelRoutes from './routes/bookingIntelRoutes.js';
+import { startBookingIntelSweep } from './services/bookingIntel.js';
 import companyReportRoutes from './routes/companyReportRoutes.js';
 import ticketRoutes from './routes/ticketRoutes.js';
 import contentRoutes from './routes/contentRoutes.js';
@@ -312,6 +317,7 @@ app.use('/api/marketing/portfolio', marketingPortfolioRoutes); // Creative Portf
 app.use('/api/work-footage', workFootageRoutes); // footage from works: the artists' Dropbox links / upload page → Creative Portfolio → Footage
 app.use('/api/marketing/socials', marketingSocialsRoutes); // Socials module: overview, calendar, assets, accounts, performance, reports
 app.use('/api/ceo-books', ceoBooksRoutes); // the CEO dashboard (Zoho-style books view) and its setup
+app.use('/api/finance-head', financeHeadRoutes); // the Finance Head dashboard (cards, revenue vs expenses, sales, receivables, departments)
 app.use('/api/creative', creativeRoutes); // the Creative Director dashboard (shoots, posts, gallery approvals, creative tasks — read-only)
 app.use('/api/artist-portfolio', artistPortfolioRoutes); // the artists' portfolio: their works (Instagram posts + Dropbox raw files), colleagues' work, reviews
 app.use('/api/trials', trialRoutes);
@@ -366,6 +372,8 @@ app.use('/api/cash-transactions', cashTransactionRoutes); // Accounts' Cash In /
 app.use('/api/booking-advances', bookingAdvanceRoutes); // Accounts verifies booking advances
 app.use('/api/help', helpRoutes);                     // In-app help bot (manual-grounded; no business data)
 app.use('/api/whatsapp', whatsappRoutes);           // TeamN Chat: send quotation / invoice PDFs on WhatsApp
+app.use('/api/booking-intel', bookingIntelRoutes); // booking intelligence: capacity, date levels, dead slots, open-dates worklist
+app.use('/api/geography', geographyRoutes); // the Geography screen: tree, search, things to fix, bulk pincode changes
 app.use('/api/geo', geoRoutes);                    // Road distance from HQ (OpenRouteService)
 app.use('/api/company-reports', companyReportRoutes); // Per-department report library
 app.use('/api/reviews', reviewRoutes);                // Post-service client review forms
@@ -375,6 +383,7 @@ app.use('/api/chat', chatRoutes);                     // Concierge chat (client 
 app.use('/api/app-clients', staffClientRoutes);       // Staff: view bridal app clients (brides)
 app.use('/api/meta', metaLeadRoutes);                  // Meta: Lead Ads (who gets leads, missed-lead check) + the ad spend sync (/ads); the webhook is above
 app.use('/api/allocation', allocationRoutes);          // smart booking allocation: suggestions, confirm, the Allocation Board, extras
+app.use('/api/leave-cover', leaveCoverRoutes);         // works that need another artist (an artist's leave — an emergency one at once)
 app.use('/api/artist-teams', artistTeamRoutes);       // Artist Management: the in-house teams (main artist, assistants, places, rotation)
 app.use('/api/crm', crmRoutes);                       // CRM team: queue, assigning work, cases, re-engagement, settings
 app.use('/api/website/public', websitePublicRoutes); // Public website: content, packages, availability (read-only, no login)
@@ -417,6 +426,7 @@ const startServer = async () => {
     startMetaLeadRetries(); // Meta Lead Ads: off unless META_APP_SECRET, META_ACCESS_TOKEN and META_WEBHOOK_VERIFY_TOKEN are set
     startMetaAdsSync(); // Meta ad spend sync: off unless META_APP_SECRET, META_ACCESS_TOKEN and META_AD_ACCOUNTS are set
     startMetaCapi(); // lead results back to Meta: off unless META_CAPI_DATASET_ID is set AND switched on in the app
+    startBookingIntelSweep(); // dead slots every 30 min, only with BOOKING_INTEL_SWEEP=on; alerts only when switched on in its settings
     startMetaIgSync(); // Instagram insights → Socials: off unless META_APP_SECRET, META_ACCESS_TOKEN and META_IG_ACCOUNTS are set
     startLeadResponseWatch(); // speed to lead: a lead from a form left waiting past the alert time tells its salesperson and the sales managers
 

@@ -7,14 +7,13 @@
 import asyncHandler from 'express-async-handler';
 import mongoose from 'mongoose';
 import Booking from '../models/Booking.js';
-import ContentItem from '../models/ContentItem.js';
 import Employee from '../models/Employee.js';
 import Review from '../models/Review.js';
 import User from '../models/User.js';
 import WorkFootage from '../models/WorkFootage.js';
 import ArtistWorkReview from '../models/ArtistWorkReview.js';
-import { isPortfolioArtist, isWorkArtist, canHeadReview, canOpenPortfolio } from '../utils/portfolioAccess.js';
-import { monthDays, myWorkDays, othersFilter, othersPostView, myPostView, isPortfolioWork, artistSafeReview, filterFacets, OTHERS_PAGE_SIZE } from '../utils/artistPortfolio.js';
+import { isPortfolioArtist, isWorkArtist, canHeadReview, canOpenPortfolio, mayManageGallery, isGalleryViewer } from '../utils/portfolioAccess.js';
+import { monthDays, myWorkDays, othersFilter, othersPostView, myPostView, isPortfolioWork, artistSafeReview, filterFacets, OTHERS_PAGE_SIZE, GALLERY_SOURCES } from '../utils/artistPortfolio.js';
 import { cleanReviewInput, peerReviewRefusal, headReviewRefusal, reviewOut, areaAverages, visibleReviews } from '../utils/workReviewRules.js';
 import { parseInstagramHandle } from '../utils/instagramHandle.js';
 import { reviewView, workScore, teamOfBooking } from '../utils/workReview.js';
@@ -24,6 +23,8 @@ import { todayIst, addDays } from '../utils/istDate.js';
 import { photoTypeOf, MAX_PHOTOS_PER_DAY } from '../middleware/portfolioPhotoUpload.js';
 import { myWorks, headerOf, rawFilesOf, workLabels, clientReviewsFilter, dayRange, oid, PORTFOLIO_BOOKING_FIELDS } from '../services/artistPortfolio.js';
 import { creditQuietly, captionFilter } from '../services/postCredit.js';
+import { aggregatePortfolioPosts, countPortfolioPosts, findPortfolioPost, findPortfolioPosts } from '../services/portfolioPosts.js';
+import { canEnterCreative } from './contentController.js';
 import { syncWorkFolder, footageRecordFor } from './workFootageController.js';
 import { dropboxEnabled, dropboxRoot, DropboxProblem, ensureFolder, listFolder, uploadFile } from '../services/dropbox.js';
 import { footageFolderPath } from '../utils/workFootage.js';
@@ -42,6 +43,13 @@ const artistOnly = (req, res) => {
 };
 const portfolioOnly = (req, res) => {
   if (!canOpenPortfolio(req.user)) bad(res, NO_PORTFOLIO, 403);
+};
+/**
+ * The gallery of every artist's work (Other Artists, the Artist Gallery): the portfolio's people, Marketing / the Creative Director, and
+ * leadership (view only).
+ */
+const galleryOnly = async (req, res) => {
+  if (!canOpenPortfolio(req.user) && !isGalleryViewer(req.user) && !(await canEnterCreative(req.user))) bad(res, NO_PORTFOLIO, 403);
 };
 const headOnly = (req, res) => {
   if (!canHeadReview(req.user)) bad(res, 'Only the Artist Head, the Creative Director or management can open this.', 403);
@@ -72,11 +80,12 @@ const myBooking = async (req, res, employeeId) => {
 
 // ── her portfolio ───────────────────────────────────────────────────────────
 
-// @route GET /api/artist-portfolio/me?month=YYYY-MM — who she is, her figures, and her works of the month (newest first)
+// @route GET /api/artist-portfolio/me?month=YYYY-MM|all — who she is, her figures, and her works of the month — or (all) every
+// work she has done (her latest 500 bookings) — newest first
 export const getMe = asyncHandler(async (req, res) => {
   const me = artistOnly(req, res);
-  const m = monthOf(req, res);
   const today = todayIst();
+  const m = req.query.month === 'all' ? { month: 'all', from: '', to: today } : monthOf(req, res);
   const [header, works] = await Promise.all([headerOf(me), myWorks(me, { from: m.from, to: m.to, today })]);
   res.json({ ...header, month: m.month, today, dropbox: dropboxEnabled(), works });
 });
@@ -101,7 +110,7 @@ export const getMyPosts = asyncHandler(async (req, res) => {
   const me = artistOnly(req, res);
   const q = { artistIds: oid(me), status: 'published' };
   if (req.query.month) q.publishedDate = monthRange(monthOf(req, res).month);
-  const posts = await ContentItem.find(q).sort({ publishedDate: -1 }).limit(300).lean();
+  const posts = await findPortfolioPosts(q, { limit: 300 });
   res.json({ posts: posts.map(myPostView) });
 });
 
@@ -174,49 +183,65 @@ export const uploadMyPhotos = asyncHandler(async (req, res) => {
 
 // @route GET /api/artist-portfolio/others?artist=&look=&district=&month=&page= — colleagues' finished work (never the client)
 export const getOthers = asyncHandler(async (req, res) => {
-  portfolioOnly(req, res);
-  const me = isPortfolioArtist(req.user) ? idOf(req.user.employeeId) : '';
+  await galleryOnly(req, res);
+  const source = String(req.query.source ?? '').trim();
+  if (!GALLERY_SOURCES.includes(source)) bad(res, 'Choose Instagram or Dropbox.');
+  // scope=gallery — the Artist Gallery's own view (everyone's work, with the work it shows) for those who see the whole gallery: not a
+  // plain artist, whose Other Artists never shows her own posts, the booking or the title
+  const wide = req.query.scope === 'gallery' && (!isPortfolioArtist(req.user) || mayManageGallery(req.user));
+  const me = isPortfolioArtist(req.user) && !wide ? idOf(req.user.employeeId) : '';
   const artist = String(req.query.artist ?? '').trim();
   if (artist) validId(res, artist, 'That artist');
   const month = String(req.query.month ?? '').trim();
   if (month && !monthDays(month)) bad(res, 'Choose a month (YYYY-MM).');
+  const work = wide ? String(req.query.work ?? '').trim() : '';
+  if (work) validId(res, work, 'That work');
   const page = Math.max(1, Math.min(200, Number.parseInt(req.query.page, 10) || 1));
-  const filter = othersFilter({ me, artist, look: String(req.query.look ?? ''), district: String(req.query.district ?? ''), month }, { oid, monthRange });
+  const filter = othersFilter({ me, artist, look: String(req.query.look ?? ''), district: String(req.query.district ?? ''), month, work }, { oid, monthRange });
   const [total, posts] = await Promise.all([
-    ContentItem.countDocuments(filter),
-    ContentItem.find(filter).select('contentType mediaType permalink thumbUrl igPictureUrl portfolioThumbUrl publishedDate scheduledDate metrics workTags artistIds').sort({ publishedDate: -1, _id: -1 }).skip((page - 1) * OTHERS_PAGE_SIZE).limit(OTHERS_PAGE_SIZE).lean(),
+    countPortfolioPosts(filter, { source }),
+    findPortfolioPosts(filter, {
+      source,
+      skip: (page - 1) * OTHERS_PAGE_SIZE,
+      limit: OTHERS_PAGE_SIZE,
+      project: { contentType: 1, mediaType: 1, permalink: 1, thumbUrl: 1, igPictureUrl: 1, portfolioThumbUrl: 1, publishedDate: 1, scheduledDate: 1, metrics: 1, workTags: 1, artistIds: 1, source: 1, fileName: 1, bookingId: 1, title: 1, workDay: 1 },
+    }),
   ]);
   const ids = [...new Set(posts.flatMap((p) => (p.artistIds ?? []).map(idOf)))];
-  const [people, mine] = await Promise.all([
+  // the brides — the gallery's own view only
+  const bookingIds = wide ? [...new Set(posts.map((p) => idOf(p.bookingId)).filter((id) => mongoose.isValidObjectId(id)))] : [];
+  const [people, mine, brides] = await Promise.all([
     ids.length ? Employee.find({ _id: { $in: ids } }).select('name').lean() : [],
     posts.length ? ArtistWorkReview.find({ kind: 'peer', byUser: req.user._id, postId: { $in: posts.map((p) => p._id) } }).select('postId artistId ratings.overall').lean() : [],
+    bookingIds.length ? Booking.find({ _id: { $in: bookingIds } }).select('customerName').lean() : [],
   ]);
   const names = new Map(people.map((e) => [idOf(e), e.name]));
+  const clients = new Map(brides.map((b) => [idOf(b), String(b.customerName ?? '').trim()]));
   res.json({
     page,
     pageSize: OTHERS_PAGE_SIZE,
     total,
-    posts: posts.map((p) => othersPostView(p, names, { myReviews: mine.filter((r) => idOf(r.postId) === idOf(p)).map((r) => ({ artistId: idOf(r.artistId), overall: r.ratings?.overall ?? null })) })),
+    posts: posts.map((p) => othersPostView(p, names, { withWork: wide, clients, myReviews: mine.filter((r) => idOf(r.postId) === idOf(p)).map((r) => ({ artistId: idOf(r.artistId), overall: r.ratings?.overall ?? null })) })),
   });
 });
 
 // @route GET /api/artist-portfolio/artists — the artists for the filter: name, photo, handle and how many posts (nothing else)
 // @route GET /api/artist-portfolio/filters — what the Other Artists filters can offer: the looks, districts and months that have posts
 export const getFilters = asyncHandler(async (req, res) => {
-  portfolioOnly(req, res);
-  const match = { $match: { status: 'published', 'artistIds.0': { $exists: true } } };
+  await galleryOnly(req, res);
+  const match = { status: 'published', 'artistIds.0': { $exists: true } };
   const [tags, months] = await Promise.all([
-    ContentItem.aggregate([match, { $unwind: '$workTags' }, { $group: { _id: '$workTags', n: { $sum: 1 } } }, { $sort: { n: -1 } }, { $limit: 300 }]),
-    ContentItem.aggregate([match, { $match: { publishedDate: { $ne: null } } }, { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$publishedDate', timezone: 'Asia/Kolkata' } }, n: { $sum: 1 } } }, { $sort: { _id: -1 } }, { $limit: 36 }]),
+    aggregatePortfolioPosts(match, [{ $unwind: '$workTags' }, { $group: { _id: '$workTags', n: { $sum: 1 } } }, { $sort: { n: -1 } }, { $limit: 300 }]),
+    aggregatePortfolioPosts(match, [{ $match: { publishedDate: { $ne: null } } }, { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$publishedDate', timezone: 'Asia/Kolkata' } }, n: { $sum: 1 } } }, { $sort: { _id: -1 } }, { $limit: 36 }]),
   ]);
   res.json(filterFacets(tags, months));
 });
 
 export const getArtists = asyncHandler(async (req, res) => {
-  portfolioOnly(req, res);
+  await galleryOnly(req, res);
   const [people, counts] = await Promise.all([
     Employee.find({ artistRole: { $in: ['artist', 'assistant'] }, status: { $ne: 'inactive' } }).select('name profileImage instagram artistRole').sort({ name: 1 }).limit(500).lean(),
-    ContentItem.aggregate([{ $match: { status: 'published', 'artistIds.0': { $exists: true } } }, { $unwind: '$artistIds' }, { $group: { _id: '$artistIds', n: { $sum: 1 } } }]),
+    aggregatePortfolioPosts({ status: 'published', 'artistIds.0': { $exists: true } }, [{ $unwind: '$artistIds' }, { $group: { _id: '$artistIds', n: { $sum: 1 } } }]),
   ]);
   const n = new Map(counts.map((c) => [idOf(c._id), c.n]));
   res.json({ artists: people.map((e) => ({ id: idOf(e), name: e.name, photo: e.profileImage ?? '', instagram: e.instagram ?? '', artistRole: e.artistRole ?? '', posts: n.get(idOf(e)) ?? 0 })) });
@@ -245,7 +270,7 @@ export const putPeerReview = asyncHandler(async (req, res) => {
   const me = artistOnly(req, res);
   validId(res, req.params.postId, 'That post');
   validId(res, req.params.artistId, 'That artist');
-  const post = await ContentItem.findById(req.params.postId).select('status artistIds').lean();
+  const post = await findPortfolioPost(req.params.postId, 'status artistIds');
   const refusal = peerReviewRefusal({ post, employeeId: me, artistId: req.params.artistId });
   if (refusal) bad(res, refusal.message, refusal.status);
   const v = cleanReviewInput(req.body);
@@ -345,7 +370,7 @@ export const getHeadQueue = asyncHandler(async (req, res) => {
   const [reviews, footage, posts] = await Promise.all([
     ids.length ? ArtistWorkReview.find({ bookingId: { $in: ids } }).lean() : [],
     ids.length ? WorkFootage.find({ bookingId: { $in: ids } }).select('bookingId day links files').lean() : [],
-    ids.length ? ContentItem.aggregate([{ $match: { bookingId: { $in: ids }, status: 'published' } }, { $group: { _id: '$bookingId', n: { $sum: 1 } } }]) : [],
+    ids.length ? aggregatePortfolioPosts({ bookingId: { $in: ids }, status: 'published' }, [{ $group: { _id: '$bookingId', n: { $sum: 1 } } }]) : [],
   ]);
   const postsBy = new Map(posts.map((p) => [idOf(p._id), p.n]));
   const items = works

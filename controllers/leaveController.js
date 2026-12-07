@@ -13,7 +13,11 @@ import { dispatchLeaveCallback } from '../services/leaveCallbackService.js';
 import Department from '../models/Department.js';
 import { scopeFilter } from '../utils/hrDeptScope.js';
 import { isLeaveDesk, leaveDeskUserIds } from '../utils/leaveDesk.js';
-import { notify } from '../utils/notify.js';
+import { getUserIdsByRoles, notify, NOTIFICATION_TYPES } from '../utils/notify.js';
+import { mayAllocate } from '../utils/allocationAccess.js';
+import { checkEmergencyDates } from '../utils/leaveCover.js';
+import { todayIst } from '../utils/istDate.js';
+import { caseView, closeCasesForLeave, openCasesForLeave, worksDuringLeave, workView } from '../services/leaveCover.js';
 import {
   asOfForYear,
   computeTypeBalance,
@@ -596,6 +600,8 @@ export const cancelLeave = async (req, res) => {
         await co.save();
       }
     }
+    // Its works no longer need another artist (the ones already covered stay as they are).
+    if (wasApproved) await closeCasesForLeave(lr._id, { user: req.user });
     // A Timebox leave cancelled in the CRM: tell Timebox (status "cancelled").
     // Skipped quietly until TIMEBOX_SEND_CANCEL=true (see leaveCallbackService).
     let callback = null;
@@ -670,6 +676,7 @@ export const handleExternalLeaveCancel = async (req, res) => {
         await co.save();
       }
     }
+    if (previous === 'approved') await closeCasesForLeave(lr._id);
     console.log(`[Leave Webhook] Timebox cancelled request #${extReqId} (${previous} → cancelled)`);
     res.json({ ok: true, request_id: extReqId, status: 'cancelled', previous_status: previous });
   } catch (err) {
@@ -1177,6 +1184,9 @@ export const decideLeaveDirectly = async (req, res) => {
       );
     }
 
+    // An approved leave on days she has works: they need another artist (cover cases)
+    if (status === 'approved') await openCasesForLeave(lr, { actor: req.user });
+
     // Release/spend comp-off if approved
     if (status === 'approved' && lr.compOffId) {
       await CompOff.updateOne(
@@ -1249,3 +1259,133 @@ export const retryLeaveCallback = async (req, res) => {
   }
 };
 
+
+// ─── Emergency leave (2026-12-07) ───────────────────────────────────────────
+// An artist who can't come today or tomorrow: she reports it from My Works, or the Artist Head / CRM / HR / a manager reports it for
+// her after her call. It is APPROVED AT ONCE (no approval chain, no balance check — HR settles the pay afterwards): she is blocked for
+// new works straight away, and each of her works on those days opens a cover case (services/leaveCover.js) for the Artist Head / CRM.
+
+/** Who, which days, and that nothing overlaps. → { employee, dates, from, to, onBehalf } | { status, message } */
+async function emergencyRequest(req) {
+  const body = req.body ?? {};
+  const own = String(req.user?.employeeId || '');
+  const onBehalf = !!body.employeeId && String(body.employeeId) !== own;
+  if (onBehalf && !(mayAllocate(req.user) || (await isLeaveDesk(req)))) {
+    return { status: 403, message: 'Only the Artist Head, CRM, HR or a manager can report an emergency leave for someone else.' };
+  }
+  const employeeId = onBehalf ? body.employeeId : own;
+  if (!employeeId || !mongoose.isValidObjectId(employeeId)) {
+    return { status: 400, message: onBehalf ? 'Choose the artist.' : 'No employee record is linked to your account.' };
+  }
+  const employee = await Employee.findById(employeeId);
+  if (!employee || employee.status !== 'active') return { status: 404, message: 'That artist was not found (or is not active).' };
+  if (employee.isAssociate) return { status: 400, message: `${employee.name} is an associate artist — change her on the booking (Manage Booking).` };
+  if (!['artist', 'assistant'].includes(employee.artistRole)) {
+    return { status: 400, message: 'Emergency leave here is for artists — apply leave in HR → Leave.' };
+  }
+  const dates = checkEmergencyDates({ fromDay: body.fromDate, toDay: body.toDate, halfDay: body.halfDay, today: todayIst() });
+  if (!dates.ok) return { status: 400, message: dates.message };
+  const from = parseDateMiddayUtc(dates.fromDay);
+  const to = parseDateMiddayUtc(dates.toDay);
+
+  // the same overlap rule as an ordinary leave (two half-days on different halves of one day are fine)
+  const overlaps = await LeaveRequest.find({
+    employeeId: employee._id,
+    status: { $in: ['pending', 'approved'] },
+    fromDate: { $lte: new Date(to.getTime() + DAY_MS / 2) },
+    toDate: { $gte: new Date(from.getTime() - DAY_MS / 2) },
+  })
+    .select('fromDate toDate halfDay status')
+    .lean();
+  const clash = overlaps.find((o) => {
+    const a = toDayKey(o.fromDate);
+    const b = toDayKey(o.toDate);
+    if (b < dates.fromDay || a > dates.toDay) return false;
+    const bothHalves = dates.halfDay !== 'none' && dates.fromDay === dates.toDay && a === b && (o.halfDay || 'none') !== 'none' && o.halfDay !== dates.halfDay;
+    return !bothHalves;
+  });
+  if (clash) {
+    const who = onBehalf ? `${employee.name} already has` : 'You already have';
+    const tail = clash.status === 'pending' ? ' — HR can approve it (her works are then flagged for cover).' : '.';
+    return { status: 409, message: `${who} a ${clash.status} leave on these days (${toDayKey(clash.fromDate)} to ${toDayKey(clash.toDate)})${tail}` };
+  }
+  return { employee, dates, from, to, onBehalf };
+}
+
+// @desc  What an emergency leave would take her off (nothing is saved): { employee, fromDay, toDay, halfDay, works }
+// @route POST /api/leave/emergency/preview
+export const previewEmergencyLeave = async (req, res) => {
+  try {
+    const r = await emergencyRequest(req);
+    if (r.status) return res.status(r.status).json({ message: r.message });
+    const works = await worksDuringLeave(r.employee._id, r.dates);
+    res.json({ employee: { id: String(r.employee._id), name: r.employee.name }, fromDay: r.dates.fromDay, toDay: r.dates.toDay, halfDay: r.dates.halfDay, works: works.map(workView) });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// @desc  Report an emergency leave: approved at once, her works open cover cases. → { leave, cases, message }
+// @route POST /api/leave/emergency
+export const raiseEmergencyLeave = async (req, res) => {
+  try {
+    const r = await emergencyRequest(req);
+    if (r.status) return res.status(r.status).json({ message: r.message });
+    const reason = String(req.body?.reason ?? '').trim();
+    if (reason.length < 3) return res.status(400).json({ message: 'Say briefly what happened.' });
+    const { employee, dates, from, to } = r;
+
+    let leaveType = mongoose.isValidObjectId(req.body?.leaveTypeId) ? await LeaveType.findById(req.body.leaveTypeId) : null;
+    if (!leaveType) leaveType = await LeaveType.findOne({ active: { $ne: false } }).sort({ order: 1 });
+    // her weekly off / a holiday counts 0 days — still recorded: her works that day need another artist all the same
+    const ctx = await leaveDayContext(employee, from, to);
+    const { days } = countLeaveDays({ from, to, ...ctx, halfDay: dates.halfDay });
+
+    const lr = await LeaveRequest.create({
+      employeeId: employee._id,
+      employeeName: employee.name,
+      department: employee.department || '',
+      leaveTypeId: leaveType?._id || null,
+      leaveTypeName: leaveType?.name || '',
+      fromDate: from,
+      toDate: to,
+      days,
+      halfDay: dates.halfDay,
+      reason: reason.slice(0, 1000),
+      status: 'approved',
+      emergency: true,
+      reportedBy: req.user?._id || null,
+      reportedByName: req.user?.name || '',
+      decidedAt: new Date(),
+      decisionNote: 'Emergency leave — approved at once; HR to review the pay',
+      month: from.getUTCMonth() + 1,
+      year: from.getUTCFullYear(),
+      createdBy: req.user?._id || null,
+    });
+
+    const cases = await openCasesForLeave(lr, { actor: req.user });
+    const summary = leaveApprovalSummary({ typeName: 'Emergency leave', days, from, to, halfDay: dates.halfDay, reason });
+    const works = cases.length ? `${cases.length} work(s) need another artist` : 'no works on those days';
+    try {
+      // HR (pay) and — when no work needed cover (they heard of those already) — the Artist Head, who plans her days
+      const recipients = [...(await leaveDeskUserIds()), ...(cases.length ? [] : await getUserIdsByRoles(['artist_head']))];
+      await notify({
+        recipients,
+        type: NOTIFICATION_TYPES.EMERGENCY_LEAVE,
+        title: `Emergency leave — ${employee.name}`,
+        body: `${summary} · ${works}${r.onBehalf ? ` · reported by ${req.user?.name || 'staff'}` : ''}`,
+        link: '/hr/leave',
+        createdBy: req.user?._id || null,
+        excludeUserId: req.user?._id || null,
+      });
+    } catch (e) {
+      console.error('[Leave] emergency notification failed:', e?.message || e);
+    }
+    const message = cases.length
+      ? `Emergency leave recorded. ${cases.length} work(s) passed to the Artist Head and CRM to find another artist.`
+      : 'Emergency leave recorded. There are no works on those days.';
+    res.status(201).json({ leave: lr, cases: cases.map((c) => caseView(c)), message });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
