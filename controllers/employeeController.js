@@ -8,10 +8,14 @@ import mongoose from 'mongoose';
 import { flatGeoMatch, isFullGeoAccess } from '../utils/geoScope.js';
 import { syncTimeboxInBackground, performTimeboxEmployeeSync } from './timeboxController.js';
 import TimeboxIgnoredEmployee from '../models/TimeboxIgnoredEmployee.js';
-import { redactEmployee, isSelfServiceOnly } from '../utils/hrAccess.js';
+import { redactEmployee, isSelfServiceOnly, SELF_SERVICE_ROLES } from '../utils/hrAccess.js';
+import { workHistoryOf } from '../services/employeeHistory.js';
 import { getHrScope } from '../utils/hrDeptScope.js';
 import { logChange, snapshot } from '../utils/audit.js';
+import { parseInstagramHandle } from '../utils/instagramHandle.js';
+import { creditQuietly, captionFilter, fillUnsetParts } from '../services/postCredit.js';
 import { authorizeUserChange } from '../utils/userAccess.js';
+import { cleanSkills } from '../utils/workParts.js';
 
 // Employee fields tracked in the HR change log (pay, bank, IDs, job facts).
 const EMPLOYEE_AUDIT_FIELDS = [
@@ -86,9 +90,13 @@ const findManagerOf = async (id) => {
 };
 
 /// Why an employee record may not be deleted (null = safe to delete).
-export const deleteBlockedMessage = ({ name, hasLogin, reportCount, headOf }) => {
+/// Why [name] may not be deleted, or null. Only a record entered by mistake may go: a STAFF login (sales, CRM… — [staffLoginRole]),
+/// work history ([history]: 'bookings', 'attendance'…), staff reporting to them or a department to head all keep it. A self-service
+/// login alone (the HRMS invite gives every employee one) does not: it is removed with the record (2026-11-26).
+export const deleteBlockedMessage = ({ name, staffLoginRole = '', history = [], reportCount, headOf }) => {
   const reasons = [];
-  if (hasLogin) reasons.push('has a CRM login');
+  if (staffLoginRole) reasons.push(`has a CRM login (${staffLoginRole})`);
+  if (history.length) reasons.push(`has work history (${history.join(', ')})`);
   if (reportCount > 0) reasons.push(`is the reporting manager of ${reportCount} staff`);
   if (headOf && headOf.length) reasons.push(`is head of ${headOf.join(', ')}`);
   if (!reasons.length) return null;
@@ -399,6 +407,12 @@ export const createEmployee = async (req, res) => {
       timeboxName: req.body.timeboxName ? String(req.body.timeboxName).trim() : '',
     };
 
+    // what she does on a work: makeup / hair / draping (utils/workParts.js — her portfolio is credited by part)
+    if (req.body.skills !== undefined) {
+      const sk = cleanSkills(req.body.skills);
+      if (!sk.ok) return res.status(400).json({ message: sk.message });
+      employeeData.skills = sk.value;
+    }
     if (employeeCode) employeeData.employeeCode = employeeCode.trim().toUpperCase();
     if (dateOfBirth) employeeData.dateOfBirth = new Date(dateOfBirth);
     if (dateOfJoining) employeeData.dateOfJoining = new Date(dateOfJoining);
@@ -530,6 +544,11 @@ export const updateEmployee = async (req, res) => {
     employee.artistRole = artistRole ?? employee.artistRole;
     employee.specialization = effectiveSpecialization;
     employee.works = normalizedWorks;
+    if (req.body.skills !== undefined) {
+      const sk = cleanSkills(req.body.skills);
+      if (!sk.ok) return res.status(400).json({ message: sk.message });
+      employee.skills = sk.value;
+    }
     employee.phone = phone ?? employee.phone;
     employee.status = status ?? employee.status;
     employee.regionId = regionId != null ? normalizedRegionId : employee.regionId;
@@ -554,6 +573,15 @@ export const updateEmployee = async (req, res) => {
     }
     employee.category = category ?? employee.category ?? 'operations';
     employee.profileImage = profileImage ?? employee.profileImage;
+    const oldInstagram = employee.instagram || '';
+    if (req.body.instagram !== undefined) {
+      const ig = parseInstagramHandle(req.body.instagram);
+      if (!ig.ok) return res.status(400).json({ message: ig.message, field: 'instagram' });
+      if (ig.handle && (await Employee.exists({ instagram: ig.handle, _id: { $ne: employee._id } }))) {
+        return res.status(409).json({ message: `@${ig.handle} is already on another person's profile.`, field: 'instagram' });
+      }
+      employee.instagram = ig.handle;
+    }
     if (salaryType !== undefined) employee.salaryType = salaryType;
     if (baseSalary !== undefined) employee.baseSalary = Number(baseSalary) || 0;
     if (allowances !== undefined) employee.allowances = Number(allowances) || 0;
@@ -616,10 +644,14 @@ export const updateEmployee = async (req, res) => {
     }
 
     await employee.save();
+    // her credits with no part yet take her one skill (never fails the save)
+    if (req.body.skills !== undefined) await fillUnsetParts(employee._id, employee.skills).catch((err) => console.warn('[employees] parts not filled:', err?.message ?? err));
     await logChange({
       req, entity: 'Employee', entityId: employee._id, employeeId: employee._id,
       action: 'update', before: auditBefore, after: employee, fields: EMPLOYEE_AUDIT_FIELDS,
     });
+    // a new Instagram handle: the posts that tag it (or tagged the old one) are credited again (the artists' portfolio)
+    if ((employee.instagram || '') !== oldInstagram) await creditQuietly('an Instagram handle change', captionFilter([oldInstagram, employee.instagram]));
 
     // A driver set Inactive must not be able to sign in: the login follows the profile's
     // status (before this, "Inactive" only changed the profile and the login kept working).
@@ -695,23 +727,35 @@ export const deleteEmployee = async (req, res) => {
       return res.status(404).json({ message: 'Employee not found' });
     }
 
-    // Never leave a working login or dangling references behind. ACTIVE staff with a
-    // login, direct reports or a department to head can't be deleted. Since 2026-12-02 a
-    // LEAVER (Inactive / offboarded) can: their switched-off login is removed, their
-    // reports move up to their own manager and departments they headed get no head.
-    // `?preview=true` only describes that, changing nothing (the app's confirm dialog).
+    // Never leave a working login or dangling references behind.
+    //  - ACTIVE staff with a CRM staff login, work history, direct reports or a department
+    //    to head can't be deleted. A record entered by mistake (no history, no reports,
+    //    no headed depts) may go — along with its self-service login, if any.
+    //  - LEAVERS (Inactive / offboarded) can be deleted: their switched-off non-admin login
+    //    is removed (following Settings → Users rules), their direct reports move up to their
+    //    own manager, and departments they headed get no head.
+    // `?preview=true` describes what would happen, changing nothing.
     const preview = String(req.query?.preview || '') === 'true';
-    const [logins, reports, headedDepts] = await Promise.all([
+    const [logins, reports, headedDepts, history] = await Promise.all([
       User.find({ employeeId: employee._id }).select('name email role active').lean(),
       Employee.find({ reportingManagerId: employee._id }).select('name').lean(),
       Department.find({ head: employee._id }).select('name').lean(),
+      workHistoryOf(employee._id),
     ]);
     const headOf = (headedDepts || []).map((d) => d.name);
-    const linked = Boolean(logins.length || reports.length || headOf.length);
+    const staffLogin = (logins || []).find(
+      (u) => !SELF_SERVICE_ROLES.includes(String(u.role || '').trim().toLowerCase())
+    );
 
     let refusal = null;
-    if (linked && !hasLeft(employee)) {
-      refusal = deleteBlockedMessage({ name: employee.name, hasLogin: logins.length > 0, reportCount: reports.length, headOf });
+    if (!hasLeft(employee)) {
+      refusal = deleteBlockedMessage({
+        name: employee.name,
+        staffLoginRole: staffLogin ? String(staffLogin.role || 'staff') : '',
+        history,
+        reportCount: reports.length,
+        headOf,
+      });
     } else if (logins.some((u) => String(u.role || '').toLowerCase() === 'admin')) {
       // The admin login is never removed from here (the business must not be locked out).
       refusal = `${employee.name || 'This employee'} is linked to an administrator login, so the record can't be deleted.`;
@@ -721,7 +765,10 @@ export const deleteEmployee = async (req, res) => {
       // Removing a login follows the same rules as deleting it in Settings → Users.
       for (const u of logins) {
         const verdict = authorizeUserChange(req.user, u);
-        if (!verdict.ok) { refusal = `${verdict.message} (${employee.name || 'this employee'}'s CRM login)`; break; }
+        if (!verdict.ok) {
+          refusal = `${verdict.message} (${employee.name || 'this employee'}'s CRM login)`;
+          break;
+        }
       }
     }
 
@@ -747,7 +794,23 @@ export const deleteEmployee = async (req, res) => {
       );
     }
     if (headOf.length) await Department.updateMany({ head: employee._id }, { $set: { head: null } });
-    if (logins.length) await User.deleteMany({ _id: { $in: logins.map((u) => u._id) }, role: { $ne: 'admin' } });
+    if (logins.length) {
+      await User.deleteMany({ _id: { $in: logins.map((u) => u._id) }, role: { $ne: 'admin' } });
+      for (const u of logins) {
+        await logChange({
+          req,
+          entity: 'User',
+          entityId: u._id,
+          employeeId: employee._id,
+          action: 'login deleted',
+          before: { name: u.name, email: u.email, role: u.role },
+          note: hasLeft(employee)
+            ? `Removed when leaver ${employee.name || 'employee'} was deleted.`
+            : `Removed with ${employee.name || 'the'} employee record (entered by mistake).`,
+          always: true,
+        });
+      }
+    }
 
     // A Timebox-linked person HR deletes must not be re-imported by the sync.
     if (employee.timeboxEmployeeId != null) {
@@ -758,7 +821,8 @@ export const deleteEmployee = async (req, res) => {
       );
     }
     await employee.deleteOne();
-    res.json({ message: 'Employee removed' });
+    const loginsRemoved = (logins || []).length;
+    res.json({ message: loginsRemoved ? 'Employee and their self-service login removed' : 'Employee removed', loginsRemoved });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

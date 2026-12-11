@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import District from '../models/District.js';
 import Pincode from '../models/Pincode.js';
 import { DERIVED_KEYS, geographyFields, readDistrictInput, readPincodeInput } from '../utils/leadGeography.js';
+import { geographyOf } from './geographySnapshot.js';
 
 const bad = (message) => Object.assign(new Error(message), { status: 400 });
 
@@ -17,6 +18,7 @@ const withRegion = { path: 'region', select: 'name' };
 /// Throws an error with status 400 for a malformed pincode or an unknown district.
 export const applyLeadGeography = async (data) => {
   for (const key of DERIVED_KEYS) delete data[key];
+  delete data.geo; // worked out here, never taken from the client
 
   const pin = readPincodeInput(data);
   const dist = readDistrictInput(data);
@@ -38,4 +40,7 @@ export const applyLeadGeography = async (data) => {
   if (pin.present) data.pincode = pin.code;
   delete data.districtId;
   Object.assign(data, geographyFields(district));
+  // the pincode's stored geography (area, district, state, map position — services/geographySnapshot.js): read-only, it never changes
+  // the district set above (that one decides which territory logins see the lead)
+  if (pin.present) data.geo = pin.code ? await geographyOf({ pincode: pin.code, address: data.address ?? '' }) : null;
 };

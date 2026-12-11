@@ -13,6 +13,7 @@ import {
   nextTryAt,
   parseFormDate,
   questionLabel,
+  parseMetaJson,
   readLeadgenChanges,
   remarksFor,
   turnOf,
@@ -157,10 +158,18 @@ test('remarks: where she came from first, then the unused answers', () => {
   assert.equal(remarksFor({ isOrganic: true, platform: 'fb' }), 'Meta form (no ad) on Facebook');
 });
 
+test('a webhook body keeps a long id exact (past 2^53 a JSON number rounds)', () => {
+  const body = parseMetaJson('{"object":"page","entry":[{"id":1234567890123,"changes":[{"field":"leadgen","value":{"leadgen_id":12345678901234567,"page_id":1234567890123,"form_id":"987","created_time":1764000000,"x":1.5}}]}]}');
+  assert.deepEqual(readLeadgenChanges(body).map((c) => [c.leadgenId, c.pageId, c.formId]), [['12345678901234567', '1234567890123', '987']]);
+  assert.equal(body.entry[0].changes[0].value.x, 1.5, 'other numbers stay numbers');
+});
+
 test('Graph errors: the plain reason and whether to try again', () => {
   assert.equal(classifyGraphError(400, { error: { code: 190, message: 'Error validating access token' } }).code, 'token');
   assert.equal(classifyGraphError(400, { error: { code: 100, error_subcode: 33 } }).code, 'missing');
-  assert.equal(classifyGraphError(400, { error: { code: 100, error_subcode: 33 } }).retry, false);
+  assert.equal(classifyGraphError(400, { error: { code: 100, error_subcode: 33 } }).retry, true, 'Graph says the same for a missing right: tried again');
+  assert.match(classifyGraphError(400, { error: { code: 100, error_subcode: 33 } }).text, /leads_retrieval/);
+  for (const code of [80000, 80002, 80005, 341]) assert.equal(classifyGraphError(400, { error: { code } }).code, 'rate_limit', `Business Use Case limit ${code}`);
   assert.equal(classifyGraphError(400, { error: { code: 200 } }).code, 'permission');
   assert.equal(classifyGraphError(403, {}).code, 'permission');
   assert.equal(classifyGraphError(400, { error: { code: 17 } }).code, 'rate_limit');

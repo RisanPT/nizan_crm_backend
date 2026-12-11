@@ -15,6 +15,12 @@ const employeeSchema = mongoose.Schema(
       type: String,
       default: '',
     },
+    // The artist's Instagram handle, lower case without the @ (utils/instagramHandle.js). A post whose caption tags it is credited to
+    // her portfolio (utils/postCredit.js). Set by the artist in her portfolio, or by HR / management on the employee.
+    instagram: {
+      type: String,
+      default: '',
+    },
     type: {
       type: String,
       enum: ['in-house', 'outsource', 'full-time', 'contract'],
@@ -34,6 +40,11 @@ const employeeSchema = mongoose.Schema(
     specialization: {
       type: String,
       default: '',
+    },
+    // what she does on a work — the parts her portfolio is credited by (utils/workParts.js; 2026-12-09): makeup / hair / draping
+    skills: {
+      type: [{ type: String, enum: ['makeup', 'hair', 'draping'] }],
+      default: [],
     },
     works: {
       type: [String],
@@ -281,6 +292,9 @@ employeeSchema.pre('save', async function () {
 employeeSchema.statics.nextEmployeeCode = function () {
   return nextEmployeeCode(this);
 };
+
+// one person per handle (an empty handle is no one's): a caption that tags it must point to one artist only
+employeeSchema.index({ instagram: 1 }, { unique: true, partialFilterExpression: { instagram: { $gt: '' } } });
 
 const Employee = mongoose.model('Employee', employeeSchema);
 

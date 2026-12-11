@@ -1,10 +1,12 @@
 import path from 'node:path';
-import { dropboxFileUrl, signMediaToken, verifyMediaToken } from '../utils/mediaProxy.js';
+import { dropboxFileUrl, fromPhoneApp, signMediaToken, verifyMediaToken } from '../utils/mediaProxy.js';
 import { dropboxFolderLink, folderZipUrl, innerPath, showableInApp } from '../utils/dropboxFolder.js';
 import { probeDropbox, streamDropboxFile } from '../services/mediaStream.js';
 import { dropboxEnabled } from '../services/dropbox.js';
 import { directLinkFor } from '../services/mediaDirect.js';
 import { readSharedFolder } from '../services/sharedFolder.js';
+import User from '../models/User.js';
+import { loginExpired } from '../utils/driverLogin.js';
 
 // /api/marketing/media — playing the gallery's Dropbox videos through our own server (utils/mediaProxy.js, services/mediaStream.js).
 //   GET /link?url=<the Dropbox link>&probe=1   (logged in, the Marketing team — whoever opens the gallery) → a signed stream token, and
@@ -44,8 +46,9 @@ const sharedLinkOf = (url) => {
 
 /// With a direct link (the file is in the connected Dropbox — services/mediaDirect.js) the player streams straight from Dropbox; the
 /// relay token stays in the answer as the fallback. Dropbox has just said the file is there, so the probe through our server is skipped.
-const withDirect = async (out, linkUrl, path, fileName) => {
-  const direct = await directLinkFor(linkUrl, path, fileName);
+/// [app]: asked by the phone app, which also plays a .mov this way.
+const withDirect = async (out, linkUrl, path, fileName, app) => {
+  const direct = await directLinkFor(linkUrl, path, fileName, { app });
   if (direct) {
     out.direct = direct;
     return true;
@@ -64,7 +67,7 @@ export const getMediaLink = async (req, res) => {
     if (!dropboxEnabled()) return res.status(409).json({ code: 'not_connected', message: 'Dropbox is not connected on this server, so files inside a folder cannot be opened here. Open the folder in Dropbox.' });
     const token = signMediaToken(f.url, { secret: secret(), path: f.path });
     const out = { token, path: `/marketing/media/stream/${token}`, fileName: f.fileName, ok: true };
-    const direct = await withDirect(out, f.url, f.path, f.fileName);
+    const direct = await withDirect(out, f.url, f.path, f.fileName, fromPhoneApp(req));
     if (!direct && String(req.query.probe ?? '') === '1') Object.assign(out, await probeDropbox({ url: f.url, path: f.path }, f.fileName));
     return res.json(out);
   }
@@ -73,7 +76,7 @@ export const getMediaLink = async (req, res) => {
   if (!secret()) return notSetUp(res);
   const token = signMediaToken(f.url, { secret: secret() });
   const out = { token, path: `/marketing/media/stream/${token}`, fileName: f.fileName, ok: true };
-  const direct = await withDirect(out, sharedLinkOf(f.url), null, f.fileName);
+  const direct = await withDirect(out, sharedLinkOf(f.url), null, f.fileName, fromPhoneApp(req));
   if (!direct && String(req.query.probe ?? '') === '1') Object.assign(out, await probeDropbox(f.url, f.fileName));
   res.json(out);
 };
@@ -95,9 +98,30 @@ export const getFolder = async (req, res) => {
   }
 };
 
+// A play address made for one login (a portfolio work — artistGalleryController getItemMedia) plays only while that login is on: switched
+// off or past its end date, the copied address stops. Asked of the database at most once a minute per login (a video asks many times).
+const VIEWER_CHECK_MS = 60 * 1000;
+const viewerChecks = new Map(); // user id → { ok, at }
+export const viewerStillIn = async (id, now = Date.now()) => {
+  const seen = viewerChecks.get(id);
+  if (seen && now - seen.at < VIEWER_CHECK_MS) return seen.ok;
+  let ok = false;
+  try {
+    const u = await User.findById(id).select('active accessExpiresAt role').lean();
+    ok = !!u?.active && !loginExpired(u, new Date(now)); // as protect() decides
+  } catch {
+    ok = false;
+  }
+  if (viewerChecks.size > 2000) viewerChecks.clear();
+  viewerChecks.set(id, { ok, at: now });
+  return ok;
+};
+export const _forgetViewerChecks = () => viewerChecks.clear(); // tests
+
 // @route GET /api/marketing/media/stream/:token
 export const streamMedia = async (req, res) => {
   const v = verifyMediaToken(req.params.token, { secret: secret() });
+  if (!v.error && v.viewer && !(await viewerStillIn(v.viewer))) v.error = 'expired';
   if (v.error) {
     return res.status(403).json({ code: v.error === 'expired' ? 'expired' : 'bad_link', message: v.error === 'expired' ? 'This video link has expired — open the video again.' : 'This is not a video link the app made.' });
   }

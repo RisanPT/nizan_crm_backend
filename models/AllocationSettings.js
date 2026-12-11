@@ -22,6 +22,9 @@ const allocationSettingsSchema = new mongoose.Schema(
     eveningAssumedStart: { type: String, default: '16:00' },
     extrasPerDay: { type: Number, default: 2 },
     extraWhen: { type: String, enum: ['half_full', 'day_full'], default: 'half_full' },
+    // on → the first work of a team's day goes to the nearest free team, measured from each team's base (Artist Management). Off until
+    // the bases are filled in.
+    baseLocation: { type: String, enum: ['off', 'on'], default: 'off' },
     rotation: {
       lastStartedTeamId: { type: mongoose.Schema.Types.ObjectId, ref: 'ArtistTeam', default: null },
       lastStartedAt: { type: Date, default: null },

@@ -23,7 +23,14 @@ const metaLeadSettingsSchema = new mongoose.Schema(
       added: { type: Number, default: 0 },
       already: { type: Number, default: 0 },
       failed: { type: Number, default: 0 },
+      retaken: { type: Number, default: 0 },
       problem: { type: String, default: '' },
+    },
+    // the last read of the Pages' lead subscription (GET /api/meta/pages, Connect leads): how many known Pages send their leads here
+    pagesCheck: {
+      at: { type: Date, default: null },
+      total: { type: Number, default: 0 },
+      connected: { type: Number, default: 0 },
     },
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     updatedByName: { type: String, default: '' },

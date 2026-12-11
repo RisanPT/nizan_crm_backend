@@ -43,6 +43,9 @@ import {
   assignPath,
 } from '../controllers/trainingController.js';
 import { orientationDocUpload } from '../middleware/orientationDocUpload.js';
+import { getArtistTraining, getArtistTrainingPerson } from '../controllers/artistTrainingController.js';
+import { getMyTraining } from '../controllers/myTrainingController.js';
+import { portfolioLinkGuard } from '../middleware/portfolioLinkGuard.js';
 
 const router = express.Router();
 
@@ -57,6 +60,8 @@ router.route('/courses/:id/presentation')
   .get(openCoursePresentation)
   .post(lmsPresentationUpload, uploadCoursePresentation)
   .delete(removeCoursePresentation);
+// My Training (2026-12-08): the signed-in employee's own trainings (and the ones they give)
+router.get('/training/mine', portfolioLinkGuard, getMyTraining); // her rejected work: without its Dropbox link
 router.route('/training').get(getTrainings).post(createTrainings);
 router.delete('/training/:id', deleteTraining);
 router.post('/training/:id/advance', advanceTraining);
@@ -65,6 +70,9 @@ router.route('/training/:id/photos').post(lmsImageUpload, addTrainingPhoto).dele
 router.route('/paths').get(getPaths).post(createPath);
 router.route('/paths/:id').put(updatePath).delete(deletePath);
 router.post('/paths/:id/assign', assignPath);
+// Artist Training (2026-12-08): the photos / videos rejected for training, the artists and assistants on them, their training
+router.get('/artist-training', portfolioLinkGuard, getArtistTraining);
+router.get('/artist-training/person/:employeeId', portfolioLinkGuard, getArtistTrainingPerson);
 
 router.get('/enrollments/mine', getMyEnrollments);
 router.get('/enrollments', getEnrollments);

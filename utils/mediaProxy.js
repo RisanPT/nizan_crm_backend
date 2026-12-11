@@ -55,23 +55,36 @@ export const videoTypeFor = (fileName, upstreamType = '') => {
   return VIDEO_TYPES[extOf(fileName)] ?? 'video/mp4';
 };
 
-/// May this file play STRAIGHT from Dropbox (a direct link) rather than through our server? Only the kinds Dropbox sends with a type every
-/// browser plays: mp4 / m4v / webm. A .mov comes from Dropbox as video/quicktime, which Chrome will not play — the relay sends it as mp4.
+/// May this file play STRAIGHT from Dropbox (a direct link) rather than through our server? In a browser, only the kinds Dropbox sends with
+/// a type every browser plays: mp4 / m4v / webm. A .mov comes from Dropbox as video/quicktime, which Chrome will not play — the relay
+/// sends it as mp4. The phone app ([app]) also takes a .mov straight from Dropbox: its players (Android's ExoPlayer, the iPhone's AVPlayer)
+/// read the file itself and do not go by that label — and if one still cannot, it falls back to the relay link.
 const DIRECT_EXTENSIONS = new Set(['mp4', 'm4v', 'webm']);
-export const directPlayable = (fileName) => DIRECT_EXTENSIONS.has(extOf(fileName));
+const APP_DIRECT_EXTENSIONS = new Set([...DIRECT_EXTENSIONS, 'mov']);
+export const directPlayable = (fileName, { app = false } = {}) => (app ? APP_DIRECT_EXTENSIONS : DIRECT_EXTENSIONS).has(extOf(fileName));
+
+/// Is [req] from the phone app (Android / iPhone) rather than a browser? The app says so (?player=app); a copy installed before it did is
+/// known by its HTTP client, Dart's, which sends "Dart/<version> (dart:io)" — no browser ever does (the web app's requests carry the
+/// browser's own).
+export const fromPhoneApp = (req) =>
+  String(req?.query?.player ?? '') === 'app' || /^Dart\//.test(String(req?.headers?.['user-agent'] ?? ''));
 
 // ── the signed address ──────────────────────────────────────────────────────
 
 export const MEDIA_TOKEN_TTL_MS = 12 * 3600 * 1000;
+/// A portfolio work's play address lasts 2 hours and names whose it is (the viewer): a copied address stops when that login does.
+export const PORTFOLIO_TOKEN_TTL_MS = 2 * 3600 * 1000;
 const b64 = (buf) => Buffer.from(buf).toString('base64url');
 const keyOf = (secret) => crypto.createHmac('sha256', String(secret)).update('media-stream:v1').digest();
 const sigOf = (payload, secret) => b64(crypto.createHmac('sha256', keyOf(secret)).update(payload).digest());
 
 /// A stream token for [url] (the file address — or, with [path], a shared FOLDER link and the file inside it), good for [ttlMs]. It is
-/// the only thing the <video> tag sends — never the login token.
-export const signMediaToken = (url, { secret, now = Date.now(), ttlMs = MEDIA_TOKEN_TTL_MS, path = '' } = {}) => {
+/// the only thing the <video> tag sends — never the login token. [viewer] (a user id): whose it is — the stream then also checks that
+/// login is still on (controllers/marketingMediaController.js).
+export const signMediaToken = (url, { secret, now = Date.now(), ttlMs = MEDIA_TOKEN_TTL_MS, path = '', viewer = '' } = {}) => {
   if (!secret) throw new Error('No secret to sign media links with.');
-  const payload = b64(JSON.stringify(path ? { u: url, p: path, e: now + ttlMs } : { u: url, e: now + ttlMs }));
+  const body = { u: url, ...(path ? { p: path } : {}), e: now + ttlMs, ...(viewer ? { v: String(viewer) } : {}) };
+  const payload = b64(JSON.stringify(body));
   return `${payload}.${sigOf(payload, secret)}`;
 };
 
@@ -88,14 +101,14 @@ export const verifyMediaToken = (token, { secret, now = Date.now() } = {}) => {
   } catch {
     return { error: 'bad' };
   }
-  if (typeof body?.u !== 'string' || typeof body?.e !== 'number' || (body.p !== undefined && typeof body.p !== 'string')) return { error: 'bad' };
+  if (typeof body?.u !== 'string' || typeof body?.e !== 'number' || (body.p !== undefined && typeof body.p !== 'string') || (body.v !== undefined && typeof body.v !== 'string')) return { error: 'bad' };
   if (body.e <= now) return { error: 'expired' };
   try {
     if (!isAllowedMediaHost(new URL(body.u).hostname)) return { error: 'bad' };
   } catch {
     return { error: 'bad' };
   }
-  return body.p ? { url: body.u, path: body.p, expiresAt: body.e } : { url: body.u, expiresAt: body.e };
+  return { url: body.u, ...(body.p ? { path: body.p } : {}), expiresAt: body.e, ...(body.v ? { viewer: body.v } : {}) };
 };
 
 // ── what Dropbox answered ───────────────────────────────────────────────────

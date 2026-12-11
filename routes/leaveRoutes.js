@@ -23,7 +23,10 @@ import {
   getExternalHolidays,
   decideLeaveDirectly,
   retryLeaveCallback,
+  previewEmergencyLeave,
+  raiseEmergencyLeave,
 } from '../controllers/leaveController.js';
+import { listPayReviews, payOptions, reviewPay } from '../controllers/leavePayReviewController.js';
 
 const router = express.Router();
 
@@ -38,6 +41,14 @@ router.get('/external-holidays', getExternalHolidays); // Timebox syncs holidays
 // attachRolePermissions so canManageLeave() can honour the `leave`/`staff`
 // features an admin granted a custom role (not just hard-coded role keys).
 router.use(protect, attachRolePermissions);
+
+// Emergency leave: an artist who can't come today / tomorrow — approved at once, her works open cover cases
+router.post('/emergency/preview', previewEmergencyLeave);
+router.post('/emergency', raiseEmergencyLeave);
+// HR's pay review of an emergency leave (from her balance / loss of pay — a short balance splits it)
+router.get('/pay-reviews', listPayReviews);
+router.get('/:id/pay-options', payOptions);
+router.post('/:id/pay-review', reviewPay);
 
 // External callback retry & direct decision
 router.post('/:id/decide', decideLeaveDirectly);

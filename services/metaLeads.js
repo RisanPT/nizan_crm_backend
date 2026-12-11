@@ -15,7 +15,7 @@ import { findDuplicateLead } from '../controllers/leadController.js';
 import { applyLeadGeography } from './leadGeography.js';
 import { applyLeadMarkets } from './leadMarkets.js';
 import { notify, getSalesLeadIds, NOTIFICATION_TYPES } from '../utils/notify.js';
-import { MetaProblem, graphGet } from './metaGraph.js';
+import { MetaProblem, graphGet, graphPost } from './metaGraph.js';
 import {
   META_LEAD_BY,
   META_LEAD_SOURCE,
@@ -67,7 +67,8 @@ const graphAsPage = async (cfg, pageId, pathOrUrl, params) => {
     return await graphGet(cfg, pathOrUrl, params, t);
   } catch (e) {
     const code = e.problem?.code;
-    if (t === cfg.token || !['token', 'permission'].includes(code)) throw e;
+    // Graph answers "does not exist, cannot be loaded due to missing permissions" (100/33) for a lead the Page token may not read too
+    if (t === cfg.token || !['token', 'permission', 'missing'].includes(code)) throw e;
     // an expired Page token → ask for a fresh one; a Page token without the right → the configured token itself
     pageTokens.delete(pageId);
     const other = code === 'token' ? await tokenForPage(cfg, pageId) : cfg.token;
@@ -406,6 +407,8 @@ export const retryMetaLead = async (id) => {
 // ── "Check for missed leads" ─────────────────────────────────────────────────
 
 let checking = false;
+/** Is a "Check for missed leads" running now (the screen follows it after a "still checking" answer)? */
+export const isCheckingLeads = () => checking;
 
 /** Read every form's leads of the last [days] from Meta and take in those never noted. One check at a time. */
 export const checkMissedLeads = async ({ days, byName = '' }) => {
@@ -413,7 +416,7 @@ export const checkMissedLeads = async ({ days, byName = '' }) => {
   if (!cfg.ready) throw new MetaProblem(problem('not_configured'));
   if (checking) return { busy: true };
   checking = true;
-  const result = { days, pages: 0, forms: 0, found: 0, added: 0, already: 0, failed: 0, problem: '' };
+  const result = { days, pages: 0, forms: 0, found: 0, added: 0, already: 0, failed: 0, retaken: 0, problem: '', at: null, byName };
   try {
     const pages = await knownPageIds(cfg);
     result.pages = pages.length;
@@ -471,7 +474,23 @@ export const checkMissedLeads = async ({ days, byName = '' }) => {
             if (err?.code !== 11000) throw err;
           }
           if (!inserted) {
-            result.already += 1;
+            // a lead noted before whose fetching failed (the token was out longer than the retries, a right was missing…) is taken in
+            // now — Meta has just given its answers. Only a form with no phone stays as it is: nothing changed for it.
+            const again = await MetaLeadEvent.findOneAndUpdate(
+              { leadgenId, status: 'failed', problemCode: { $ne: 'no_phone' } },
+              { $set: { status: 'working', workingSince: new Date(), nextTryAt: null }, $inc: { attempts: 1 } },
+              { new: true },
+            ).lean();
+            if (!again) {
+              result.already += 1;
+              continue;
+            }
+            const status = await serial(() => processEvent(cfg, again, g));
+            if (status === 'failed') result.failed += 1;
+            else {
+              result.added += 1;
+              result.retaken += 1;
+            }
             continue;
           }
           const ev = await MetaLeadEvent.findOne({ leadgenId }).lean();
@@ -484,9 +503,10 @@ export const checkMissedLeads = async ({ days, byName = '' }) => {
     return result;
   } finally {
     checking = false;
+    result.at = new Date();
     await MetaLeadSettings.updateOne(
       { key: 'meta' },
-      { $set: { lastCheck: { at: new Date(), byName, days, forms: result.forms, found: result.found, added: result.added, already: result.already, failed: result.failed, problem: result.problem } } },
+      { $set: { lastCheck: { at: result.at, byName, days, forms: result.forms, found: result.found, added: result.added, already: result.already, failed: result.failed, retaken: result.retaken, problem: result.problem } } },
       { upsert: true },
     ).catch(() => {});
   }
@@ -513,6 +533,62 @@ export const testMetaConnection = async () => {
   } catch (e) {
     return { ok: false, problem: e.problem ?? problem('refused') };
   }
+};
+
+// ── connecting a Page to the app ─────────────────────────────────────────────
+
+/**
+ * Each known Page (META_PAGE_IDS, and the Pages leads came from): its name, and whether THIS app is subscribed to its new leads — Meta
+ * sends a Page's leads to the webhook only once the app is subscribed to the Page's `leadgen` field (GET /{page}/subscribed_apps, as
+ * the Page). With [connect], the Pages that are not get subscribed (POST /{page}/subscribed_apps — the token needs
+ * pages_manage_metadata), so nobody has to do it by hand in the Graph API Explorer. The app's other fields on a Page are kept.
+ * → { appId, appName, pages: [{ id, name, connected, connectedNow, problem }] }; a MetaProblem when the server is not set up or Meta
+ * refuses the token itself.
+ */
+// what a missing right means here: not the lead's leads_retrieval but the Page's subscription rights
+const PAGE_PERMISSION_TEXT =
+  'The token may not connect this Page. Give the system user the Page (with full control) and the pages_manage_metadata, pages_show_list and leads_retrieval permissions.';
+const withPageWords = (p) => (p?.code === 'permission' ? { ...p, text: PAGE_PERMISSION_TEXT } : p);
+
+export const pageLeadConnections = async ({ connect = false } = {}) => {
+  const cfg = metaConfig();
+  if (!cfg.ready) throw new MetaProblem(problem('not_configured'));
+  let app;
+  try {
+    app = await graphGet(cfg, 'app', { fields: 'id,name' }, cfg.token);
+  } catch (e) {
+    // the screen shows this whole: the plain words only (Meta's own text would make it too long to read as a message)
+    if (e instanceof MetaProblem) throw new MetaProblem(withPageWords(problem(e.problem?.code)));
+    throw e;
+  }
+  const appId = trim(app.id);
+  const pages = [];
+  for (const id of (await knownPageIds(cfg)).slice(0, 20)) {
+    try {
+      const t = await tokenForPage(cfg, id);
+      const [info, subs] = await Promise.all([graphGet(cfg, id, { fields: 'name' }, t), graphGet(cfg, `${id}/subscribed_apps`, {}, t)]);
+      const mine = (Array.isArray(subs.data) ? subs.data : []).find((a) => trim(a?.id) === appId);
+      const fields = Array.isArray(mine?.subscribed_fields) ? mine.subscribed_fields.map(trim).filter(Boolean) : [];
+      let connected = fields.includes('leadgen');
+      let connectedNow = false;
+      if (connect && !connected) {
+        const want = [...new Set([...fields, 'leadgen'])].join(',');
+        const r = await graphPost(cfg, `${id}/subscribed_apps?subscribed_fields=${encodeURIComponent(want)}`, null, t);
+        connected = r?.success === true;
+        connectedNow = connected;
+      }
+      pages.push({ id, name: trim(info.name), connected, connectedNow, problem: connected || !connect ? '' : 'Meta did not confirm the connection. Try again.' });
+    } catch (e) {
+      pages.push({ id, name: '', connected: false, connectedNow: false, problem: e.problem ? withPageWords(e.problem).text : 'Meta refused the request.' });
+    }
+  }
+  // remembered for the status (the "Receiving leads" mark and the Campaigns hub): keys alone do not bring leads, a connected Page does
+  await MetaLeadSettings.updateOne(
+    { key: 'meta' },
+    { $set: { pagesCheck: { at: new Date(), total: pages.length, connected: pages.filter((p) => p.connected).length } } },
+    { upsert: true },
+  ).catch(() => {});
+  return { appId, appName: trim(app.name), pages };
 };
 
 // ── background retries ───────────────────────────────────────────────────────

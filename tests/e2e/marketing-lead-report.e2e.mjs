@@ -187,9 +187,10 @@ await check('the funnel: total → qualified → hot → bookings, as shares of 
   const f = (await call('GET', `/overview?${RANGE}`, boss)).body.funnel;
   assert.deepEqual(f.steps.map((s) => [s.key, s.count, s.pct]), [['leads', 12, 100], ['qualified', 7, 58.3], ['hot', 3, 25], ['bookings', 3, 25]]);
 });
-await check('sources: the six groups (Website its own) with share and change on the period before', async () => {
+await check('sources: the four groups (2026-12-08: Instagram, WhatsApp, Profile Awareness, Meta Ad) with share and change on the period before', async () => {
   const s = (await call('GET', `/overview?${RANGE}`, boss)).body.sources;
-  assert.deepEqual(s.groups.map((g) => [g.key, g.count]), [['instagram', 3], ['meta_ads', 2], ['whatsapp', 3], ['youtube', 1], ['website', 0], ['others', 3]]);
+  // YouTube, Reference, Walk-in, the website and anything else count as Profile Awareness; a trial campaign as Meta Ad
+  assert.deepEqual(s.groups.map((g) => [g.key, g.count]), [['instagram', 3], ['whatsapp', 3], ['profile_awareness', 4], ['meta_ads', 2]]);
   assert.equal(s.groups.reduce((t, g) => t + g.count, 0), s.total);
   assert.equal(s.groups.find((g) => g.key === 'whatsapp').change, 200, '3 against 1');
 });
@@ -254,7 +255,7 @@ await check('the list: stage chips with counts, newest first, one page at a time
   assert.equal(p3.body.items.length, 2);
   assert.equal((await call('GET', `/leads?${RANGE}&limit=5&page=4`, boss)).body.items.length, 0);
   const row = find(await call('GET', `/leads?${RANGE}&limit=50`, boss), 'Rehana P');
-  assert.deepEqual([row.sourceLabel, row.campaign, row.assignedTo, row.status, row.stage, row.priority], ['Instagram (Main)', 'Bridal Campaign', 'Asha', 'Converted', 'converted', 'Hot']);
+  assert.deepEqual([row.sourceLabel, row.campaign, row.assignedTo, row.status, row.stage, row.priority], ['Instagram', 'Bridal Campaign', 'Asha', 'Converted', 'converted', 'Hot']);
   assert.match(row.shortId, /^#[0-9A-F]{6}$/);
 });
 await check('a stage chip, a source group, brand and sort each narrow or order the list; chip counts follow the search', async () => {
@@ -291,7 +292,7 @@ await check('one lead, read-only: facts, counters, booking value and the follow-
   const r = await call('GET', `/leads/${aRehana._id}`, boss);
   assert.equal(r.status, 200, r.text);
   const l = r.body;
-  assert.deepEqual([l.name, l.status, l.stage, l.priority, l.qualified, l.brand, l.campaign, l.assignedTo, l.sourceLabel], ['Rehana P', 'Converted', 'converted', 'Hot', true, 'main', 'Bridal Campaign', 'Asha', 'Instagram (Main)']);
+  assert.deepEqual([l.name, l.status, l.stage, l.priority, l.qualified, l.brand, l.campaign, l.assignedTo, l.sourceLabel], ['Rehana P', 'Converted', 'converted', 'Hot', true, 'main', 'Bridal Campaign', 'Asha', 'Instagram']);
   assert.deepEqual(l.booking && { counted: l.booking.counted, value: l.booking.value, status: l.booking.status }, { counted: true, value: 10000, status: 'confirmed' });
   assert.equal(l.phone, '9876543210');
   assert.match(l.remarks, /gold set/);
@@ -334,9 +335,9 @@ console.log('\n— Sources —');
 await check('the source groups and a table by source with qualified, hot and conversion; the campaigns list with cost', async () => {
   const r = await call('GET', `/sources?${RANGE}`, boss);
   assert.equal(r.status, 200, r.text);
-  assert.deepEqual(r.body.groups.map((g) => [g.key, g.count, g.pct]), [['instagram', 3, 25], ['meta_ads', 2, 16.7], ['whatsapp', 3, 25], ['youtube', 1, 8.3], ['website', 0, 0], ['others', 3, 25]]);
-  const ig = r.body.sources.find((s) => s.key === 'ig_main');
-  assert.deepEqual([ig.leads, ig.qualified, ig.hot, ig.bookings, ig.rate, ig.bookingValue], [2, 2, 1, 1, 50, 10000]);
+  assert.deepEqual(r.body.groups.map((g) => [g.key, g.count, g.pct]), [['instagram', 3, 25], ['whatsapp', 3, 25], ['profile_awareness', 4, 33.3], ['meta_ads', 2, 16.7]]);
+  const ig = r.body.sources.find((s) => s.key === 'instagram');
+  assert.deepEqual([ig.leads, ig.qualified, ig.hot, ig.bookings, ig.rate, ig.bookingValue], [3, 3, 2, 1, 33.3, 10000], 'Main and Kerala pages together; the Kerala booking was cancelled');
   assert.equal(r.body.sources.reduce((t, s) => t + s.leads, 0), 12);
   assert.equal(r.body.campaigns.rows[0].costPerLead, null, 'no spend recorded yet');
   assert.equal(r.body.campaigns.untagged, 7);
@@ -394,9 +395,9 @@ await check('conversion: rate, bookings, booking value, cost per booking where k
   assert.equal(r.body.trend.rows.reduce((t, x) => t + x.leads, 0), 12);
   assert.equal(r.body.trend.rows.reduce((t, x) => t + x.bookings, 0), k.bookings, 'the trend adds up to the card');
   const by = Object.fromEntries(r.body.bySource.map((s) => [s.key, [s.leads, s.bookings, s.rate]]));
-  assert.deepEqual(by.ig_main, [2, 1, 50]);
+  assert.deepEqual(by.instagram, [3, 1, 33.3]);
   assert.deepEqual(by.whatsapp, [3, 1, 33.3]);
-  assert.deepEqual(by.youtube, [1, 1, 100]);
+  assert.deepEqual(by.profile_awareness, [4, 1, 25], 'the YouTube lead booked');
   assert.deepEqual(by.meta_ads, [2, 0, 0]);
   assert.equal(r.body.bySource.reduce((t, s) => t + s.leads, 0), 12);
 });
@@ -486,7 +487,7 @@ await check('the loaders the Weekly Report reuses give the figures the screens s
   const p = R.leadPeriod({ leads, range, ctx: await bookingContext(leads) });
   assert.deepEqual([p.now.total, p.now.converted, p.now.bookings, p.now.bookingValue, p.now.conversionRate, p.before.total, p.change.total], [12, 4, 3, 14237.29, 25, 5, 140]);
   assert.deepEqual(p.now.quality.rows.map((q) => q.count), [3, 7, 0, 2]);
-  assert.deepEqual(p.now.sources.rows.map((r) => [r.key, r.count]), [['whatsapp', 3], ['ig_main', 2], ['meta_ads', 2], ['ig_kerala', 1], ['youtube', 1], ['reference', 1], ['walk_in', 1], ['other', 1]]);
+  assert.deepEqual(p.now.sources.rows.map((r) => [r.key, r.count]), [['profile_awareness', 4], ['instagram', 3], ['whatsapp', 3], ['meta_ads', 2]]);
   const f = R.followUpPeriod(await loadFollowUps(range, scope), range, today);
   assert.deepEqual([f.due, f.today, f.overdue, f.completed, f.overdueBefore], [3, 2, 1, 1, 1]);
   const sales = await User.findById(asha.id);

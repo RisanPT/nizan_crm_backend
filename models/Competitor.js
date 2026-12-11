@@ -15,7 +15,9 @@ const competitorSchema = new mongoose.Schema(
     },
     region: { type: String, default: '', trim: true },
     website: { type: String, default: '', trim: true },
-    category: { type: String, default: '', trim: true },
+    category: { type: String, default: '', trim: true }, // Bridal / Party / Academy (older free-text values are kept)
+    // Direct (same clients, same price) / Aspirational (where we want to be) / Emerging (new and growing).
+    tier: { type: String, enum: ['', 'direct', 'aspirational', 'emerging'], default: '' },
     instagram: { type: String, default: '', trim: true },
     facebook: { type: String, default: '', trim: true },
     youtube: { type: String, default: '', trim: true },

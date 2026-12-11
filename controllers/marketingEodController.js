@@ -18,6 +18,7 @@ import Holiday from '../models/Holiday.js';
 import User from '../models/User.js';
 import Department from '../models/Department.js';
 import { sendMemberReminder } from '../services/marketingEodReminders.js';
+import { reportPagesFor, submittedDays, dailyRuleApplies } from '../services/marketingReportPages.js';
 import { LEADERSHIP_ROLES } from '../utils/leadership.js';
 
 // ── Helper: Format IST Date string (YYYY-MM-DD) ─────────────────────────────
@@ -1735,6 +1736,10 @@ export const getMissedEods = async (req, res) => {
     const entrySet = new Set(
       entries.filter((e) => e.hoursWorked > 0).map((e) => `${e.memberId}_${e.entryDate}`)
     );
+    // From the Setup's "Daily EOD counts as filed from" day, a member who files Daily EOD pages has filed only with a submitted report.
+    const dailyFrom = calSetting.dailyReportFrom ?? null;
+    const pagesOf = dailyFrom ? await reportPagesFor(members, targetMonth) : new Map();
+    const submitted = dailyFrom ? await submittedDays(members.map((m) => m._id), startDateStr, endDateStr) : new Set();
 
     const missedList = [];
     const memberMissedCounts = {};
@@ -1755,7 +1760,8 @@ export const getMissedEods = async (req, res) => {
         if (holidayDates.has(dateStr)) continue;
 
         const key = `${m._id}_${dateStr}`;
-        if (!entrySet.has(key)) {
+        const filed = dailyRuleApplies(dailyFrom, dateStr, pagesOf.get(String(m._id))) ? submitted.has(`${m._id}|${dateStr}`) : entrySet.has(key);
+        if (!filed) {
           missedList.push({
             memberId: m._id,
             memberName: m.name,

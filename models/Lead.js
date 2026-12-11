@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import geoSnapshotSchema from './geoSnapshotSchema.js';
 
 export const LEAD_PRIORITIES = ['Hot', 'Warm', 'Nurture', 'Cold'];
 
@@ -19,9 +20,11 @@ const leadSchema = mongoose.Schema(
       // breaks equality checks and lead↔booking matching. Normalise on write.
       set: (v) => String(v ?? '').replace(/\s+/g, '').trim(),
     },
+    // One of the four lead sources (utils/marketingLeadStages.js LEAD_SOURCES, 2026-12-08); older leads keep the source they were saved
+    // with, and the reports count it in one of the four.
     source: {
       type: String,
-      default: 'WhatsApp (Organic)',
+      default: 'WhatsApp',
     },
     // Marketing campaign this lead is attributed to — drives campaign ROI
     // (revenue from this lead's bookings rolls up to the campaign).
@@ -61,6 +64,27 @@ const leadSchema = mongoose.Schema(
       type: Date,
       default: Date.now,
     },
+    // false = no event date was given (the enquiry date above is only its "today" default). null = from before this was recorded —
+    // utils/bookingIntel.js isDatedLead then reads an enquiry date on the day the lead came in as no date.
+    enquiryDateKnown: { type: Boolean, default: null },
+    // Booking intelligence: dates she is waiting for (the date was full) — offered first when a slot there frees
+    waitlist: {
+      type: [
+        new mongoose.Schema(
+          {
+            day: { type: String, required: true },
+            regionId: { type: String, default: '' },
+            at: { type: Date, default: Date.now },
+            by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+          },
+          { _id: false }
+        ),
+      ],
+      default: undefined,
+    },
+    // when sales last offered her an open date from the worklist (not again within offerCooldownDays), and how often
+    intelLastOfferedAt: { type: Date, default: null },
+    intelOfferCount: { type: Number, default: 0 },
     // When the booking was MADE (the booking form's "Booking Date (when
     // booked)", i.e. the booking's createdAt). Set on conversion.
     bookedDate: {
@@ -103,6 +127,9 @@ const leadSchema = mongoose.Schema(
     },
     region: { type: String, default: '' },
     district: { type: String, default: '' },
+    // Where the pincode is — worked out by the server on save (services/geographySnapshot.js). Read-only geography: districtId above
+    // still decides which territory logins see the lead.
+    geo: { type: geoSnapshotSchema, default: undefined },
     // ── Marketing details (all optional; rules in utils/marketGeo.js, applied by services/leadMarkets.js) ──
     // Where the bride is: Country → City from the marketing list. The names are copied from the list on every save, so a rename of a
     // country / city is cascaded to its leads (controllers/countryController.js) and a lead never names a place its ids do not.
@@ -255,6 +282,25 @@ const leadSchema = mongoose.Schema(
 
 // the waiting-lead check: new leads not yet contacted, newest first
 leadSchema.index({ status: 1, firstContactAt: 1, createdAt: -1 });
+leadSchema.index({ 'waitlist.day': 1 });
+
+// A new lead with no event date given keeps the "today" default in enquiryDate: mark it, so the booking intelligence never reads it
+// as demand for today (utils/bookingIntel.js isDatedLead). A date set later (an edit) makes it known.
+leadSchema.pre('validate', function markEnquiryDate(next) {
+  if (this.isNew && this.enquiryDateKnown == null) this.enquiryDateKnown = !this.$isDefault('enquiryDate');
+  else if (!this.isNew && this.isModified('enquiryDate') && !this.isModified('enquiryDateKnown')) this.enquiryDateKnown = true;
+  next();
+});
+leadSchema.pre(['findOneAndUpdate', 'updateOne'], function markEnquiryDateOnUpdate(next) {
+  const u = this.getUpdate() ?? {};
+  const set = u.$set ?? u;
+  if (set && set.enquiryDate != null && set.enquiryDateKnown == null) {
+    if (u.$set) u.$set.enquiryDateKnown = true;
+    else u.enquiryDateKnown = true;
+    this.setUpdate(u);
+  }
+  next();
+});
 
 const Lead = mongoose.model('Lead', leadSchema);
 

@@ -22,6 +22,9 @@ const trainingAssignmentSchema = new mongoose.Schema(
       default: [],
     },
     pathId: { type: mongoose.Schema.Types.ObjectId, ref: 'LearningPath', default: null },
+    // Artist Training (2026-12-08): the rejected portfolio photo / video this training answers, when it was assigned from there —
+    // the trainee sees it on My Training (only if she was on that work)
+    portfolioItemId: { type: mongoose.Schema.Types.ObjectId, ref: 'PortfolioItem', default: null },
     notes: { type: String, default: '' },
     approvedByName: { type: String, default: '' },
     approvedAt: { type: Date, default: null },

@@ -8,6 +8,7 @@ import { followingPeriod, resolveReportPeriod } from '../utils/reportPeriod.js';
 import { computeAllocations } from '../services/mealAllocation.js';
 import { buildFinanceRows } from '../utils/financeReportRows.js';
 import { financeCsv, financeXlsx, newFinancePdf, writeFinancePdf } from '../services/financeReportFiles.js';
+import { leadSourceGroup } from '../utils/marketingLeadStages.js';
 
 export const getFinanceReport = async (req, res) => {
   try {
@@ -143,7 +144,7 @@ export const getFinancialAnalystReport = async (req, res) => {
       .lean();
     const leadSource = {};
     for (const l of leads) {
-      const k = String(l.source ?? '').trim() || 'Other';
+      const k = leadSourceGroup(l.source).label; // one of the four lead sources (2026-12-08)
       leadSource[k] = (leadSource[k] || 0) + 1;
     }
     const enquiries = leads.length;

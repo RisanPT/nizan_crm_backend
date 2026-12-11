@@ -119,9 +119,11 @@ const ago = (ms) => new Date(Date.now() - ms);
 const H = 3600 * 1000;
 const D = 24 * H;
 /** A Lead Ads lead: its CRM lead (status, times set exactly) and its Meta event. */
-const metaLead = async (leadgenId, { status = 'New', submitted = ago(2 * H), updated = null, booked = null, metaStatus = 'created', phone, email, noticed = submitted } = {}) => {
+const metaLead = async (leadgenId, { status = 'New', submitted = ago(2 * H), updated = null, booked = null, bookingStatus = 'confirmed', metaStatus = 'created', phone, email, noticed = submitted } = {}) => {
   const lead = await Lead.create({ name: `Bride ${leadgenId.slice(-3)}`, phone: phone ?? `+9198470${leadgenId.slice(-5)}`, email, status: 'New' });
-  await Lead.updateOne({ _id: lead._id }, { $set: { status, updatedAt: updated ?? submitted, ...(booked ? { bookedDate: booked, bookingId: new mongoose.Types.ObjectId() } : {}) } }, { timestamps: false });
+  const bookingId = booked ? new mongoose.Types.ObjectId() : null;
+  if (bookingId) await mongoose.connection.collection('bookings').insertOne({ _id: bookingId, status: bookingStatus, customerName: lead.name });
+  await Lead.updateOne({ _id: lead._id }, { $set: { status, updatedAt: updated ?? submitted, ...(booked ? { bookedDate: booked, bookingId } : {}) } }, { timestamps: false });
   const ev = await MetaLeadEvent.create({ leadgenId, status: metaStatus, leadId: metaStatus === 'failed' ? null : lead._id, submittedAt: submitted, leadName: lead.name });
   await MetaLeadEvent.collection.updateOne({ _id: ev._id }, { $set: { createdAt: noticed } }); // createdAt is immutable to Mongoose: a raw write
   return lead;
@@ -133,8 +135,10 @@ await metaLead('120000000000004', { status: 'Contacted', submitted: ago(10 * D),
 await metaLead('120000000000005', { status: 'Converted', submitted: ago(D), booked: ago(20 * D), metaStatus: 'existing' }); // a client who booked before the form
 await metaLead('120000000000006', { metaStatus: 'failed' });
 await metaLead('120000000000007', { status: 'Qualified', submitted: ago(40 * D), noticed: ago(40 * D), updated: ago(H) }); // older than the 35 days followed
+// linked to a booking still pending: the CRM marks the lead Converted, but the booking is not counted yet — Meta hears Qualified
+const PENDING = await metaLead('120000000000009', { status: 'Converted', submitted: ago(2 * D), updated: ago(H), booked: ago(3 * H), bookingStatus: 'pending' });
 await metaLead('120000000000008', { status: 'Pending Lost Approval', updated: ago(H) });
-const stagesOf = async (leadgenId) => (await MetaCapiEvent.find({ leadgenId }).sort({ eventTime: 1 }).lean()).map((e) => `${e.stage}:${e.status}`);
+const stagesOf = async (leadgenId) => (await MetaCapiEvent.find({ leadgenId }).sort({ eventTime: 1, _id: 1 }).lean()).map((e) => `${e.stage}:${e.status}`);
 
 console.log('Lead results back to Meta');
 
@@ -183,6 +187,7 @@ await check('Send now: every stage reached, once, in order, as Meta asks', async
   assert.deepEqual(byLead('120000000000006'), []);
   assert.deepEqual(byLead('120000000000007'), [], 'older than the 35 days followed');
   assert.deepEqual(byLead('120000000000004'), ['Contacted'], 'its Lead was already too old to send');
+  assert.deepEqual(byLead('120000000000009'), ['Lead', 'Contacted', 'Qualified'], 'a pending booking is not a conversion (Meta cannot take one back)');
   assert.match(req.raw, /"lead_id":12345678901234567[,}]/, 'all 17 digits, as a number');
   for (const e of req.body.data) {
     assert.equal(e.action_source, 'system_generated');
@@ -195,13 +200,25 @@ await check('Send now: every stage reached, once, in order, as Meta asks', async
   assert.equal(Math.abs(conv.event_time - Math.floor((Date.now() - 2 * H) / 1000)) < 5, true, 'Converted at the booking');
   assert.deepEqual(await stagesOf('120000000000004'), ['Lead:skipped', 'Contacted:sent']);
   assert.equal((await MetaCapiEvent.findOne({ leadgenId: '120000000000004', stage: 'Lead' }).lean()).problemCode, 'too_old');
-  assert.equal(r.body.run.sent, 10);
+  assert.equal(r.body.run.sent, 13);
   assert.equal(r.body.run.skipped, 1);
 });
 
+await check('the pending booking is confirmed: the next run sends its Converted, once', async () => {
+  const lead = await Lead.findById(PENDING._id).lean();
+  await mongoose.connection.collection('bookings').updateOne({ _id: lead.bookingId }, { $set: { status: 'confirmed' } });
+  const before = requests.length;
+  const r = await call('/meta/capi/send', { token: member.token, method: 'POST' });
+  assert.equal(r.body.run.ok, true, r.body.run.problem);
+  const sent = requests.slice(before).flatMap((q) => q.body.data);
+  assert.deepEqual(sent.filter((e) => e.user_data.lead_id === Number('120000000000009')).map((e) => e.event_name), ['Converted']);
+  assert.deepEqual(await stagesOf('120000000000009'), ['Lead:sent', 'Contacted:sent', 'Qualified:sent', 'Converted:sent'], 'never dated before the stages sent already');
+});
+
 await check('the next run sends nothing twice; a lead moving on sends only its new stages', async () => {
+  const before = requests.length;
   await runCapi({ trigger: 'manual' });
-  assert.equal(requests.length, 1, 'nothing new: no request');
+  assert.equal(requests.length, before, 'nothing new: no request');
   await Lead.updateOne({ _id: A._id }, { $set: { status: 'Qualified', updatedAt: ago(10 * 60 * 1000) } }, { timestamps: false });
   const r = await runCapi({ trigger: 'manual' });
   assert.equal(r.sent, 2);

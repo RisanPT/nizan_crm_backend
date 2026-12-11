@@ -6,6 +6,10 @@ import Consultation from '../models/Consultation.js';
 import StylistClient from '../models/StylistClient.js';
 import { postDoc, safePost } from '../services/posting.js';
 import { regionScopedMatch } from '../utils/geoScope.js';
+import { advancedLeadConditions, demandBy, demandRows, demandWindow, DEMAND_ROWS } from '../utils/leadFilters.js';
+import { leadSourceGroup, normalizeLeadSource } from '../utils/marketingLeadStages.js';
+import { addDays, istStart, todayIst } from '../utils/istDate.js';
+import { worksBetween } from '../utils/crmCare.js';
 import { applyLeadGeography } from '../services/leadGeography.js';
 import { applyLeadMarkets } from '../services/leadMarkets.js';
 import { DERIVED_KEYS } from '../utils/leadGeography.js';
@@ -125,24 +129,38 @@ const auditEntry = (req, action, note = '') => ({
   at: new Date(),
 });
 
-export const getLeads = async (req, res) => {
-  const page = parseInt(req.query.page) || 1;
-  const limit = parseInt(req.query.limit) || 20;
-  const skip = (page - 1) * limit;
-  const { search, status, source, salesperson, month, priority } = req.query;
+/**
+ * The Leads list's source filter: the source picked (Instagram, WhatsApp, Profile Awareness, Meta Ad — or an older spelling, read as
+ * its group) → a condition matching every saved spelling counted in that group (2026-12-08: older leads keep their own source), or
+ * null for All. WhatsApp also takes the leads saved with no source.
+ */
+const sourceCondition = async (picked) => {
+  if (!picked || picked === 'All') return null;
+  const group = leadSourceGroup(String(picked));
+  const values = (await Lead.distinct('source')).filter((v) => leadSourceGroup(v) === group);
+  return group.key === 'whatsapp' ? { $or: [{ source: { $in: values } }, { source: { $in: [null, ''] } }] } : { source: { $in: values } };
+};
 
-  const query = {};
-  if (req.user && req.user.role === 'sales') {
-    query.assignedTo = req.user._id;
+/**
+ * The Leads list's filter → { query } or { error }: who may see which leads (a salesperson: her own), the salesperson picked, the
+ * search, status, source, month (the day the lead came in) and the advanced filters (utils/leadFilters.js). Shared by the list and
+ * the "most demanded" view, so both count the same leads. The territory scope (regionScopedMatch) is added by the caller.
+ */
+const leadListQuery = (user, q = {}) => {
+  const { search, status, source, salesperson, month } = q;
+  // Every filter is one condition ANDed with the rest — so "Unassigned", the search and the month never overwrite each other's $or.
+  const and = [];
+  if (user && user.role === 'sales') {
+    and.push({ assignedTo: user._id });
   } else if (salesperson && salesperson !== 'All') {
     if (salesperson === 'Unassigned') {
-      query.$or = [{ assignedTo: null }, { assignedTo: { $exists: false } }];
+      and.push({ $or: [{ assignedTo: null }, { assignedTo: { $exists: false } }] });
     } else if (mongoose.Types.ObjectId.isValid(salesperson)) {
       // MUST be an ObjectId, not a string: Lead.find/countDocuments auto-cast
       // strings, but Lead.aggregate ($match for the dashboard stat counts) does
       // NOT — a string assignedTo matches zero docs, so the counts stayed 0
       // while the list filtered correctly.
-      query.assignedTo = new mongoose.Types.ObjectId(salesperson);
+      and.push({ assignedTo: new mongoose.Types.ObjectId(salesperson) });
     }
   }
 
@@ -172,44 +190,46 @@ export const getLeads = async (req, res) => {
       or.push({ phone: { $regex: esc, $options: 'i' } });
       or.push({ alternateNumber: { $regex: esc, $options: 'i' } });
     }
-    query.$or = or;
-  }
-  if (priority && priority !== 'All') {
-    query.priority = priority;
+    and.push({ $or: or });
   }
 
-  if (status && status !== 'All') {
-    query.status = status;
-  }
-  if (source && source !== 'All') {
-    if (source === 'Other') {
-      query.source = { $nin: ['Instagram', 'YouTube', 'Reference', 'Walk-in'] };
-    } else {
-      query.source = source;
-    }
-  }
-  
+  // the source picked (one of the four — utils/marketingLeadStages.js) matches the older spellings counted in it: sourceCondition
+  if (q.sourceCondition) and.push(q.sourceCondition);
+  else if (source && source !== 'All') and.push({ source: String(source) });
+
   if (month && month !== 'All') {
-    const [year, monthStr] = month.split('-');
+    const [year, monthStr] = String(month).split('-');
     const startDate = new Date(Date.UTC(parseInt(year), parseInt(monthStr) - 1, 1));
     const endDate = new Date(Date.UTC(parseInt(year), parseInt(monthStr), 1));
-    
-    // We use an $and to combine the existing $or (from search) with the date filter
-    const dateQuery = {
+    and.push({
       $or: [
         { leadDate: { $gte: startDate, $lt: endDate } },
         { leadDate: { $exists: false }, createdAt: { $gte: startDate, $lt: endDate } },
-        { leadDate: null, createdAt: { $gte: startDate, $lt: endDate } }
-      ]
-    };
-    
-    if (query.$or) {
-      query.$and = [{ $or: query.$or }, dateQuery];
-      delete query.$or;
-    } else {
-      query.$or = dateQuery.$or;
-    }
+        { leadDate: null, createdAt: { $gte: startDate, $lt: endDate } },
+      ],
+    });
   }
+
+  // The advanced filters (event dates, priority, event type, place, campaign, budget, booked, follow-up) — utils/leadFilters.js.
+  // `priority` may name several ("Hot,Warm"); one name works as before.
+  const advanced = advancedLeadConditions(q, { today: todayIst() });
+  if (advanced.error) return { error: advanced.error };
+  and.push(...advanced.conds);
+
+  const query = and.length ? { $and: and } : {};
+  // the status stays a top-level key: the follow-up counts below swap it for their own ({ ...query, status: 'Follow-up' })
+  if (status && status !== 'All') query.status = String(status);
+  return { query };
+};
+
+export const getLeads = async (req, res) => {
+  const page = parseInt(req.query.page) || 1;
+  const limit = parseInt(req.query.limit) || 20;
+  const skip = (page - 1) * limit;
+
+  const built = leadListQuery(req.user, { ...req.query, sourceCondition: await sourceCondition(req.query.source) });
+  if (built.error) return res.status(400).json({ message: built.error });
+  const { query } = built;
 
   try {
     // Territory scoping: full-access sees all; a scoped user is limited to the
@@ -313,6 +333,129 @@ export const getLeads = async (req, res) => {
 // the SAME place (`location`), where the group has reached the threshold.
 // Scoped exactly like getLeads: a `sales` user sees only their own leads; a
 // manager is narrowed to their region; admins see everything.
+/**
+ * @route GET /api/leads/demand?by=date|place|month&from&to + the list's filters
+ * The MOST DEMANDED event dates (or places, or months): the leads whose "Date Enquired For" falls in [from, to] (default the next 90
+ * days), counted per day / place / month, most first — with how many are still open, hot, converted or lost and, per date or month,
+ * the places most asked for and the works already booked. A lead whose event date was left at the day it came in (the form's default)
+ * has no chosen date: it is left out and counted in `undated`. Same leads as the list: same scope, same filters.
+ */
+export const getLeadDemand = async (req, res) => {
+  const by = demandBy(req.query.by ?? 'date');
+  if (!by) return res.status(400).json({ message: 'Show the demand by date, place or month.' });
+  const today = todayIst();
+  const win = demandWindow(req.query, today);
+  if (win.error) return res.status(400).json({ message: win.error });
+  // the window sets the event dates: the list's own event-date filter is not applied on top
+  const rest = { ...req.query };
+  delete rest.eventFrom;
+  delete rest.eventTo;
+  const built = leadListQuery(req.user, { ...rest, sourceCondition: await sourceCondition(rest.source) });
+  if (built.error) return res.status(400).json({ message: built.error });
+  try {
+    const match = { ...built.query, ...(await regionScopedMatch(req.user)) };
+    match.$and = [...(match.$and ?? []), { enquiryDate: { $gte: istStart(win.from), $lt: istStart(addDays(win.to, 1)) } }];
+    const IST = 'Asia/Kolkata';
+    const closed = ['Converted', 'Lost'];
+    const key = by === 'month' ? { $substrCP: ['$_eday', 0, 7] } : by === 'place' ? { $toLower: '$_place' } : '$_eday';
+    const [out] = await Lead.aggregate([
+      { $match: match },
+      {
+        $addFields: {
+          _eday: { $dateToString: { format: '%Y-%m-%d', date: '$enquiryDate', timezone: IST } },
+          _lday: { $dateToString: { format: '%Y-%m-%d', date: { $ifNull: ['$leadDate', '$createdAt'] }, timezone: IST } },
+          // the place: the lead's district, else the location typed
+          _place: {
+            $trim: { input: { $cond: [{ $gt: [{ $strLenCP: { $ifNull: ['$district', ''] } }, 0] }, '$district', { $ifNull: ['$location', ''] }] } },
+          },
+        },
+      },
+      {
+        $facet: {
+          undated: [{ $match: { $expr: { $eq: ['$_eday', '$_lday'] } } }, { $count: 'n' }],
+          dated: [{ $match: { $expr: { $ne: ['$_eday', '$_lday'] } } }, { $count: 'n' }],
+          noPlace: [{ $match: { $expr: { $and: [{ $ne: ['$_eday', '$_lday'] }, { $eq: ['$_place', ''] }] } } }, { $count: 'n' }],
+          // the window as a whole (the summary card): every dated lead, not only the rows shown
+          totals: [
+            { $match: { $expr: { $ne: ['$_eday', '$_lday'] } } },
+            {
+              $group: {
+                _id: null,
+                leads: { $sum: 1 },
+                open: { $sum: { $cond: [{ $in: ['$status', closed] }, 0, 1] } },
+                hot: { $sum: { $cond: [{ $and: [{ $eq: ['$priority', 'Hot'] }, { $not: [{ $in: ['$status', closed] }] }] }, 1, 0] } },
+                converted: { $sum: { $cond: [{ $eq: ['$status', 'Converted'] }, 1, 0] } },
+                lost: { $sum: { $cond: [{ $eq: ['$status', 'Lost'] }, 1, 0] } },
+              },
+            },
+          ],
+          // how the demand runs through the window (the summary card's line): leads per event day — per month on the Months view
+          trend: [
+            { $match: { $expr: { $ne: ['$_eday', '$_lday'] } } },
+            { $group: { _id: by === 'month' ? { $substrCP: ['$_eday', 0, 7] } : '$_eday', leads: { $sum: 1 } } },
+            { $sort: { _id: 1 } },
+          ],
+          groups: [
+            { $match: { $expr: { $and: [{ $ne: ['$_eday', '$_lday'] }, ...(by === 'place' ? [{ $ne: ['$_place', ''] }] : [])] } } },
+            {
+              $group: {
+                _id: key,
+                leads: { $sum: 1 },
+                open: { $sum: { $cond: [{ $in: ['$status', closed] }, 0, 1] } },
+                hot: { $sum: { $cond: [{ $and: [{ $eq: ['$priority', 'Hot'] }, { $not: [{ $in: ['$status', closed] }] }] }, 1, 0] } },
+                converted: { $sum: { $cond: [{ $eq: ['$status', 'Converted'] }, 1, 0] } },
+                lost: { $sum: { $cond: [{ $eq: ['$status', 'Lost'] }, 1, 0] } },
+                place: { $first: '$_place' },
+                ...(by === 'place' ? {} : { places: { $push: '$_place' } }),
+              },
+            },
+            { $sort: { leads: -1, _id: 1 } },
+            { $limit: DEMAND_ROWS },
+          ],
+        },
+      },
+    ]);
+    const rows = demandRows(by, out?.groups ?? []);
+    // the works already booked on each of those days (or months), and in the whole window: how full, next to how wanted
+    let worksInWindow = 0;
+    {
+      const bookings = await Booking.find({
+        status: { $nin: ['cancelled', 'canceled', 'rejected', 'lost', 'draft', 'pending'] },
+        $or: [
+          { selectedDates: { $elemMatch: { $gte: win.from, $lte: `${win.to}\uffff` } } },
+          { 'bookingItems.selectedDates': { $elemMatch: { $gte: win.from, $lte: `${win.to}\uffff` } } },
+          { selectedDates: { $size: 0 }, bookingDate: { $gte: istStart(win.from), $lt: istStart(addDays(win.to, 1)) } },
+        ],
+      })
+        .select('status selectedDates bookingItems.selectedDates bookingDate serviceStart')
+        .limit(10000)
+        .lean();
+      const works = new Map();
+      for (const { day } of worksBetween(bookings, win.from, win.to)) {
+        const k = by === 'month' ? day.slice(0, 7) : day;
+        works.set(k, (works.get(k) ?? 0) + 1);
+        worksInWindow += 1;
+      }
+      if (by !== 'place') for (const r of rows) r.works = works.get(r.key) ?? 0;
+    }
+    const t = out?.totals?.[0] ?? {};
+    res.json({
+      by,
+      from: win.from,
+      to: win.to,
+      rows,
+      dated: out?.dated?.[0]?.n ?? 0,
+      undated: out?.undated?.[0]?.n ?? 0,
+      totals: { leads: t.leads ?? 0, open: t.open ?? 0, hot: t.hot ?? 0, converted: t.converted ?? 0, lost: t.lost ?? 0, works: worksInWindow },
+      trend: (out?.trend ?? []).map((x) => ({ key: String(x._id), leads: x.leads })),
+      ...(by === 'place' ? { noPlace: out?.noPlace?.[0]?.n ?? 0 } : {}),
+    });
+  } catch (err) {
+    console.error('[leads] demand failed:', err?.message ?? err);
+    res.status(500).json({ message: 'Could not work out the most demanded dates.' });
+  }
+};
+
 export const getLeadClusters = async (req, res) => {
   try {
     const threshold = Math.max(2, parseInt(req.query.threshold, 10) || 25);
@@ -460,12 +603,8 @@ export const getLeadsReport = async (req, res) => {
         .map(([key, count]) => ({ key, count }))
         .sort((a, b) => b.count - a.count);
     };
-    const SOURCE_BUCKETS = ['Instagram', 'YouTube', 'Reference', 'Walk-in'];
-    const sourceKey = (l) => {
-      const s = (l.source || '').trim();
-      if (!s) return 'Other';
-      return SOURCE_BUCKETS.includes(s) ? s : 'Other';
-    };
+    // the four lead sources (older spellings counted in theirs — utils/marketingLeadStages.js)
+    const sourceKey = (l) => leadSourceGroup(l.source).label;
 
     // Daily series (IST days) across the period.
     const series = [];
@@ -513,6 +652,8 @@ export const createLead = async (req, res) => {
     const leadData = stripServerOwned({ ...req.body });
     // Old app versions may still send this; duplicates are no longer allowed.
     delete leadData.allowDuplicate;
+    // One of the four lead sources only (2026-12-08) — an older spelling an old app sends is saved as its group.
+    leadData.source = normalizeLeadSource(leadData.source);
     // Pincode / district → consistent stored geography (the region and names are derived). Country / city and the other
     // marketing details (WhatsApp, e-mail, budget, language, referral, creative) are checked the same way.
     try {
@@ -579,6 +720,8 @@ export const updateLead = async (req, res) => {
     if (!existing) {
       return res.status(404).json({ message: 'Lead not found' });
     }
+    // A changed source is one of the four (2026-12-08); an older lead's own source, sent back unchanged, is kept as it was.
+    if (leadData.source !== undefined && leadData.source !== existing.source) leadData.source = normalizeLeadSource(leadData.source);
 
     // Changing a number to one another lead already uses would create a
     // duplicate — refuse it like createLead does.
@@ -631,7 +774,7 @@ export const updateLead = async (req, res) => {
     // bookingController), so a lead-form save never rewrites them. An unlinked lead's pincode and
     // district become consistent geography.
     if (existing.bookingId && leadData.bookingId !== null) {
-      for (const key of ['pincode', 'districtId', ...DERIVED_KEYS]) delete leadData[key];
+      for (const key of ['pincode', 'districtId', 'geo', ...DERIVED_KEYS]) delete leadData[key];
     } else {
       try {
         await applyLeadGeography(leadData);

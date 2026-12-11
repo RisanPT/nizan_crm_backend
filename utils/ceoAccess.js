@@ -30,6 +30,11 @@ const WRITE_ALLOW = [
   // decide on what is waiting for them (approve / reject / defer) and set what reaches them
   { methods: ['POST'], re: /^\/api\/decisions\/[^/]+\/decide$/ },
   { methods: ['PUT'], re: /^\/api\/decision-policy$/ },
+  // their own review of a reel, when the Creative Director has put them on the review panel (controllers/reelReviewController.js: only
+  // a review given to them; the user, 2026-12-09)
+  { methods: ['PUT'], re: /^\/api\/reel-reviews\/tasks\/[^/]+$/ },
+  // the setup of their own dashboard (fiscal year lock, sections) — the user's choice, 2026-11-27
+  { methods: ['PUT'], re: /^\/api\/ceo-books\/settings$/ },
   // their own internal mail (send, drafts, attachments, read / star / trash) — it only ever touches their own mailbox
   { methods: ['POST', 'PUT', 'PATCH', 'DELETE'], re: /^\/api\/mail\/(send|attachments|settings|drafts(\/[^/]+)?|templates(\/[^/]+)?|threads\/[^/]+)$/ },
 ];
@@ -55,6 +60,7 @@ const DENY = [
   /^\/api\/accounting\/(journal|ledger)(\/|$)/, // vouchers such as "Salary · <name>" and "HRA · <name>"
   /^\/api\/offboarding\/[^/]+\/settlement(\/|$)/, // base salary and the final settlement
   /^\/api\/recruitment\/offers(\/|$)/, // the salary offered to a candidate
+  /^\/api\/finance-head(\/|$)/, // the Finance Head dashboard: department expense totals include salaries (a small department = one person's pay)
 ];
 
 // Fields taken out of the people list on its way to the CEO.
@@ -140,6 +146,8 @@ export const LEADERSHIP_DENIED_MOUNTS = [
   '/api/salaries', '/api/hra', '/api/compensation', '/api/bank-accounts', '/api/employee-documents', '/api/letters',
   '/api/backup', '/api/roles', '/api/audit', '/api/meta/webhook',
   '/api/agent-bot-clients', '/api/agent-audit', // the AI bots' service logins (admin only); the agents' audit log (admin and manager)
+  // the Finance Head dashboard: its department split carries salary totals (a small department's total is one person's pay)
+  '/api/finance-head',
 ];
 
 // Readable (the guard still refuses every write except the decisions below, and strips or scrubs pay where a response carries it).
@@ -148,18 +156,18 @@ export const LEADERSHIP_DENIED_MOUNTS = [
 export const LEADERSHIP_READ_OK_MOUNTS = [
   '/api/agent-alerts', '/api/agent-settings', '/api/bot', // /api/bot is the bot's own login, never a staff session
   '/api', '/api/account-reports', '/api/accounting', '/api/addon-services', '/api/admin-expenses', '/api/app-clients',
-  '/api/allocation', '/api/approvals', '/api/artist-payouts', '/api/artist-teams', '/api/assets', '/api/associate-works', '/api/attendances', '/api/auth', '/api/blocked-dates',
-  '/api/booking-advances', '/api/bookings', '/api/budgets', '/api/cash-transactions', '/api/ceo', '/api/chat', '/api/client',
+  '/api/allocation', '/api/approvals', '/api/artist-payouts', '/api/artist-portfolio', '/api/artist-teams', '/api/assets', '/api/associate-works', '/api/attendances', '/api/auth', '/api/blocked-dates',
+  '/api/booking-advances', '/api/bookings', '/api/budgets', '/api/cash-transactions', '/api/ceo', '/api/ceo-books', '/api/chat', '/api/client',
   '/api/client/auth', '/api/collections', '/api/company-reports', '/api/consultations', '/api/content', '/api/countries', '/api/creative', '/api/crm', '/api/customers',
   '/api/dashboard', '/api/decision-policy', '/api/decisions', '/api/departments', '/api/designations', '/api/districts', '/api/employee-assets', '/api/employees',
   '/api/engagement', '/api/enquiry-counts', '/api/expense-categories', '/api/expenses', '/api/fleet',
-  '/api/fleet/availability', '/api/fleet/gps-km', '/api/food-allowances', '/api/fuel-expenses', '/api/fuel-prices', '/api/geo',
+  '/api/fleet/availability', '/api/fleet/gps-km', '/api/food-allowances', '/api/fuel-expenses', '/api/fuel-prices', '/api/geo', '/api/geography', '/api/booking-intel',
   '/api/goals', '/api/grievances', '/api/help', '/api/hr', '/api/hr-analytics', '/api/inventory', '/api/it-tasks',
-  '/api/leads', '/api/leave', '/api/lms', '/api/mail', '/api/manpower', '/api/marketing', '/api/marketing/campaign-hub', '/api/marketing/coordinations', '/api/marketing/eod', '/api/marketing/lead-report', '/api/marketing/portfolio', '/api/marketing/socials', '/api/marketing/strategies', '/api/marketing/weekly', '/api/marketing/reports', '/api/marketing/media', '/api/marketing/team', '/api/meta', '/api/monthly-objectives',
+  '/api/leads', '/api/leave', '/api/leave-cover', '/api/lms', '/api/mail', '/api/manpower', '/api/marketing', '/api/marketing/campaign-hub', '/api/marketing/coordinations', '/api/marketing/eod', '/api/marketing/lead-report', '/api/marketing/portfolio', '/api/marketing/socials', '/api/marketing/strategies', '/api/marketing/weekly', '/api/marketing/reports', '/api/marketing/media', '/api/marketing/team', '/api/meta', '/api/monthly-objectives',
   '/api/notifications', '/api/offboarding', '/api/okrs', '/api/onboarding', '/api/packages', '/api/performance',
-  '/api/pincodes', '/api/project-docs', '/api/projects', '/api/recruitment', '/api/regions', '/api/regularizations',
+  '/api/pincodes', '/api/project-docs', '/api/projects', '/api/recruitment', '/api/reel-reviews', '/api/regions', '/api/regularizations',
   '/api/reimbursements', '/api/reports', '/api/reviews', '/api/sales-reports', '/api/sales-returns', '/api/sales-targets',
-  '/api/shifts', '/api/slots', '/api/states', '/api/strategic-vision', '/api/stylist-clients', '/api/subscriptions',
+  '/api/shifts', '/api/shoot-costs', '/api/slots', '/api/states', '/api/strategic-vision', '/api/stylist-clients', '/api/subscriptions',
   '/api/tax-filings', '/api/tickets', '/api/time-blocks', '/api/timebox', '/api/timesheets', '/api/travel',
   '/api/trial-packages', '/api/trials', '/api/upload', '/api/vehicles',
   // Team N website: the public enquiry form and the CMS (read-only for leadership; the guard refuses CMS writes).

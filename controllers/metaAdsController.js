@@ -6,6 +6,7 @@ import { isManagerOrAdmin } from './marketingEodController.js';
 import { META_SYNC_DAYS_BACK, META_SYNC_EVERY_MINUTES, META_SYNC_MAX_DAYS, adsConfig, istToday, syncRange } from '../utils/metaAds.js';
 import { MetaProblem } from '../services/metaGraph.js';
 import { LinkRefusal, addMetaCampaigns, ignoreMetaCampaign, linkMetaCampaign, loadAdsState, restoreMetaCampaign, runAdsSync } from '../services/metaAdsSync.js';
+import { STILL_RUNNING, answerSoon } from '../utils/answerSoon.js';
 
 // /api/meta/ads — the live Meta ad spend sync (behind login + the Marketing gate in routes/metaLeadRoutes.js). Anyone on the Marketing
 // team can sync and link campaigns (they already add and change campaigns); switching the automatic sync is the Marketing Manager's /
@@ -75,7 +76,8 @@ export const syncNow = async (req, res) => {
   const range = syncRange(req.body ?? {}, istToday());
   if (range.error) return res.status(400).json({ message: range.error });
   try {
-    const run = await runAdsSync({ range, trigger: 'manual', actor: req.user });
+    const run = await answerSoon(runAdsSync({ range, trigger: 'manual', actor: req.user }), 'Meta ad spend sync');
+    if (run === STILL_RUNNING) return res.status(202).json({ running: true, message: 'Still syncing — the figures come in as it finishes.' });
     if (run.busy) return res.status(409).json({ message: 'A sync is already running. Try again in a minute.', code: 'busy' });
     res.json({ run: runView(run) });
   } catch (err) {
