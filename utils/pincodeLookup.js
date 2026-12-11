@@ -11,8 +11,8 @@ export const normalizePincode = (raw) => String(raw ?? '').replace(/\D/g, '');
 /// An Indian pincode: six digits, never starting with 0.
 export const isValidPincode = (code) => /^[1-9]\d{5}$/.test(String(code ?? ''));
 
-// Names the same district goes by. Keys and values are already in districtKey() form.
-const ALIASES = new Map([
+// Names the same district goes by (old names, other spellings). Folded with districtKey's rules when loaded.
+const RAW_ALIASES = [
   ['calicut', 'kozhikode'],
   ['trivandrum', 'thiruvananthapuram'],
   ['alleppey', 'alappuzha'],
@@ -21,15 +21,34 @@ const ALIASES = new Map([
   ['quilon', 'kollam'],
   ['trichur', 'thrissur'],
   ['cochin', 'ernakulam'],
-]);
+  ['kochi', 'ernakulam'],
+  ['kasargod', 'kasaragod'],
+  ['kasarkode', 'kasaragod'],
+  ['wynad', 'wayanad'],
+  // India Post's newer names for districts we may keep under the old one (2026-12-02 check)
+  ['bangalore', 'bengaluru urban'],
+  ['bengaluru', 'bengaluru urban'],
+  ['bangalore urban', 'bengaluru urban'],
+  ['bangalore rural', 'bengaluru rural'],
+  ['mysore', 'mysuru'],
+  ['nilgiris', 'the nilgiris'],
+];
 
-/// A district name reduced for comparing: lower case, no "district", no punctuation, one spelling.
-/// "Kozhikode District" and "Calicut" give the same key.
-export const districtKey = (name) => {
-  const k = String(name ?? '')
+/// Letters only, one of each doubled letter: "Kozhikkode" and "Kozhikode", "Pathanamthitta" and "Pathanamthita" fold together
+/// (our district list and the map / India Post spell them differently — audit B7).
+const fold = (name) =>
+  String(name ?? '')
     .toLowerCase()
     .replace(/\bdistrict\b/g, '')
-    .replace(/[^a-z]/g, '');
+    .replace(/[^a-z]/g, '')
+    .replace(/(.)\1+/g, '$1');
+
+const ALIASES = new Map(RAW_ALIASES.map(([a, b]) => [fold(a), fold(b)]));
+
+/// A district name reduced for comparing: lower case, no "district", no punctuation, no doubled letters, one spelling.
+/// "Kozhikode District", "Kozhikkode" and "Calicut" give the same key.
+export const districtKey = (name) => {
+  const k = fold(name);
   return ALIASES.get(k) ?? k;
 };
 
@@ -39,7 +58,28 @@ export const matchDistrict = (candidate, districts) => {
   const key = districtKey(candidate);
   if (!key) return null;
   const hits = (districts ?? []).filter((d) => districtKey(d?.name) === key);
-  return hits.length === 1 ? hits[0] : null;
+  if (hits.length === 1) return hits[0];
+  // two of ours fold to the same key (e.g. "Kozhikode" and "Kozhikkode" both kept): the one spelled exactly as asked, else none
+  const exact = hits.filter((d) => String(d?.name ?? '').trim().toLowerCase() === String(candidate ?? '').trim().toLowerCase());
+  return exact.length === 1 ? exact[0] : null;
+};
+
+/// The district our own pincode list gives the NEAREST NEIGHBOURS of [code]: our pincodes within ±10 of it (same first three digits),
+/// all in one district. Pincodes are numbered along the post's delivery routes, so 673102 and 673104 say where 673101
+/// is. A block like 6731xx is too wide (Vadakara and Kalpetta share it), so are three digits. A suggestion, never fact.
+/// [master]: [{ code, district }] → the district id, or ''.
+export const districtFromNeighbours = (code, master, { window = 10, minPins = 1 } = {}) => {
+  const pin = normalizePincode(code);
+  if (!isValidPincode(pin)) return '';
+  const idOf = (v) => (v == null ? '' : String(v._id ?? v));
+  const n = Number(pin);
+  const near = (master ?? []).filter((m) => {
+    const c = String(m?.code ?? '');
+    return m?.district && c !== pin && c.slice(0, 3) === pin.slice(0, 3) && Math.abs(Number(c) - n) <= window;
+  });
+  if (near.length < minPins) return '';
+  const ids = new Set(near.map((m) => idOf(m.district)));
+  return ids.size === 1 ? [...ids][0] : '';
 };
 
 const ref = (doc) => (doc && doc._id ? { id: String(doc._id), name: String(doc.name ?? '') } : null);

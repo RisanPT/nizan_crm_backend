@@ -38,6 +38,7 @@ for (const [path, file] of [
   ['/api/auth', 'routes/authRoutes.js'],
   ['/api/ceo', 'routes/ceoRoutes.js'],
   ['/api/projects', 'routes/projectRoutes.js'],
+  ['/api/okrs', 'routes/okrRoutes.js'],
   ['/api/employees', 'routes/employeeRoutes.js'],
   ['/api/salaries', 'routes/salaryRoutes.js'],
   ['/api/reports', 'routes/reportRoutes.js'],
@@ -251,6 +252,18 @@ await check('the CEO sees every project as view-only, with the proposal waiting 
   assert.equal(p.access.canManage, false);
   assert.equal(p.access.canCreateTasks, false);
   assert.equal(p.access.canEditAllTasks, false);
+});
+
+await check('objectives: the CEO reads every one and is told "read-only" on each — so the app shows no edit, add, drag or check-in', async () => {
+  const r = await api('GET', '/okrs', ceo.token);
+  assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 200));
+  assert.ok(r.body.length >= 2, 'sees them all');
+  for (const o of r.body) assert.deepEqual(o.access, { canManage: false, canCheckIn: false }, o.title);
+  const one = r.body[0];
+  assert.deepEqual((await api('GET', `/okrs/${one._id}`, ceo.token)).body.access, { canManage: false, canCheckIn: false });
+  assert.equal((await api('PUT', `/okrs/${one._id}`, ceo.token, { title: 'Changed' })).status, 403);
+  const asAdmin = await api('GET', '/okrs', admin.token);
+  assert.ok(asAdmin.body.every((o) => o.access.canManage && o.access.canCheckIn), 'an administrator still manages them');
 });
 
 await check('the CEO approves a proposal (200) — and that is the one project write they have', async () => {

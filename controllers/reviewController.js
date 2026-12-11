@@ -8,6 +8,7 @@ import { npsOf } from '../utils/nps.js';
 import { flippedCaseKinds, reviewCaseKinds } from '../utils/crmCaseRules.js';
 import { openReviewCases } from '../services/crmCases.js';
 import { getCrmSettings } from '../services/crmSettings.js';
+import { mayReadClientReviews, mayReadReviewAnalytics, mayReadArtistReviews, maySendReviewLink, reviewForStaff } from '../utils/reviewAccess.js';
 import { resendReviewRequest } from '../services/reviewResend.js';
 
 // ── Snapshot helpers ─────────────────────────────────────────────────────────
@@ -145,6 +146,7 @@ export const ensureReviewForBooking = async (booking, user) => {
 // the automatic next-day send (services/reviewAutoSend.js) skips this review.
 export const createReviewForBooking = async (req, res) => {
   try {
+    if (!maySendReviewLink(req.user)) return res.status(403).json({ message: 'Only CRM, Sales, Accounts or management can send the review form.' });
     const booking = await Booking.findById(req.params.bookingId);
     if (!booking) return res.status(404).json({ message: 'Booking not found' });
     const review = await ensureReviewForBooking(booking, req.user);
@@ -254,6 +256,7 @@ export const submitReview = async (req, res) => {
     review.testimonial = str(b.testimonial);
     review.marketingConsent = bool(b.marketingConsent);
     review.tagConsent = bool(b.tagConsent);
+    review.contactConsent = bool(b.contactConsent);
     review.instagram = str(b.instagram);
     review.nps = b.nps == null || b.nps === '' ? null : num(b.nps);
 
@@ -365,6 +368,7 @@ const dayRange = (from, to) => {
 // submitted date for submitted reviews, else the wedding date).
 export const getReviews = async (req, res) => {
   try {
+    if (!mayReadClientReviews(req.user)) return res.status(403).json({ message: 'Client reviews are for CRM, Sales, Accounts and management.' });
     const { status, complaint, followUp, search, artist, from, to, sent } = req.query;
     const and = [];
     if (status && status !== 'all' && status !== 'All') and.push({ status });
@@ -391,9 +395,7 @@ export const getReviews = async (req, res) => {
       .limit(1000)
       .lean();
     res.json(
-      reviews.map((r) =>
-        r.status === 'pending' ? { ...r, reviewUrl: reviewFormUrl(req, r.token) } : r,
-      ),
+      reviews.map((r) => reviewForStaff(r.status === 'pending' ? { ...r, reviewUrl: reviewFormUrl(req, r.token) } : r)),
     );
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -406,6 +408,7 @@ export const getReviews = async (req, res) => {
 // casting pitfalls.
 export const getReviewAnalytics = async (req, res) => {
   try {
+    if (!mayReadReviewAnalytics(req.user)) return res.status(403).json({ message: 'Client review figures are for CRM, Sales, Accounts, the Artist Head and management.' });
     const { from, to } = req.query;
     const filter = { status: 'submitted' };
     if (from || to) {
@@ -519,6 +522,7 @@ export const getReviewAnalytics = async (req, res) => {
 // "team member" ratings of submitted reviews they led).
 export const getArtistReviewPerformance = async (req, res) => {
   try {
+    if (!mayReadArtistReviews(req.user, req.params.employeeId)) return res.status(403).json({ message: 'You can see your own client reviews only.' });
     const reviews = await Review.find({
       status: 'submitted',
       primaryArtistId: req.params.employeeId,
@@ -566,9 +570,10 @@ export const getArtistReviewPerformance = async (req, res) => {
 // @route GET /api/reviews/:id  (auth)
 export const getReviewById = async (req, res) => {
   try {
+    if (!mayReadClientReviews(req.user)) return res.status(403).json({ message: 'Client reviews are for CRM, Sales, Accounts and management.' });
     const review = await Review.findById(req.params.id).lean();
     if (!review) return res.status(404).json({ message: 'Review not found' });
-    res.json(review);
+    res.json(reviewForStaff(review));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -609,7 +614,7 @@ export const updateReview = async (req, res) => {
     } catch (e) {
       console.error('crm case from review failed:', e.message);
     }
-    res.json(review);
+    res.json(reviewForStaff(review.toObject()));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -934,6 +939,7 @@ export function renderForm(review) {
       `<textarea name="testimonial" placeholder="Your testimonial (optional)"></textarea>
       <label class="chk"><input type="checkbox" name="marketingConsent"><span>You may use my review, photos or video for marketing.</span></label>
       <label class="chk"><input type="checkbox" name="tagConsent"><span>You may tag my social media when sharing.</span></label>
+      <label class="chk"><input type="checkbox" name="contactConsent"><span>You may contact me about offers and new looks.</span></label>
       <div class="field"><label for="ig">Instagram / social username (optional)</label><input id="ig" type="text" name="instagram" placeholder="@username" autocomplete="off"></div>`,
       { kind: 'manual', hint: 'Optional — but it truly makes our day.' },
     ),

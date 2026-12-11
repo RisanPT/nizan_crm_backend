@@ -3,7 +3,7 @@ import asyncHandler from 'express-async-handler';
 import { protect } from '../middleware/authMiddleware.js';
 import { attachMarketingAccess } from '../controllers/marketingEodController.js';
 import { canManageMarketing } from '../controllers/contentController.js';
-import { checkMissed, getStatus, listEvents, retryEvent, testConnection, updateSettings } from '../controllers/metaLeadsController.js';
+import { checkMissed, connectPages, getPages, getStatus, listEvents, retryEvent, testConnection, updateSettings } from '../controllers/metaLeadsController.js';
 import { addAllCampaigns, addCampaign, getAdsStatus, ignoreCampaign, linkCampaign, restoreCampaign, syncNow, updateAdsSettings } from '../controllers/metaAdsController.js';
 import { getCapiStatus, listCapiEvents, sendNow, updateCapiSettings } from '../controllers/metaCapiController.js';
 import { addAllPosts, addPost, findAccounts, getIgStatus, igSyncNow, ignorePost, linkPost, restorePost, updateIgSettings } from '../controllers/metaIgController.js';
@@ -28,6 +28,9 @@ router.post('/test', asyncHandler(testConnection));
 router.put('/settings', asyncHandler(updateSettings));
 router.post('/events/:id/retry', asyncHandler(retryEvent));
 router.post('/check', asyncHandler(checkMissed));
+// the Facebook Pages whose leads reach the CRM (the app subscribed to their leads), and connecting them
+router.get('/pages', asyncHandler(getPages));
+router.post('/pages/connect', asyncHandler(connectPages));
 
 // the live ad spend sync (controllers/metaAdsController.js)
 router.get('/ads/status', asyncHandler(getAdsStatus));

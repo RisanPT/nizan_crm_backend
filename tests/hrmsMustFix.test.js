@@ -20,6 +20,7 @@ import * as lms from '../controllers/lmsController.js';
 import * as shifts from '../controllers/shiftController.js';
 import { performTimeboxEmployeeSync } from '../controllers/timeboxController.js';
 import { deleteEmployee } from '../controllers/employeeController.js';
+import { EMPLOYEE_HISTORY } from '../services/employeeHistory.js';
 import { escapeRegex } from '../utils/escapeRegex.js';
 
 const q = (v) => {
@@ -165,8 +166,9 @@ test('M5 deleting a Timebox-linked employee records them so the sync skips them'
   let removed = 0;
   stub(Employee, 'findById', async () => ({ _id: 'e9', name: 'Gone', email: 'g@x.in', timeboxEmployeeId: 9, deleteOne: async () => { removed++; } }));
   stub(TimeboxIgnoredEmployee, 'updateOne', async (f, u, o) => { recorded = { f, u, o }; });
-  // No login, no direct reports, heads no department: the delete is allowed.
+  // No login, no work history, no direct reports, heads no department: the delete is allowed.
   stub(User, 'find', () => q([]));
+  for (const h of EMPLOYEE_HISTORY) stub(h.model, 'exists', async () => null);
   stub(Employee, 'find', () => q([]));
   stub(Department, 'find', () => q([]));
   const res = mockRes();

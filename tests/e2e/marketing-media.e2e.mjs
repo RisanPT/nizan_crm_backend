@@ -115,8 +115,9 @@ _setDropboxFetch(async (url, opts) => {
   apiCalls.push({ path: u.pathname, body });
   const json = (status, b) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } });
   if (u.pathname === '/2/sharing/get_shared_link_metadata') {
-    const name = new URL(body.url).pathname.split('/')[2];
-    if (name.startsWith('own')) return json(200, { '.tag': 'file', name: 'clip.mp4', path_lower: `/team n works/reels/${name}.mp4` });
+    const [, , name, file = 'clip.mp4'] = new URL(body.url).pathname.split('/');
+    const ext = file.split('.').pop();
+    if (name.startsWith('own')) return json(200, { '.tag': 'file', name: file, path_lower: `/team n works/reels/${name}.${ext}` });
     return json(200, { '.tag': 'file', name: 'clip.mp4' }); // someone else's link: no place in our account
   }
   if (u.pathname === '/2/files/get_temporary_link') {
@@ -327,6 +328,25 @@ await check('someone else\'s link, a .mov, a missing permission, no Dropbox conn
   assert.equal((await linkFor('own-4')).direct, undefined);
   delete process.env.MEDIA_DIRECT;
   assert.equal(apiCalls.filter((c) => /own-3|own-4/.test(c.body.url ?? '')).length, 0, 'switched off / not connected: Dropbox is not asked');
+  delete process.env.DROPBOX_ACCESS_TOKEN;
+});
+
+await check('the phone app (?player=app — or a copy installed before, known by Dart\'s "Dart/…" User-Agent) gets a .mov straight from Dropbox too; a browser, even on a phone, still gets the relay', async () => {
+  process.env.DROPBOX_ACCESS_TOKEN = 'e2e-dropbox';
+  _resetDirectLinks();
+  apiCalls.length = 0;
+  const movLink = async (extra = '', headers = {}) => (await get(`/marketing/media/link?url=${encodeURIComponent(share('own-mov', 'IMG_0355.MOV'))}${extra}`, { token: member, headers })).body;
+  const browser = await movLink('', { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1' });
+  assert.deepEqual([browser.ok, browser.direct], [true, undefined], 'a browser plays a .mov through the relay (sent as mp4)');
+  assert.equal(apiCalls.length, 0, 'and Dropbox is not even asked');
+  const phone = await movLink('&player=app');
+  assert.equal(phone.direct?.url, 'https://uc9.dl.dropboxusercontent.com/temp/team%20n%20works/reels/own-mov.MOV');
+  assert.match(phone.path, /^\/marketing\/media\/stream\//, 'the relay link stays, as the fallback');
+  const older = await movLink('', { 'user-agent': 'Dart/3.9 (dart:io)' });
+  assert.equal(older.direct?.url, phone.direct.url, 'an app installed before it said ?player=app');
+  assert.equal(apiCalls.length, 2, 'Dropbox asked once: the link is remembered');
+  assert.equal((await movLink('', { 'user-agent': 'Mozilla/5.0' })).direct, undefined, 'a browser after the app: the remembered link is not handed to it');
+  assert.equal((await linkFor('own-1')).direct?.url, 'https://uc9.dl.dropboxusercontent.com/temp/team%20n%20works/reels/own-1.mp4', 'an .mp4 plays straight from Dropbox in a browser, as before');
   delete process.env.DROPBOX_ACCESS_TOKEN;
 });
 

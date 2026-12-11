@@ -53,7 +53,7 @@ test('KPIs: active projects, concepts, approved, published, reach and engagement
   assert.deepEqual(k.activeProjects.spark, [2, 3, 3], 'Mon, Tue, Wed — no days after today');
   assert.equal(k.activeProjects.change, 50, '3 now against 2 on the last day of last week');
   assert.equal(k.concepts.value, 2);
-  assert.equal(k.concepts.change, 100);
+  assert.equal(k.concepts.change, null, 'a concept is counted by its status today: no change against last period');
   assert.equal(k.approved.value, 2);
   assert.deepEqual(k.approved.spark, [0, 1, 1, 0, 0, 0, 0]);
   assert.equal(k.published.value, 2);

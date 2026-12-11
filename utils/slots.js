@@ -37,7 +37,8 @@ export const slotHalf = (eventSlot) => {
   return 'morning';
 };
 
-// Statuses that do NOT consume a slot (cancelled / rejected / lost / draft).
-const NON_CONSUMING = ['cancelled', 'canceled', 'rejected', 'lost', 'draft'];
+// Statuses that do NOT consume a slot (cancelled / rejected / lost / draft / postponed). A postponed booking no longer needs its old
+// date — until 2026-12-02 it kept blocking it, so the slot it freed never showed as free (the artist allocation already left it out).
+const NON_CONSUMING = ['cancelled', 'canceled', 'rejected', 'lost', 'draft', 'postponed'];
 export const consumesSlot = (booking) =>
   !NON_CONSUMING.includes(String(booking?.status || '').toLowerCase());

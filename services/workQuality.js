@@ -7,8 +7,10 @@ import Booking from '../models/Booking.js';
 import Review from '../models/Review.js';
 import MarketingAsset from '../models/MarketingAsset.js';
 import MarketingShoot from '../models/MarketingShoot.js';
+import ArtistWorkReview from '../models/ArtistWorkReview.js';
 import { workView, workTeam, reviewView, reviewFiltersOf, REVIEW_FILTERS, qualityByArtist, qualityTotals, worstFirst, artistKey } from '../utils/workReview.js';
 import { istStart, istEnd } from '../utils/istDate.js';
+import { panelStarsOf } from './reelReview.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const oid = (v) => new mongoose.Types.ObjectId(String(v));
@@ -51,6 +53,14 @@ export const loadWorks = async (bookingIds) => {
   const out = new Map();
   for (const b of bookings) out.set(idOf(b), { booking: b, review: byReview.get(idOf(b)) ?? null });
   return out;
+};
+
+/** The review that counts for each booking (booking id → review, without the form's secret or the client's phone). */
+export const reviewsOfBookings = async (bookingIds) => {
+  const ids = [...new Set(bookingIds.filter((x) => x && mongoose.isValidObjectId(x)).map(String))];
+  if (!ids.length) return new Map();
+  const reviews = await Review.find({ booking: { $in: ids }, status: { $in: ['submitted', 'pending'] } }).select(REVIEW_FIELDS).sort({ createdAt: -1 }).lean();
+  return pickReviews(reviews);
 };
 
 /** The work each gallery item came from (asset id → workView), for the items that have one. */
@@ -181,10 +191,34 @@ export const worksInPeriod = async (from, to) => {
   return works;
 };
 
-/** The quality view of [from]–[to]: the figures over every work, and each artist's. */
+/**
+ * The team's own reviews of each artist written in [from]–[to] (models/ArtistWorkReview.js: the Artist Head's and her colleagues')
+ * → Map(employee id → { head, peer }), each { avg, count } of the overall stars (avg null when none).
+ */
+export const teamReviewsOf = async (artistIds, from, to) => {
+  const ids = [...new Set(artistIds.filter((x) => mongoose.isValidObjectId(x)).map(String))];
+  if (!ids.length) return new Map();
+  const rows = await ArtistWorkReview.find({ artistId: { $in: ids.map(oid) }, createdAt: { $gte: istStart(from), $lte: istEnd(to) } }).select('artistId kind ratings.overall').lean();
+  // the review panel's stars (each person's own part's), as the Artist Quality tab's "Panel ★" (services/reelReview.js)
+  const panel = await panelStarsOf(ids, istStart(from), istEnd(to));
+  const out = new Map();
+  for (const id of ids) {
+    const mine = rows.filter((r) => idOf(r.artistId) === id);
+    const of = (kind) => {
+      const v = mine.filter((r) => r.kind === kind).map((r) => Number(r.ratings?.overall)).filter((x) => x >= 1 && x <= 5);
+      return { avg: v.length ? Math.round((v.reduce((t, x) => t + x, 0) / v.length) * 10) / 10 : null, count: v.length };
+    };
+    out.set(id, { head: of('head'), peer: of('peer'), panel: panel.get(id) ?? { avg: null, count: 0 } });
+  }
+  return out;
+};
+
+/** The quality view of [from]–[to]: the figures over every work, and each artist's (with the team's own reviews of her). */
 export const qualityReport = async (from, to) => {
   const works = await worksInPeriod(from, to);
-  return { from, to, totals: qualityTotals(works), artists: qualityByArtist(works) };
+  const artists = qualityByArtist(works);
+  const team = await teamReviewsOf(artists.map((a) => a.id).filter(Boolean), from, to);
+  return { from, to, totals: qualityTotals(works), artists: artists.map((a) => ({ ...a, teamReviews: team.get(String(a.id)) ?? null })) };
 };
 
 /** One artist's works in [from]–[to], the ones needing a look first, with up to [perWork] of each work's gallery items. */

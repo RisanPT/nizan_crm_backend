@@ -18,6 +18,10 @@ const purchaseItemSchema = mongoose.Schema(
     // true  => stock-in: creates/updates an inventory product (tube tracked).
     // false => expense-only line (e.g. software/service): ledgered, not stocked.
     stockIn: { type: Boolean, default: true },
+    // true => bought urgently/as an emergency for an out-of-stock item.
+    isEmergency: { type: Boolean, default: false },
+    // true => linked product had quantity <= 0 right before this purchase restocked it.
+    wasOutOfStock: { type: Boolean, default: false },
   },
   { _id: false }
 );
@@ -86,6 +90,8 @@ const purchaseSchema = mongoose.Schema(
       default: '',
       trim: true,
     },
+    // true => urgent/emergency purchase triggered by out-of-stock items.
+    isEmergency: { type: Boolean, default: false },
     notes: { type: String, default: '', trim: true },
   },
   { timestamps: true }

@@ -38,11 +38,21 @@ export const qualityOf = (lead) => {
 
 export const leadDay = (lead) => istDay(lead.leadDate ?? lead.createdAt);
 
+// THE FOUR LEAD SOURCES (the user, 2026-12-08): a lead is given only Instagram, WhatsApp, Profile Awareness or Meta Ad. Older leads
+// keep the source they were saved with (nothing is rewritten); every report counts each older source in one of the four:
+//   both Instagram pages → Instagram · paid ads and trial campaigns → Meta Ad · WhatsApp → WhatsApp ·
+//   YouTube, reference, walk-in, the website form and anything else → Profile Awareness (they knew of us already).
+// The finer key (sourceKeyOf: ig_main, ig_kerala, website, …) stays for the rules that need it (Main/Kerala brand, marketing's own leads).
+export const LEAD_SOURCES = ['Instagram', 'WhatsApp', 'Profile Awareness', 'Meta Ad'];
+export const DEFAULT_LEAD_SOURCE = 'WhatsApp';
+
+/** The finer source keys (what sourceKeyOf answers). */
 export const SOURCES = [
   { key: 'whatsapp', label: 'WhatsApp' },
   { key: 'ig_main', label: 'Instagram (Main)' },
   { key: 'ig_kerala', label: 'Instagram (Kerala)' },
   { key: 'meta_ads', label: 'Meta Ads' },
+  { key: 'profile_awareness', label: 'Profile Awareness' },
   { key: 'youtube', label: 'YouTube' },
   { key: 'reference', label: 'Reference' },
   { key: 'walk_in', label: 'Walk-in' },
@@ -50,11 +60,31 @@ export const SOURCES = [
   { key: 'other', label: 'Other' },
 ];
 
+/** The four groups every report shows, in the order the user gave them; [sources] = the finer keys counted in each. */
+export const SOURCE_GROUPS = [
+  { key: 'instagram', label: 'Instagram', sources: ['ig_main', 'ig_kerala'] },
+  { key: 'whatsapp', label: 'WhatsApp', sources: ['whatsapp'] },
+  { key: 'profile_awareness', label: 'Profile Awareness', sources: ['profile_awareness', 'youtube', 'reference', 'walk_in', 'website', 'other'] },
+  { key: 'meta_ads', label: 'Meta Ad', sources: ['meta_ads'] },
+];
+const AWARENESS = SOURCE_GROUPS[2];
+
+/** The group of a finer source key (an unknown one → Profile Awareness). */
+export const sourceGroupOf = (key) => SOURCE_GROUPS.find((g) => g.sources.includes(key)) ?? AWARENESS;
+/** The group key of a finer source key ('instagram' | 'whatsapp' | 'profile_awareness' | 'meta_ads'). */
+export const groupKeyOfSource = (key) => sourceGroupOf(key).key;
+/** The group of a lead's `source` text. */
+export const leadSourceGroup = (source) => sourceGroupOf(sourceKeyOf(source));
+
+/** Any source text → the one of the four a lead is saved with ('' → WhatsApp, as the form's default). */
+export const normalizeLeadSource = (source) => LEAD_SOURCES[SOURCE_GROUPS.indexOf(leadSourceGroup(source))] ?? DEFAULT_LEAD_SOURCE;
+
 /** The source key of a lead's `source` text (the CRM's canonical values, and the legacy spellings the app still coerces). */
 export const sourceKeyOf = (source) => {
   const s = String(source ?? '').toLowerCase();
   if (!s.trim()) return 'whatsapp';
   if (s.includes('whatsapp') || s === 'wa') return 'whatsapp';
+  if (s.includes('profile awareness') || s.includes('awareness')) return 'profile_awareness';
   if (/\b(ig|instagram)\b/.test(s) && /paid|\bads?\b/.test(s)) return 'meta_ads';
   if (/\b(ig|instagram)\b/.test(s) || s.includes('ig leads')) return s.includes('kerala') ? 'ig_kerala' : 'ig_main';
   if (s.includes('paid') || /\bads?\b/.test(s) || s.includes('trial') || s.includes('meta') || s.includes('facebook')) return 'meta_ads';
@@ -64,7 +94,12 @@ export const sourceKeyOf = (source) => {
   if (s.includes('walk')) return 'walk_in';
   return 'other';
 };
-export const sourceLabelOf = (key) => SOURCES.find((x) => x.key === key)?.label ?? 'Other';
+/** How a report names a finer source key: its group (Instagram, WhatsApp, Profile Awareness, Meta Ad). */
+export const sourceLabelOf = (key) => sourceGroupOf(key).label;
+
+/** A lead from the website's enquiry form: older ones carry the source "Website"; from 2026-12-08 they are saved as Profile Awareness,
+ *  so the form is known by who made the lead (utils/websiteEnquiry.js createdByName 'Website'). */
+export const isWebsiteLead = (lead) => lead?.createdByName === 'Website' || lead?.origin === 'website' || sourceKeyOf(lead?.source) === 'website';
 
 /** An organic Instagram lead: one of the two Instagram pages (not an ad). */
 export const isOrganicInstagram = (source) => ['ig_main', 'ig_kerala'].includes(sourceKeyOf(source));

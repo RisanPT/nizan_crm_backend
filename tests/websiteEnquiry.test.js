@@ -51,7 +51,8 @@ test('unknown slot / bad ids are dropped, not trusted', () => {
 test('lead fields: source Website, remarks summarise the request', () => {
   const v = validateEnquiry({ ...good, eventDate: '2027-01-20', slot: 'evening', venue: 'Kozhikode', message: 'Hi' }).value;
   const lead = leadFromEnquiry(v, { packageName: 'Platinum', addonNames: ['Trial'] });
-  assert.equal(lead.source, 'Website');
+  assert.equal(lead.source, 'Profile Awareness', 'one of the four lead sources (2026-12-08)');
+  assert.equal(lead.createdByName, 'Website', 'the form is known by who made the lead');
   assert.equal(lead.status, 'New');
   assert.equal(lead.eventType, 'Wedding');
   assert.equal(lead.eventDate.toISOString(), '2027-01-19T18:30:00.000Z'); // IST midnight
@@ -143,7 +144,7 @@ test('new number → enquiry saved, Lead created, managers notified', async () =
   assert.deepEqual(Object.keys(r.body).sort(), ['message', 'ok']); // nothing about the CRM leaks back
   assert.equal(created.enquiries[0].packageName, 'Platinum (CRM)'); // name from the CRM, not the visitor
   assert.match(created.enquiries[0].ipHash, /^[a-f0-9]{32}$/);
-  assert.equal(created.leads[0].source, 'Website');
+  assert.equal(created.leads[0].source, 'Profile Awareness');
   assert.deepEqual(created.enquiryUpdates.at(-1), { leadId: 'L1', leadAction: 'created' });
   assert.equal(created.notes[0].title, 'New lead from the website');
 });

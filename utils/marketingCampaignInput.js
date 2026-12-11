@@ -3,6 +3,7 @@ import { CAMPAIGN_BRANDS, CAMPAIGN_PLATFORMS, CAMPAIGN_OBJECTIVES } from '../mod
 import { AD_FORMATS, AD_STATUSES } from '../models/CampaignAd.js';
 import { isDay } from './marketingActivityInput.js';
 import { httpUrl } from './marketingSocialsInput.js';
+import { cleanTargeting } from './campaignTargeting.js';
 
 // Checking what the app sends for a campaign, an ad, a day's figures and a Meta Ads Manager import (pure — tests/marketingCampaignInput.test.js).
 // The controller adds the checks that need the database (does the campaign exist, is the Meta ID already used).
@@ -98,6 +99,10 @@ export const cleanCampaignInput = (b = {}, existing = null) => {
   }
   if (has('audienceNote')) out.audienceNote = str(b.audienceNote, 500);
   if (has('notes')) out.notes = str(b.notes, 1000);
+  // who it is aimed at — districts (ids; the caller fills their names), pincodes, cultures, a festival / season
+  const target = cleanTargeting(b, has);
+  if (!target.ok) return target;
+  Object.assign(out, target.value);
   return { ok: true, value: out };
 };
 

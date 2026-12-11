@@ -24,6 +24,7 @@ import {
   updateCampaign,
   deleteCampaign,
 } from '../controllers/campaignController.js';
+import { getClients } from '../controllers/marketingClientsController.js';
 import { protect } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
@@ -35,6 +36,9 @@ router.use(protect);
 router.get('/insights', getMarketingInsights);
 router.get('/re-engagement', getReEngagement);
 router.get('/calendar', getBookingCalendar);
+
+// Clients — every live booking of the period with its review form answers; contact masked unless she agreed (utils/marketingClients.js).
+router.get('/clients', getClients);
 
 // Campaigns — ad spend + production cost + ROI.
 router.route('/campaigns').get(getCampaigns).post(createCampaign);

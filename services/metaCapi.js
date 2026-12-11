@@ -9,6 +9,8 @@
 //  • startMetaCapi: when the server is set up, a run every hour (Meta asks for at least one upload a day).
 // The lead's phone and e-mail leave the server only hashed; nothing here returns or logs the token.
 import Lead from '../models/Lead.js';
+import Booking from '../models/Booking.js';
+import { isLiveBooking } from '../utils/marketingOutcomes.js';
 import MetaLeadEvent from '../models/MetaLeadEvent.js';
 import MetaCapiEvent from '../models/MetaCapiEvent.js';
 import MetaCapiState from '../models/MetaCapiState.js';
@@ -60,19 +62,32 @@ export const planCapiEvents = async (now = new Date()) => {
   if (!metaLeads.length) return { planned: 0, skipped: 0 };
   const leads = await Lead.find({ _id: { $in: [...new Set(metaLeads.map((e) => String(e.leadId)))] } }).select('name status bookingId bookedDate updatedAt').lean();
   const byId = new Map(leads.map((l) => [String(l._id), l]));
-  const have = await MetaCapiEvent.find({ leadgenId: { $in: metaLeads.map((e) => e.leadgenId) } }).select('leadgenId stage').lean();
+  // "Converted" goes to Meta only for a booking the CRM itself counts: a pending, draft or cancelled booking is not this form's result
+  // yet (Meta cannot take a conversion back). Until it is confirmed the lead counts as Qualified; the next sweep sends Converted.
+  const bookingIds = [...new Set(leads.map((l) => (l.bookingId ? String(l.bookingId) : '')).filter(Boolean))];
+  const bookings = bookingIds.length ? await Booking.find({ _id: { $in: bookingIds } }).select('status').lean() : [];
+  const liveBooking = new Set(bookings.filter(isLiveBooking).map((b) => String(b._id)));
+  const have = await MetaCapiEvent.find({ leadgenId: { $in: metaLeads.map((e) => e.leadgenId) } }).select('leadgenId stage eventTime').lean();
   const known = new Set(have.map((h) => `${h.leadgenId}|${h.stage}`));
+  // a stage planned in a later run (Converted once its booking is confirmed) is never dated before the stages already planned
+  const lastAt = new Map();
+  for (const h of have) lastAt.set(h.leadgenId, Math.max(lastAt.get(h.leadgenId) ?? 0, Number(h.eventTime) || 0));
+  const nowSec = Math.floor(now.getTime() / 1000);
   const docs = [];
   for (const e of metaLeads) {
     const lead = byId.get(String(e.leadId));
     if (!lead) continue;
     const submittedAt = e.submittedAt ?? e.createdAt;
     const bookedBefore = lead.bookedDate && submittedAt && new Date(lead.bookedDate) < new Date(submittedAt);
-    const stages = bookedBefore ? ['Lead'] : stagesFor(lead.status, { booked: !!lead.bookingId });
+    const booked = !!lead.bookingId && liveBooking.has(String(lead.bookingId));
+    const notYet = !!lead.bookingId && !booked; // linked to a booking that is not (or no longer) live
+    const status = notYet && String(lead.status ?? '').trim().toLowerCase() === 'converted' ? 'qualified' : lead.status;
+    const stages = bookedBefore ? ['Lead'] : stagesFor(status, { booked });
     const times = stageTimes(stages, { submittedAt, bookedAt: lead.bookedDate, updatedAt: lead.updatedAt }, now);
     for (const [i, stage] of stages.entries()) {
       if (known.has(`${e.leadgenId}|${stage}`)) continue;
-      const eventTime = times[i];
+      const last = lastAt.get(e.leadgenId) ?? 0;
+      const eventTime = last && times[i] <= last ? Math.min(nowSec, last + 1) : times[i];
       const old = tooOld(eventTime, now);
       docs.push({
         leadgenId: e.leadgenId,

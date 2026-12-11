@@ -165,7 +165,7 @@ await check('the figures: leads that came in on their own, contacted, the median
   assert.ok(s.waiting[0].waitingMinutes >= 44, `${s.waiting[0].waitingMinutes}`);
   assert.ok(!('phone' in s.waiting[0]), 'no numbers on this tab');
   assert.equal(s.byPerson[0].name, 'Arjun');
-  assert.ok(s.bySource.some((g) => g.name === 'Website'));
+  assert.ok(s.bySource.some((g) => g.name === 'Profile Awareness'), 'the website lead, under one of the four sources');
   assert.equal(s.canEdit, false);
 });
 await check('?scope=all takes in the leads typed by staff too', async () => {

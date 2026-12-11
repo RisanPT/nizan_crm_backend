@@ -7,6 +7,7 @@ import {
   savePincode,
 } from '../controllers/pincodeController.js';
 import { protect } from '../middleware/authMiddleware.js';
+import { geoEditor } from '../middleware/geoEditor.js';
 
 const router = express.Router();
 
@@ -16,8 +17,8 @@ router.get('/lookup/:code', protect, lookupPincode);
 router.get('/:id', getPincodeById);
 
 router.use(protect);
-router.post('/', savePincode);
-router.put('/:id', savePincode);
-router.delete('/:id', deletePincode);
+router.post('/', geoEditor, savePincode);
+router.put('/:id', geoEditor, savePincode);
+router.delete('/:id', geoEditor, deletePincode);
 
 export default router;

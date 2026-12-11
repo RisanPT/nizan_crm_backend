@@ -1,5 +1,6 @@
 import asyncHandler from 'express-async-handler';
 import { qualityReport, artistWorks } from '../services/workQuality.js';
+import { videoScorecards } from '../services/videoScorecard.js';
 import { SCORE_AREAS } from '../utils/workReview.js';
 import { isDay, todayIst, addDays } from '../utils/istDate.js';
 import { assetShape } from './marketingSocialsController.js';
@@ -26,8 +27,9 @@ const period = (req, res) => {
 /** GET /api/marketing/portfolio/quality — every artist, the ones needing a look first, and the figures over all works. */
 export const getQuality = asyncHandler(async (req, res) => {
   const { from, to } = period(req, res);
-  const report = await qualityReport(from, to);
-  res.json({ ...report, areas: SCORE_AREAS.map(({ key, label }) => ({ key, label })) });
+  const [report, videos] = await Promise.all([qualityReport(from, to), videoScorecards(from, to)]);
+  // each artist's videos to the Creative Director (approved the first time, versions, days to hand in) — services/videoScorecard.js
+  res.json({ ...report, videos, areas: SCORE_AREAS.map(({ key, label }) => ({ key, label })) });
 });
 
 /** GET /api/marketing/portfolio/quality/artist/:key — one artist's works (worst first), each with its gallery photos and videos. */

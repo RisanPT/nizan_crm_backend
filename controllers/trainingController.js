@@ -4,6 +4,9 @@ import Course from '../models/Course.js';
 import Employee from '../models/Employee.js';
 import TrainingAssignment from '../models/TrainingAssignment.js';
 import LearningPath from '../models/LearningPath.js';
+import PortfolioItem from '../models/PortfolioItem.js';
+import { notifyTrainingsAssigned, notifyTrainingSubmitted } from '../services/trainingNotify.js';
+import { isOwnSession } from '../utils/myTraining.js';
 import { scopeFilter, canManageEmployee, isHrWide } from '../utils/hrDeptScope.js';
 import { uploadLmsImage, uploadLmsPresentation, destroyLmsFile, isOurLmsUrl, fetchLmsFile } from '../utils/lmsMedia.js';
 import { getMediaLink } from './marketingMediaController.js';
@@ -136,6 +139,12 @@ const mayRun = async (req, row) => {
   if (myEmp(req) && String(row.trainerId) === myEmp(req)) return true;
   return canManage(req.user) && (await canManageEmployee(req, row.traineeId, HR_KEYS));
 };
+/// Approve a submitted training, or send one back: HR / a head over the trainee (the Artist Head) — never the trainer of this session
+/// (2026-12-08: she runs it from My Training; a fellow artist is not its quality check).
+const mayApprove = async (req, row) => {
+  if (isOwnSession(row, myEmp(req))) return false;
+  return canManage(req.user) && (await canManageEmployee(req, row.traineeId, HR_KEYS));
+};
 const rowOr404 = async (req, res) => {
   if (!idOk(req.params.id)) { res.status(404); throw new Error('Training not found'); }
   const row = await TrainingAssignment.findById(req.params.id);
@@ -158,7 +167,7 @@ const getTrainings = asyncHandler(async (req, res) => {
   res.json(rows);
 });
 
-// POST /lms/training { courseId, trainerId, traineeIds: [], date, time, notes? }
+// POST /lms/training { courseId, trainerId, traineeIds: [], date, time, notes?, portfolioItemId? (the rejected work it answers) }
 const createTrainings = asyncHandler(async (req, res) => {
   if (!canManage(req.user)) { res.status(403); throw new Error('Not allowed to assign training'); }
   const b = req.body || {};
@@ -169,6 +178,14 @@ const createTrainings = asyncHandler(async (req, res) => {
   const date = b.date ? new Date(b.date) : null;
   if (!date || Number.isNaN(date.getTime())) { res.status(400); throw new Error('Choose a date'); }
   const time = /^\d{1,2}:\d{2}$/.test(String(b.time || '')) ? String(b.time) : '';
+  // Artist Training (2026-12-08): assigned from a rejected photo / video — kept on the training so the trainee sees why
+  let portfolioItemId = null;
+  if (b.portfolioItemId) {
+    if (!idOk(b.portfolioItemId) || !(await PortfolioItem.exists({ _id: b.portfolioItemId, status: 'rejected' }))) {
+      res.status(400); throw new Error('That rejected photo or video was not found');
+    }
+    portfolioItemId = b.portfolioItemId;
+  }
 
   const [course, trainer, trainees] = await Promise.all([
     Course.findById(b.courseId).select('title subject').lean(),
@@ -193,9 +210,11 @@ const createTrainings = asyncHandler(async (req, res) => {
     date,
     time,
     notes: String(b.notes || '').trim().slice(0, 1000),
+    portfolioItemId,
     createdBy: req.user?._id || null,
   }));
   const rows = await TrainingAssignment.insertMany(docs);
+  await notifyTrainingsAssigned(rows, { actor: req.user }); // the trainee(s) and the trainer are told (2026-12-08)
   res.status(201).json({ message: `Training assigned to ${rows.length} trainee${rows.length === 1 ? '' : 's'}`, rows });
 });
 
@@ -208,19 +227,23 @@ const advanceTraining = asyncHandler(async (req, res) => {
   if (next === 'submitted' && !(row.photos || []).length) {
     res.status(400); throw new Error('Upload at least one result photo first');
   }
+  if (next === 'approved' && !(await mayApprove(req, row))) {
+    res.status(403); throw new Error('HR or the Artist Head approves a training — never the trainer of that session');
+  }
   row.status = next;
   if (next === 'approved') {
     row.approvedByName = String(req.user?.name || '');
     row.approvedAt = new Date();
   }
   await row.save();
+  if (next === 'submitted') await notifyTrainingSubmitted(row, { actor: req.user }); // HR: one to approve
   res.json(row);
 });
 
 // POST /lms/training/:id/reopen — back to In training (e.g. the practical needs redoing).
 const reopenTraining = asyncHandler(async (req, res) => {
   const row = await rowOr404(req, res);
-  if (!(await mayRun(req, row))) { res.status(403); throw new Error('Only the trainer or HR can update this training'); }
+  if (!(await mayApprove(req, row))) { res.status(403); throw new Error('HR or the Artist Head sends a training back — never its trainer'); }
   if (!['submitted', 'approved'].includes(row.status)) { res.status(400); throw new Error('Only a submitted or approved training can be reopened'); }
   row.status = 'in_training';
   row.approvedByName = '';
@@ -344,6 +367,7 @@ const assignPath = asyncHandler(async (req, res) => {
     });
   }
   const rows = await TrainingAssignment.insertMany(docs);
+  await notifyTrainingsAssigned(rows, { actor: req.user, pathTitle: path.title }); // one notice per trainee / trainer (2026-12-08)
   res.status(201).json({ message: `${path.title}: ${rows.length} training${rows.length === 1 ? '' : 's'} assigned`, rows });
 });
 

@@ -14,7 +14,7 @@
 import crypto from 'node:crypto';
 
 export const META_GRAPH_VERSION_DEFAULT = 'v25.0';
-export const META_LEAD_SOURCE = 'Paid Ads Leads'; // the CRM's own source for ad leads (sourceKeyOf → meta_ads; the app's kLeadSources)
+export const META_LEAD_SOURCE = 'Meta Ad'; // the CRM's own source for ad leads — one of the four lead sources (utils/marketingLeadStages.js LEAD_SOURCES, 2026-12-08)
 export const META_LEAD_BY = 'Meta Lead Ads'; // createdByName of a lead made from a form
 export const META_MAX_ATTEMPTS = 6;
 export const META_CHECK_MAX_DAYS = 90; // Meta keeps a form's leads for 90 days
@@ -53,6 +53,14 @@ export const verifyMetaSignature = (rawBody, header, appSecret) => {
 
 /** The proof Meta accepts beside a token, so a stolen token alone cannot be used from elsewhere. */
 export const appSecretProof = (token, appSecret) => crypto.createHmac('sha256', appSecret).update(token).digest('hex');
+
+/**
+ * A webhook body as JSON, with Meta's long ids kept exact. Meta may write leadgen_id / page_id / form_id as bare numbers, and an id
+ * past JavaScript's safe integers (2^53, 16+ digits) would come back rounded — the lead fetched under the wrong id. Such a whole
+ * number is read as its own digits (Node 21+ hands the reviver the source text; older Node leaves the number as it was).
+ */
+export const parseMetaJson = (text) =>
+  JSON.parse(text, (_key, value, ctx) => (typeof value === 'number' && !Number.isSafeInteger(value) && /^\d+$/.test(ctx?.source ?? '') ? ctx.source : value));
 
 /** The new leads in one webhook body: [{leadgenId, pageId, formId, adId, adsetId, createdTime}]. Anything else is ignored. */
 export const readLeadgenChanges = (body) => {
@@ -215,7 +223,8 @@ export const META_PROBLEMS = {
   token: { retry: true, text: 'Meta refused the access token (expired, changed or withdrawn). Make a new system-user token and put it in META_ACCESS_TOKEN on the server.' },
   permission: { retry: true, text: 'The token may not read this lead. Give the system user the Page and the leads_retrieval permission (and finish App Review).' },
   rate_limit: { retry: true, text: 'Meta asked us to slow down. It will be tried again shortly.' },
-  missing: { retry: false, text: 'Meta no longer has this lead (it was deleted, or is older than 90 days).' },
+  // Graph's 100/33 means "does not exist, OR cannot be loaded due to missing permissions" — so it is tried again like a missing right
+  missing: { retry: true, text: 'Meta would not give this lead: it was deleted (or is older than 90 days), or the token may not read the Page\'s leads — give the system user the Page and the leads_retrieval permission.' },
   meta_down: { retry: true, text: 'Meta had a problem answering. It will be tried again shortly.' },
   unreachable: { retry: true, text: 'Our server could not reach Meta. It will be tried again shortly.' },
   refused: { retry: true, text: 'Meta refused the request.' },
@@ -236,7 +245,9 @@ export const classifyGraphError = (status, body) => {
   const sub = Number(e.error_subcode);
   const detail = trim(e.message).slice(0, 200);
   if (code === 190 || code === 102 || [458, 459, 460, 463, 464, 467].includes(sub)) return problem('token', detail);
-  if ([4, 17, 32, 613, 80001, 80004].includes(code) || status === 429) return problem('rate_limit');
+  // the app / user / Page limits, and the Business Use Case limits (80000 ads insights, 80001 Pages, 80002 Instagram, 80003 custom
+  // audiences, 80004 ads management, 80005 lead ads, 80006 Messenger, 80008 WhatsApp, 80009 / 80014 catalogue) — all "slow down"
+  if ([4, 17, 32, 341, 613, 80000, 80001, 80002, 80003, 80004, 80005, 80006, 80008, 80009, 80014].includes(code) || status === 429) return problem('rate_limit');
   if (code === 100 && sub === 33) return problem('missing', detail);
   if (code === 10 || code === 3 || (code >= 200 && code < 300) || status === 403) return problem('permission', detail);
   if (status >= 500 || code === 1 || code === 2) return problem('meta_down', detail);

@@ -16,6 +16,11 @@ import {
   listShoots, getShoot, createShoot, updateShoot, deleteShoot, getSetup, getCalendar, getReports, getBookingOptions, getShootOptions, getBookingContent,
 } from '../controllers/marketingPortfolioController.js';
 import { getQuality, getArtistQuality } from '../controllers/workQualityController.js';
+import {
+  listCelebrities, getCelebrity, createCelebrity, updateCelebrity, deleteCelebrity, addInteraction, removeInteraction,
+  listVendors, getVendor, createVendor, updateVendor, deleteVendor,
+} from '../controllers/marketingContactsController.js';
+import { requestShootCost, saveShootCost } from '../controllers/shootCostController.js';
 
 // /api/marketing/portfolio — the Creative Portfolio (Shoot Planner, Production Calendar, Shoot Reports, and a booking's Content card).
 // The Gallery reads the shared
@@ -38,7 +43,7 @@ router.use(
   asyncHandler(async (req, res, next) => {
     if (await canEnterCreative(req.user)) return next(); // Marketing, or the Creative Director
     res.status(403);
-    throw new Error('Only the Marketing team can open the Creative Portfolio.');
+    throw new Error('Only the Marketing team can open Portfolio Management.');
   }),
 );
 
@@ -52,7 +57,17 @@ router.get('/booking-options', getBookingOptions); // works a shoot can be linke
 router.get('/shoot-options', getShootOptions); // shoots a post or an asset can be attached to
 router.get('/bookings/:id/content', getBookingContent); // a booking's linked shoots and their content checklist
 router.route('/shoots').get(listShoots).post(createShoot);
+// the celebrities the team works with (their shoots and portfolio are read from the shoots) and the vendors it hires for shoots
+router.route('/celebrities').get(listCelebrities).post(createCelebrity);
+router.route('/celebrities/:id').get(getCelebrity).put(updateCelebrity).delete(deleteCelebrity);
+router.post('/celebrities/:id/interactions', addInteraction);
+router.delete('/celebrities/:id/interactions/:key', removeInteraction);
+router.route('/vendors').get(listVendors).post(createVendor);
+router.route('/vendors/:id').get(getVendor).put(updateVendor).delete(deleteVendor);
 router.route('/shoots/:id').get(getShoot).put(updateShoot).delete(deleteShoot);
+// Cost & Approval: the shoot's other cost lines, and sending the cost to the Finance Head (who decides at /api/shoot-costs)
+router.put('/shoots/:id/cost', saveShootCost);
+router.post('/shoots/:id/cost/request', requestShootCost);
 // the moodboard (pictures and links) and Crew & Logistics, changed from their own tabs
 router.route('/shoots/:id/moodboard').post(addMoodboard).patch(renameMoodboardItem).delete(removeMoodboard);
 // Camera Movement: its reference pictures and video links (its PDFs: /documents with part=camera)

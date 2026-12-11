@@ -1,14 +1,16 @@
 import mongoose from 'mongoose';
 import InventoryProduct from '../models/InventoryProduct.js';
 import StaffKit from '../models/StaffKit.js';
-import KitMovement from '../models/KitMovement.js';
+import KitMovement, { KIT_MOVEMENT_TYPES } from '../models/KitMovement.js';
 import Booking from '../models/Booking.js';
 import Purchase from '../models/Purchase.js';
 import Vendor from '../models/Vendor.js';
 import InventoryCategory from '../models/InventoryCategory.js';
+import Employee from '../models/Employee.js';
 import { notifyRoles } from '../utils/notify.js';
 import { postDoc, unpostDoc, safePost } from '../services/posting.js';
 import { applyMoneyAccount } from '../utils/moneyAccount.js';
+import { rangeCondition } from '../utils/istDate.js';
 
 const STUDIO_ROLES = ['inventory_manager', 'admin', 'manager'];
 
@@ -304,6 +306,7 @@ export const createProduct = async (req, res) => {
         req.body.lowStockThreshold != null
           ? Number(req.body.lowStockThreshold)
           : 2,
+      lastOutOfStockAt: data.quantity <= 0 ? new Date() : null,
       owner,
     });
     res.status(201).json(created);
@@ -366,6 +369,9 @@ export const updateProduct = async (req, res) => {
       product.lowStockThreshold = Math.max(0, Number(req.body.lowStockThreshold) || 0);
     }
     if (req.body.notes !== undefined) product.notes = data.notes;
+    if (prevQty > 0 && product.quantity <= 0) {
+      product.lastOutOfStockAt = new Date();
+    }
     await product.save();
 
     // Alert studio managers the first time stock drops to/below its threshold.
@@ -522,6 +528,12 @@ const applyKitStock = async ({ before, after, returnToStudio }) => {
             p
               ? `Only ${p.quantity} × ${p.name} left in studio stock (tried to assign ${diff})`
               : 'A selected product is no longer in studio stock'
+          );
+        }
+        if (updated.quantity <= 0) {
+          await InventoryProduct.updateOne(
+            { _id: id },
+            { $set: { lastOutOfStockAt: new Date() } }
           );
         }
         applied.push({ id, delta: -diff });
@@ -900,23 +912,39 @@ export const deleteKit = async (req, res) => {
 };
 
 // Assignment history (newest first). Managers see every kit; an artist sees
-// only movements on their own kits.
+// only movements on their own kits. Supports type, from, to (IST days), limit.
 export const getKitMovements = async (req, res) => {
   if (!canAccessKits(req.user)) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
-    const filter = {};
+    const filter = {
+      ...rangeCondition('createdAt', req.query.from, req.query.to),
+    };
     if (req.query.kitId && mongoose.Types.ObjectId.isValid(req.query.kitId)) {
       filter.kit = req.query.kitId;
     }
     if (req.query.productId && mongoose.Types.ObjectId.isValid(req.query.productId)) {
       filter.product = req.query.productId;
     }
+    if (req.query.type && KIT_MOVEMENT_TYPES.includes(String(req.query.type))) {
+      filter.type = String(req.query.type);
+    }
     if (!canManageStudio(req.user)) filter.employeeId = req.user.employeeId ?? null;
-    const limit = Math.min(500, Math.max(1, Number.parseInt(req.query.limit, 10) || 200));
+    const limit = Math.min(2000, Math.max(1, Number.parseInt(req.query.limit, 10) || 200));
     const rows = await KitMovement.find(filter).sort({ createdAt: -1 }).limit(limit).lean();
-    res.json(rows);
+    const empIds = [...new Set(rows.map((r) => idStr(r.employeeId)).filter((id) => mongoose.Types.ObjectId.isValid(id)))];
+    const empMap = new Map();
+    if (empIds.length) {
+      const emps = await Employee.find({ _id: { $in: empIds } }).select('name').lean();
+      for (const e of emps) empMap.set(String(e._id), e.name || '');
+    }
+    res.json(
+      rows.map((r) => ({
+        ...r,
+        employeeName: empMap.get(idStr(r.employeeId)) ?? '',
+      }))
+    );
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -1216,6 +1244,7 @@ export const createPurchase = async (req, res) => {
           .json({ message: 'A purchase needs at least one item' });
     }
 
+    const billEmergency = req.body.isEmergency === true || req.body.isEmergency === 'true';
     const resolvedItems = [];
     let total = 0;
 
@@ -1224,6 +1253,10 @@ export const createPurchase = async (req, res) => {
       const unitCost = Math.max(0, toNum(it.unitCost));
       const barcode = String(it.barcode ?? '').trim();
       const stockIn = it.stockIn !== false; // default: adds to inventory
+      const itemEmergency =
+        it.isEmergency !== undefined
+          ? it.isEmergency === true || it.isEmergency === 'true'
+          : billEmergency;
 
       // Expense-only line (e.g. software/service): ledger it, don't stock it.
       if (!stockIn) {
@@ -1240,6 +1273,8 @@ export const createPurchase = async (req, res) => {
           quantity: qty,
           unitCost,
           stockIn: false,
+          isEmergency: itemEmergency,
+          wasOutOfStock: it.wasOutOfStock === true || it.wasOutOfStock === 'true',
         });
         continue;
       }
@@ -1257,6 +1292,10 @@ export const createPurchase = async (req, res) => {
           ...ownerScope(req.user),
         });
       }
+
+      const wasOutOfStock = product
+        ? product.quantity <= 0 || it.wasOutOfStock === true || it.wasOutOfStock === 'true'
+        : it.wasOutOfStock === true || it.wasOutOfStock === 'true';
 
       if (product) {
         product.quantity += qty; // stock in
@@ -1290,6 +1329,8 @@ export const createPurchase = async (req, res) => {
         quantity: qty,
         unitCost,
         stockIn: true,
+        isEmergency: itemEmergency,
+        wasOutOfStock,
       });
     }
 
@@ -1355,6 +1396,7 @@ export const createPurchase = async (req, res) => {
       payments: openingPayments,
       paid: grandTotal > 0 ? amountPaid >= grandTotal - 0.01 : !!req.body.paid,
       owner,
+      isEmergency: billEmergency || resolvedItems.some((i) => i.isEmergency),
       notes: String(req.body.notes ?? '').trim(),
     });
 
@@ -1474,6 +1516,13 @@ export const updatePurchase = async (req, res) => {
     if (b.gstRate !== undefined) purchase.gstRate = Number(b.gstRate) || 0;
     if (b.gstAmount !== undefined) purchase.gstAmount = Number(b.gstAmount) || 0;
     if (b.interState !== undefined) purchase.interState = !!b.interState;
+    if (b.isEmergency !== undefined) {
+      const em = b.isEmergency === true || b.isEmergency === 'true';
+      purchase.isEmergency = em;
+      for (const it of purchase.items || []) {
+        it.isEmergency = em;
+      }
+    }
     if (
       b.vendorId !== undefined &&
       (!b.vendorId || mongoose.Types.ObjectId.isValid(b.vendorId))

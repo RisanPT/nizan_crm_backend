@@ -22,6 +22,7 @@ import SalaryIncrement from '../models/SalaryIncrement.js';
 import { logChange } from '../utils/audit.js';
 import { notify } from '../utils/notify.js';
 import { dispatchLeaveCallback } from './leaveCallbackService.js';
+import { openCasesForLeave } from './leaveCover.js';
 
 // A plain {module→Model} map for request types whose only resolution is "set the
 // source doc's status + decision metadata". Richer side effects (leave comp-off,
@@ -214,6 +215,8 @@ export async function onApprovalResolved(approval) {
         lr.decidedAt = new Date();
         lr.decisionNote = lastDecided?.note || '';
         await lr.save();
+        // her works on those days need another artist (cover cases; never throws)
+        if (lr.status === 'approved') await openCasesForLeave(lr);
         if (lr.status === 'approved' && lr.compOffId) {
           await CompOff.updateOne(
             { _id: lr.compOffId },
