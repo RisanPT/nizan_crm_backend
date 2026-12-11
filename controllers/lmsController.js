@@ -4,6 +4,45 @@ import Enrollment from '../models/Enrollment.js';
 import Employee from '../models/Employee.js';
 import { getHrScope, scopeFilter, canManageEmployee, assertEmployeeInScope, isHrWide } from '../utils/hrDeptScope.js';
 import { escapeRegex } from '../utils/escapeRegex.js';
+import TrainingAssignment from '../models/TrainingAssignment.js';
+import LearningPath from '../models/LearningPath.js';
+import { dropboxFileUrl } from '../utils/mediaProxy.js';
+
+// Course catalogue fields added for Training & LMS (2026-12-04).
+const cleanModules = (mods) => {
+  const list = (Array.isArray(mods) ? mods : [])
+    .map((m) => ({
+      title: String(m?.title || '').trim().slice(0, 200),
+      duration: String(m?.duration || '').trim().slice(0, 40),
+      videoUrl: String(m?.videoUrl || '').trim().slice(0, 1000),
+    }))
+    .filter((m) => m.title)
+    .slice(0, 60);
+  // A module video must be a Dropbox link to the video file itself (2026-12-04).
+  for (const m of list) {
+    if (!m.videoUrl) continue;
+    const f = dropboxFileUrl(m.videoUrl);
+    if (f.error) throw `"${m.title}": ${f.error}`;
+  }
+  return list;
+};
+const catalogueFieldsOr400 = (b, res) => {
+  try {
+    return catalogueFields(b);
+  } catch (msg) {
+    res.status(400);
+    throw new Error(String(msg));
+  }
+};
+const catalogueFields = (b) => {
+  const out = {};
+  if (b.group !== undefined) out.group = String(b.group || 'Operations').trim().slice(0, 80) || 'Operations';
+  if (b.subject !== undefined) out.subject = String(b.subject || '').trim().slice(0, 80);
+  if (b.durationText !== undefined) out.durationText = String(b.durationText || '').trim().slice(0, 40);
+  if (b.level !== undefined) out.level = String(b.level || '').trim().slice(0, 60);
+  if (b.modules !== undefined) out.modules = cleanModules(b.modules);
+  return out;
+};
 
 // Department-head scoping (owner decision 2026-11-06): course and orientation
 // PLAN catalogues are company master data (HR-wide only); enrolments and
@@ -45,6 +84,7 @@ const createCourse = asyncHandler(async (req, res) => {
     url: String(req.body.url || '').trim(),
     durationHours: Number(req.body.durationHours) || 0,
     active: req.body.active !== false,
+    ...catalogueFieldsOr400(req.body, res),
     createdBy: req.user?._id || null,
   });
   res.status(201).json(row);
@@ -64,6 +104,7 @@ const updateCourse = asyncHandler(async (req, res) => {
   if (b.url !== undefined) row.url = String(b.url).trim();
   if (b.durationHours !== undefined) row.durationHours = Number(b.durationHours) || 0;
   if (b.active !== undefined) row.active = Boolean(b.active);
+  Object.assign(row, catalogueFieldsOr400(b, res));
   await row.save();
   res.json(row);
 });
@@ -73,6 +114,10 @@ const deleteCourse = asyncHandler(async (req, res) => {
   await assertHrWide(req, res); // course catalogue is company master data
   const inUse = await Enrollment.countDocuments({ courseId: req.params.id });
   if (inUse > 0) { res.status(409); throw new Error(`Cannot delete: ${inUse} enrolment(s) exist`); }
+  const trainings = await TrainingAssignment.countDocuments({ courseId: req.params.id });
+  if (trainings > 0) { res.status(409); throw new Error(`Cannot delete: ${trainings} training(s) use this course`); }
+  const paths = await LearningPath.countDocuments({ courseIds: req.params.id });
+  if (paths > 0) { res.status(409); throw new Error(`Cannot delete: it is in ${paths} learning path(s) — remove it there first`); }
   const row = await Course.findByIdAndDelete(req.params.id);
   if (!row) {
     return res.json({ message: 'Course already removed', id: req.params.id });
@@ -175,6 +220,23 @@ const deleteEnrollment = asyncHandler(async (req, res) => {
 
 // ── Orientation Plans & 1-Week Job Role Syllabus (FR-3.2, FR-3.4) ────────────
 import OrientationPlan from '../models/OrientationPlan.js';
+import { uploadOrientationPdf, destroyOrientationPdf, isOurOrientationUrl, fetchOrientationPdf } from '../utils/orientationMedia.js';
+import { normalizePlanDays, normalizeChecklist, normalizeFollowUps, createAssignmentFromPlan } from '../utils/orientationAssign.js';
+import { parseOrientationPdf } from '../utils/orientationPdfParse.js';
+
+// HR-edited days / checklist / follow-ups (2026-12-02). Bad input → 400 with the reason.
+const cleanPlanParts = (b, res) => {
+  const out = {};
+  try {
+    if (Array.isArray(b.days)) out.days = normalizePlanDays(b.days);
+  } catch (msg) {
+    res.status(400);
+    throw new Error(String(msg));
+  }
+  if (b.successChecklist !== undefined) out.successChecklist = normalizeChecklist(b.successChecklist);
+  if (b.followUps !== undefined) out.followUps = normalizeFollowUps(b.followUps);
+  return out;
+};
 import OrientationAssignment from '../models/OrientationAssignment.js';
 
 // No seeded plans or courses (owner decision 2026-11-24): the old generic
@@ -192,6 +254,7 @@ const createOrientationPlan = asyncHandler(async (req, res) => {
   const roleTitle = String(req.body.roleTitle || '').trim();
   const department = String(req.body.department || '').trim();
   if (!roleTitle || !department) { res.status(400); throw new Error('Role title and department required'); }
+  const parts = cleanPlanParts(req.body, res);
 
   const plan = await OrientationPlan.create({
     roleTitle,
@@ -200,7 +263,9 @@ const createOrientationPlan = asyncHandler(async (req, res) => {
     overview: req.body.overview || '',
     documentUrl: req.body.documentUrl || '',
     documentContent: req.body.documentContent || '',
-    days: req.body.days || undefined,
+    days: parts.days || undefined,
+    successChecklist: parts.successChecklist || [],
+    followUps: parts.followUps || [],
     status: req.body.status || 'Active',
     createdBy: req.user?._id || null,
   });
@@ -219,7 +284,10 @@ const updateOrientationPlan = asyncHandler(async (req, res) => {
   if (b.overview !== undefined) plan.overview = String(b.overview).trim();
   if (b.documentUrl !== undefined) plan.documentUrl = String(b.documentUrl).trim();
   if (b.documentContent !== undefined) plan.documentContent = String(b.documentContent).trim();
-  if (b.days !== undefined && Array.isArray(b.days)) plan.days = b.days;
+  const parts = cleanPlanParts(b, res);
+  if (parts.days) plan.days = parts.days;
+  if (parts.successChecklist) plan.successChecklist = parts.successChecklist;
+  if (parts.followUps) plan.followUps = parts.followUps;
   if (b.status !== undefined) plan.status = b.status;
   await plan.save();
   res.json(plan);
@@ -231,7 +299,114 @@ const deleteOrientationPlan = asyncHandler(async (req, res) => {
   const plan = await OrientationPlan.findById(req.params.id);
   if (!plan) { res.status(404); throw new Error('Plan not found'); }
   await plan.deleteOne();
+  if (plan.documentUrl) await destroyOrientationPdf(plan.documentUrl);
   res.json({ message: 'Orientation plan deleted', id: req.params.id });
+});
+
+// ── Orientation plan PDF (2026-12-02) ───────────────────────────────────────
+// Each department's orientation programme as a PDF. HR uploads / replaces /
+// removes it; anyone signed in can open it (plans are visible to all staff).
+
+// POST /lms/orientations/plans/:id/document  (multipart `file`, PDF)
+const uploadOrientationDocument = asyncHandler(async (req, res) => {
+  if (!canManage(req.user)) { res.status(403); throw new Error('Not allowed'); }
+  await assertHrWide(req, res);
+  const plan = await OrientationPlan.findById(req.params.id);
+  if (!plan) { res.status(404); throw new Error('Plan not found'); }
+  let stored;
+  try {
+    stored = await uploadOrientationPdf(req.file);
+  } catch (err) {
+    console.warn('[Orientation] PDF upload failed:', err?.message || err);
+    res.status(502); throw new Error('The PDF could not be uploaded. Please try again.');
+  }
+  const previous = plan.documentUrl;
+  plan.documentUrl = stored.url;
+  plan.documentName = stored.name;
+  plan.documentSize = stored.size;
+  plan.documentUploadedAt = new Date();
+  plan.documentUploadedBy = String(req.user?.name || '').trim();
+  await plan.save();
+  if (previous && previous !== stored.url) await destroyOrientationPdf(previous);
+  res.json(plan);
+});
+
+// DELETE /lms/orientations/plans/:id/document
+const removeOrientationDocument = asyncHandler(async (req, res) => {
+  if (!canManage(req.user)) { res.status(403); throw new Error('Not allowed'); }
+  await assertHrWide(req, res);
+  const plan = await OrientationPlan.findById(req.params.id);
+  if (!plan) { res.status(404); throw new Error('Plan not found'); }
+  const previous = plan.documentUrl;
+  plan.documentUrl = '';
+  plan.documentName = '';
+  plan.documentSize = 0;
+  plan.documentUploadedAt = null;
+  plan.documentUploadedBy = '';
+  await plan.save();
+  if (previous) await destroyOrientationPdf(previous);
+  res.json(plan);
+});
+
+// POST /lms/orientations/parse-pdf (multipart `file`) — auto-fill (2026-12-03): reads an
+// orientation PDF into days / objectives / sessions / checklist / follow-ups for the plan
+// editor. Saves nothing; HR reviews the result and saves the plan.
+const parseOrientationDocument = asyncHandler(async (req, res) => {
+  if (!canManage(req.user)) { res.status(403); throw new Error('Not allowed'); }
+  await assertHrWide(req, res);
+  let parsed;
+  try {
+    parsed = await parseOrientationPdf(req.file.buffer);
+  } catch (err) {
+    console.warn('[Orientation] PDF parse failed:', err?.message || err);
+    res.status(422); throw new Error('This PDF could not be read. Fill the days in by hand, or try another copy of the file.');
+  }
+  // Same limits the plan save applies, so what HR sees is what will be saved.
+  let days = [];
+  try {
+    days = parsed.days.length ? normalizePlanDays(parsed.days) : [];
+  } catch (msg) {
+    parsed.warnings.push(String(msg));
+    days = parsed.days.length ? normalizePlanDays(parsed.days.slice(0, 31)) : [];
+  }
+  res.json({
+    roleTitle: parsed.roleTitle,
+    overview: parsed.overview,
+    days,
+    successChecklist: normalizeChecklist(parsed.successChecklist),
+    followUps: normalizeFollowUps(parsed.followUps),
+    warnings: parsed.warnings,
+  });
+});
+
+// GET /lms/orientations/plans/:id/document[?download=1][&token=] — streams the PDF so it
+// opens in the browser (the plain Cloudinary link may be refused for PDFs).
+const openOrientationDocument = asyncHandler(async (req, res) => {
+  const plan = await OrientationPlan.findById(req.params.id).select('documentUrl documentName roleTitle').lean();
+  if (!plan || !plan.documentUrl || !isOurOrientationUrl(plan.documentUrl)) {
+    res.status(404); throw new Error('No orientation PDF uploaded for this plan');
+  }
+  let upstream;
+  try {
+    upstream = await fetchOrientationPdf(plan.documentUrl);
+  } catch (err) {
+    console.warn('[Orientation] PDF fetch failed:', err?.message || err);
+    res.status(502); throw new Error('The PDF could not be loaded. Please try again.');
+  }
+  if (!upstream.ok) {
+    console.warn(`[Orientation] PDF fetch HTTP ${upstream.status}: ${plan.documentUrl}`);
+    res.status(502); throw new Error(`The PDF could not be loaded (HTTP ${upstream.status}).`);
+  }
+  const buf = Buffer.from(await upstream.arrayBuffer());
+  const name = String(plan.documentName || `${plan.roleTitle || 'orientation'}.pdf`).replace(/["\\\r\n]/g, '_');
+  const asciiName = name.replace(/[^\x20-\x7e]/g, '_');
+  const disposition = String(req.query.download || '') === '1' ? 'attachment' : 'inline';
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+  res.setHeader('Content-Length', buf.length);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.end(buf);
 });
 
 const getActiveOrientations = asyncHandler(async (req, res) => {
@@ -282,28 +457,12 @@ const assignOrientation = asyncHandler(async (req, res) => {
     res.status(400);
     throw new Error('No orientation plan for this role or department yet. Create one under Orientation Plans first.');
   }
-  const daysTemplate = plan.days;
-  const days = daysTemplate.map((d) => ({
-    dayNumber: d.dayNumber,
-    title: d.title,
-    topics: d.topics,
-    signedOff: false,
-    status: d.dayNumber === 1 ? 'In progress' : 'Upcoming',
-  }));
-
-  const assignment = await OrientationAssignment.create({
-    employeeId: employee._id,
-    employeeName: employee.name,
-    roleTitle: plan?.roleTitle || employee.role || 'Staff',
-    department: plan?.department || employee.department || 'General',
-    // HR's chosen trainer wins; the plan's default trainer is the fallback.
-    trainerName: String(req.body.trainerName || '').trim() || plan?.trainerName || 'Department Lead',
-    planId: plan?._id || null,
-    currentDay: 1,
-    totalDays: days.length,
-    status: 'On track',
-    days,
-    createdBy: req.user?._id || null,
+  // HR's chosen trainer wins; the plan's default trainer is the fallback.
+  const assignment = await createAssignmentFromPlan({
+    employee,
+    plan,
+    trainerName: req.body.trainerName,
+    userId: req.user?._id || null,
   });
 
   res.status(201).json(assignment);
@@ -316,9 +475,23 @@ const updateOrientationProgress = asyncHandler(async (req, res) => {
   await assertEmployeeInScope(req, res, assignment.employeeId, HR_KEYS);
 
   const b = req.body;
-  if (b.currentDay !== undefined) assignment.currentDay = Number(b.currentDay);
   if (b.status !== undefined) assignment.status = b.status;
-  if (Array.isArray(b.days)) assignment.days = b.days;
+  // Only the sign-off fields come from the app (2026-12-02): the day's title,
+  // objective and sessions stay as assigned, so an older app can't wipe them.
+  if (Array.isArray(b.days)) {
+    for (const incoming of b.days) {
+      const day = assignment.days.find((d) => d.dayNumber === Number(incoming?.dayNumber));
+      if (!day) continue;
+      if (incoming.signedOff !== undefined) day.signedOff = incoming.signedOff === true;
+      if (incoming.signedOffBy !== undefined) day.signedOffBy = String(incoming.signedOffBy || '');
+      if (incoming.signedOffAt !== undefined) day.signedOffAt = incoming.signedOffAt ? new Date(incoming.signedOffAt) : null;
+      if (incoming.status !== undefined && ['Signed', 'In progress', 'Upcoming', 'Pending'].includes(incoming.status)) day.status = incoming.status;
+      if (incoming.notes !== undefined) day.notes = String(incoming.notes || '');
+    }
+  }
+  if (b.currentDay !== undefined) {
+    assignment.currentDay = Math.max(1, Math.min(assignment.days.length || 1, Number(b.currentDay) || 1));
+  }
 
   // Sign off a specific day
   if (b.signOffDay !== undefined) {
@@ -357,6 +530,10 @@ export {
   createOrientationPlan,
   updateOrientationPlan,
   deleteOrientationPlan,
+  uploadOrientationDocument,
+  removeOrientationDocument,
+  openOrientationDocument,
+  parseOrientationDocument,
   getActiveOrientations,
   assignOrientation,
   updateOrientationProgress,

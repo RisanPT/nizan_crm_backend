@@ -46,20 +46,100 @@ test('deleteBlockedMessage lists every reason, null when safe', () => {
   assert.match(msg, /CRM login/);
   assert.match(msg, /2 staff/);
   assert.match(msg, /head of HR/);
-  assert.match(msg, /Inactive or use Offboarding/);
+  assert.match(msg, /Inactive or complete Offboarding first/);
 });
 
-test('deleteEmployee refuses with 409 when a login is linked, deletes nothing', async (t) => {
+// ── Delete (2026-12-02): leavers can be deleted; their links are cleaned up ──
+const HR = { _id: 'hr1', role: 'hr', permissions: [] };
+const ADMIN = { _id: 'ad1', role: 'admin', permissions: [] };
+const deleteSetup = ({ emp, logins = [], reports = [], heads = [], manager = null }) => {
+  const calls = { removed: 0, usersDeleted: null, reportsMovedTo: undefined, deptCleared: false };
+  const doc = { _id: 'e1', name: 'Asha', deleteOne: async () => { calls.removed++; }, ...emp };
+  stub(Employee, 'findById', (id) => q(id === 'e1' ? doc : manager));
+  stub(User, 'find', () => q(logins));
+  stub(Employee, 'find', () => q(reports));
+  stub(Department, 'find', () => q(heads));
+  stub(Employee, 'updateMany', async (f, u) => { calls.reportsMovedTo = u.$set.reportingManagerId; });
+  stub(Department, 'updateMany', async () => { calls.deptCleared = true; });
+  stub(User, 'deleteMany', async (f) => { calls.usersDeleted = f._id.$in; });
+  return calls;
+};
+const offLogin = { _id: 'u1', email: 'asha@x.in', role: 'employee', active: false };
+
+test('deleteEmployee: ACTIVE staff with a login is refused (409), nothing changes', async (t) => {
   t.after(restore);
-  let removed = 0;
-  stub(Employee, 'findById', async () => ({ _id: 'e1', name: 'Asha', deleteOne: async () => { removed++; } }));
-  stub(User, 'exists', async () => ({ _id: 'u1' }));
-  stub(Employee, 'countDocuments', async () => 0);
-  stub(Department, 'find', () => q([]));
+  const c = deleteSetup({ emp: { status: 'active' }, logins: [{ ...offLogin, active: true }] });
   const res = mockRes();
-  await deleteEmployee({ params: { id: 'e1' }, user: { _id: 'u9' } }, res);
+  await deleteEmployee({ params: { id: 'e1' }, query: {}, user: HR }, res);
   assert.equal(res.statusCode, 409);
-  assert.equal(removed, 0);
+  assert.match(res.body.message, /Inactive or complete Offboarding first/);
+  assert.equal(c.removed, 0);
+  assert.equal(c.usersDeleted, null);
+});
+
+test('deleteEmployee: offboarded leaver is deleted — login removed, reports move up, dept head cleared', async (t) => {
+  t.after(restore);
+  const c = deleteSetup({
+    emp: { status: 'inactive', employmentStatus: 'exited', reportingManagerId: 'm1' },
+    logins: [offLogin],
+    reports: [{ _id: 'r1', name: 'R1' }, { _id: 'r2', name: 'R2' }],
+    heads: [{ name: 'Operations' }],
+    manager: { _id: 'm1', name: 'Boss' },
+  });
+  const res = mockRes();
+  await deleteEmployee({ params: { id: 'e1' }, query: {}, user: HR }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(c.removed, 1);
+  assert.deepEqual(c.usersDeleted, ['u1']);
+  assert.equal(c.reportsMovedTo, 'm1');
+  assert.equal(c.deptCleared, true);
+});
+
+test('deleteEmployee: preview describes the changes and changes nothing', async (t) => {
+  t.after(restore);
+  const c = deleteSetup({
+    emp: { status: 'inactive', reportingManagerId: null },
+    logins: [offLogin],
+    reports: [{ _id: 'r1', name: 'R1' }],
+  });
+  const res = mockRes();
+  await deleteEmployee({ params: { id: 'e1' }, query: { preview: 'true' }, user: HR }, res);
+  assert.equal(res.body.canDelete, true);
+  assert.deepEqual(res.body.loginsRemoved, ['asha@x.in']);
+  assert.equal(res.body.reportsMoved, 1);
+  assert.equal(res.body.newManager, null);
+  assert.equal(c.removed, 0);
+  assert.equal(c.usersDeleted, null);
+});
+
+test('deleteEmployee: leaver whose login is still switched on is refused', async (t) => {
+  t.after(restore);
+  const c = deleteSetup({ emp: { status: 'inactive' }, logins: [{ ...offLogin, active: true }] });
+  const res = mockRes();
+  await deleteEmployee({ params: { id: 'e1' }, query: {}, user: HR }, res);
+  assert.equal(res.statusCode, 409);
+  assert.match(res.body.message, /switched on/);
+  assert.equal(c.removed, 0);
+});
+
+test('deleteEmployee: an administrator login is never removed', async (t) => {
+  t.after(restore);
+  const c = deleteSetup({ emp: { status: 'inactive' }, logins: [{ ...offLogin, role: 'admin' }] });
+  const res = mockRes();
+  await deleteEmployee({ params: { id: 'e1' }, query: {}, user: ADMIN }, res);
+  assert.equal(res.statusCode, 409);
+  assert.match(res.body.message, /administrator login/);
+  assert.equal(c.removed, 0);
+});
+
+test('deleteEmployee: HR cannot remove a manager-role login (Settings → Users rule)', async (t) => {
+  t.after(restore);
+  const c = deleteSetup({ emp: { status: 'inactive' }, logins: [{ ...offLogin, role: 'manager' }] });
+  const res = mockRes();
+  await deleteEmployee({ params: { id: 'e1' }, query: {}, user: HR }, res);
+  assert.equal(res.statusCode, 409);
+  assert.equal(c.removed, 0);
+  assert.equal(c.usersDeleted, null);
 });
 
 const fakeEmployee = (over = {}) => ({

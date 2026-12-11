@@ -14,6 +14,9 @@ const jobPostSchema = new mongoose.Schema(
     openings: { type: Number, default: 1 },
     salaryRange: { type: String, default: '' },
     description: { type: String, default: '' },
+    // Interview rounds for this post, in order (2026-12-03). Empty = the
+    // default three (utils/interviewRounds.js).
+    interviewRounds: { type: [String], default: undefined },
     status: { type: String, enum: JOBPOST_STATUSES, default: 'open' },
     metaPostId: { type: String, default: null },
     linkedinPostId: { type: String, default: null },
