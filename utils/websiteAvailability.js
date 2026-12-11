@@ -49,7 +49,7 @@ export const isAllowedMonth = (month, todayIso) => {
   return diff >= 0 && diff <= MAX_MONTHS_AHEAD;
 };
 
-const holdHalves = (slot) => {
+export const holdHalves = (slot) => {
   const s = String(slot || '').toLowerCase();
   if (s.includes('full')) return ['morning', 'evening'];
   if (s.includes('morning')) return ['morning'];

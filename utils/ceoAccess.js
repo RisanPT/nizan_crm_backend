@@ -46,6 +46,7 @@ const DENY = [
   /^\/api\/backup(\/|$)/,
   /^\/api\/roles(\/|$)/,
   /^\/api\/meta\/webhook(\/|$)/, // Meta's own call (no login); a person never needs it
+  /^\/api\/agent-(bot-clients|audit)(\/|$)/, // the AI bots' service logins, and the agents' audit log (admin and manager only)
   // routes that carry pay although their name does not say so (found by looking at what each response holds):
   /^\/api\/audit(\/|$)/, // the audit log keeps every salary change as from → to
   /^\/api\/employees\/[^/]+\/increments(\/|$)/, // previous and new salary
@@ -136,12 +137,14 @@ export const scrubPayText = (value) => {
 export const LEADERSHIP_DENIED_MOUNTS = [
   '/api/salaries', '/api/hra', '/api/compensation', '/api/bank-accounts', '/api/employee-documents', '/api/letters',
   '/api/backup', '/api/roles', '/api/audit', '/api/meta/webhook',
+  '/api/agent-bot-clients', '/api/agent-audit', // the AI bots' service logins (admin only); the agents' audit log (admin and manager)
 ];
 
 // Readable (the guard still refuses every write except the decisions below, and strips or scrubs pay where a response carries it).
 // Some of these have sub-routes on the deny list above: /api/accounting (journal, ledger), /api/employees (increments, and pay
 // fields on every record), /api/offboarding (settlement), /api/recruitment (offers), /api/timebox (payroll).
 export const LEADERSHIP_READ_OK_MOUNTS = [
+  '/api/agent-alerts', '/api/agent-settings', '/api/bot', // /api/bot is the bot's own login, never a staff session
   '/api', '/api/account-reports', '/api/accounting', '/api/addon-services', '/api/admin-expenses', '/api/app-clients',
   '/api/allocation', '/api/approvals', '/api/artist-payouts', '/api/artist-teams', '/api/assets', '/api/associate-works', '/api/attendances', '/api/auth', '/api/blocked-dates',
   '/api/booking-advances', '/api/bookings', '/api/budgets', '/api/cash-transactions', '/api/ceo', '/api/chat', '/api/client',
