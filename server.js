@@ -119,6 +119,15 @@ import salesTargetRoutes from './routes/salesTargetRoutes.js';
 import enquiryCountRoutes from './routes/enquiryCountRoutes.js';
 import goalRoutes from './routes/goalRoutes.js';
 import slotRoutes from './routes/slotRoutes.js';
+import agentSettingsRoutes from './routes/agentSettingsRoutes.js';
+import agentAuditRoutes from './routes/agentAuditRoutes.js';
+import agentAlertRoutes from './routes/agentAlertRoutes.js';
+import agentBotClientRoutes from './routes/agentBotClientRoutes.js';
+import botRoutes from './routes/botRoutes.js';
+import agentHandoverRoutes from './routes/agentHandoverRoutes.js';
+import agentConversationRoutes from './routes/agentConversationRoutes.js';
+import agentMessageRoutes from './routes/agentMessageRoutes.js';
+import agentLeadRoutes from './routes/agentLeadRoutes.js';
 import ceoRoutes from './routes/ceoRoutes.js';
 import decisionRoutes, { policyRouter as decisionPolicyRoutes } from './routes/decisionRoutes.js';
 import monthlyObjectiveRoutes from './routes/monthlyObjectiveRoutes.js';
@@ -253,6 +262,8 @@ app.use(
     // + the "assign anyway" confirmations the app repeats a booking save with (fleet and artist clash guards) — without them a
     // browser's preflight refuses the retry, so "assign anyway" never reached the server from the web app
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Confirm-Fleet-Conflict', 'X-Confirm-Artist-Conflict'],
+    // A browser app can only read Retry-After (the 429 of the bot API and the console) when it is exposed.
+    exposedHeaders: ['Retry-After'],
   })
 );
 app.options('*', cors());
@@ -371,6 +382,15 @@ app.use('/api/sales-targets', salesTargetRoutes); // Monthly salesperson targets
 app.use('/api/enquiry-counts', enquiryCountRoutes); // Manual daily enquiry counts (verification vs saved leads)
 app.use('/api/goals', goalRoutes); // Company day / week / month goals + day-wise report
 app.use('/api/slots', slotRoutes);                // Day-wise booking slot capacity
+app.use('/api/agent-settings', agentSettingsRoutes); // AI agents: booking window, quote validity, lock, modes, admin stop (admin writes)
+app.use('/api/agent-audit', agentAuditRoutes); // AI agents: append-only audit log (admin, manager; read only)
+app.use('/api/agent-alerts', agentAlertRoutes); // AI agents: alerts for staff (acknowledge, resolve with a note)
+app.use('/api/agent-bot-clients', agentBotClientRoutes); // AI agents: bot service logins (admin; secret shown once)
+app.use('/api/agent-handovers', agentHandoverRoutes); // AI agents: leads handed to a person (assign, take over, return to AI, resolve)
+app.use('/api/agent-conversations', agentConversationRoutes); // AI agents: conversations and staff notes (names masked per role)
+app.use('/api/agent-messages', agentMessageRoutes); // AI agents: approve / edit / reject a draft (status only; nothing is ever sent)
+app.use('/api/agent-leads', agentLeadRoutes); // AI agents: reason for not booking (set, report)
+app.use('/api/bot', botRoutes); // AI bot API: login, leads/upsert, availability (read only), alerts; own token type, rate limited
 app.use('/api/monthly-objectives', monthlyObjectiveRoutes); // Company Projects → Monthly objectives per department
 app.use('/api/ceo', ceoRoutes);                  // CEO home: decisions inbox + watch list
 app.use('/api/decisions', decisionRoutes);        // CEO / Executive Director desk: what waits for them, deciding
