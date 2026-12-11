@@ -8,7 +8,8 @@ import {
   updateBooking,
   deleteBooking,
 } from '../controllers/bookingController.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { protect, attachRolePermissions } from '../middleware/authMiddleware.js';
+import { getPostConsent, putPostConsent } from '../controllers/postConsentController.js';
 import { getSalesExcludedCreatorsHandler } from '../utils/salesRules.js';
 import { getBookingMap } from '../controllers/bookingMapController.js';
 import { getNextWorkHints, getMyWorks } from '../controllers/artistDayController.js';
@@ -35,6 +36,8 @@ router.get('/my-works', getMyWorks);
 // An artist put on a NEW booking who is already on another work then, on leave, or out of slots needs one too (artistAssignmentGuard).
 router.route('/').get(getBookings).post(fleetAssignmentGuard, artistAssignmentGuard, createBooking);
 // A salesperson changes a booking's artists only at booking time (artistEditPermission) — after that, CRM / the Artist Head.
+// "Client OK to post": may we post the bride's photos / videos (controllers/postConsentController.js)
+router.route('/:id/post-consent').get(attachRolePermissions, getPostConsent).put(attachRolePermissions, putPostConsent);
 router.route('/:id').get(getBookingById).put(artistEditPermission, fleetAssignmentGuard, artistAssignmentGuard, updateBooking).delete(deleteBooking);
 
 export default router;

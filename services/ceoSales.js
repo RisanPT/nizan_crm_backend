@@ -4,8 +4,10 @@
 import mongoose from 'mongoose';
 import Lead from '../models/Lead.js';
 import Booking from '../models/Booking.js';
+import MonthlyTarget from '../models/MonthlyTarget.js';
+import SalesTarget from '../models/SalesTarget.js';
 import { makeCountsTowardSales } from '../utils/salesRules.js';
-import { addDays, istEnd, istStart, todayIst } from '../utils/istDate.js';
+import { addDays, istEnd, istStart, istWeekStart, todayIst } from '../utils/istDate.js';
 import { leadDay } from '../utils/marketingLeadStages.js';
 import { AUTO_ORIGINS, META_LEAD_BY, isAutoLead, responseOf, responseStats } from '../utils/leadResponse.js';
 import { firstActivities, loadResponseSettings } from './leadResponse.js';
@@ -14,16 +16,20 @@ import {
   bookingMatches,
   byRegionOf,
   bySourceOf,
+  chartBuckets,
   countBy,
   eventDaysByMonth,
   filterOptionsOf,
   funnelOf,
+  insightsOf,
   isFiltered,
   leadMatches,
   leadTimeOf,
   monthAfter,
   overviewPeriod,
+  periodPhraseOf,
   placeOfLead,
+  salesSummaryOf,
   salesTotals,
   teamOf,
   waitingQueue,
@@ -194,3 +200,49 @@ export const loadCeoSalesOptions = async () => {
   const leads = await leadsBetween(addDays(today, -365), today);
   return filterOptionsOf(leads, await userNames(leads.map((l) => idOf(l.assignedTo))));
 };
+
+/**
+ * The month's sales target (₹) for IST month 'YYYY-MM': the CEO's monthly revenue target (Monthly Targets), else the salespeople's
+ * monthly targets added up (Sales Targets) — 0 when neither is set.
+ */
+export const monthTarget = async (ym) => {
+  const year = Number(ym.slice(0, 4));
+  const month = Number(ym.slice(5, 7));
+  const plan = await MonthlyTarget.findOne({ year, month }).select('revenueTarget').lean();
+  if (Number(plan?.revenueTarget) > 0) return Number(plan.revenueTarget);
+  const rows = await SalesTarget.find({ year, month }).select('salesTarget').lean();
+  return rows.reduce((t, r) => t + (Number(r.salesTarget) || 0), 0);
+};
+
+/**
+ * The Overview after the user's mockup (2026-12-08): leads today, leads / conversions / revenue in the [period] against the one
+ * before, the chart's columns (weeks of a month, days of a week…), revenue today / this week / this month, the four lead sources,
+ * the month's target and a few sentences — all narrowed by the CEO's [filter]. The month's target is the company's, so it is left
+ * out while a filter is on.
+ */
+export const loadCeoSalesSummary = async ({ now = new Date(), filter = null, period = null } = {}) => {
+  const today = todayIst();
+  const p = period ?? overviewPeriod({ period: 'month' }, today);
+  const buckets = chartBuckets(p, today);
+  const from = [p.prevFrom, buckets[0]?.from ?? p.from, addDays(istWeekStart(today), -7), `${monthAfter(today, -1)}-01`, addDays(today, -1)].sort()[0];
+  const filtered = isFiltered(filter);
+  const monthly = p.key === 'month' || p.key === 'last_month';
+  const [allLeads, bookings, counts, target] = await Promise.all([
+    leadsBetween(from, today),
+    bookingsMade(from, today).then((b) => filterBookings(b, filter)),
+    makeCountsTowardSales(),
+    monthly && !filtered ? monthTarget(p.from.slice(0, 7)) : 0,
+  ]);
+  const leads = allLeads.filter((l) => leadMatches(filter, l));
+  const summary = salesSummaryOf({ leads, bookings, p, buckets, today, counts, target });
+  return {
+    today,
+    asOf: now.toISOString(),
+    filtered,
+    period: { key: p.key, from: p.from, to: p.to, prevFrom: p.prevFrom, prevTo: p.prevTo, label: p.label, prevLabel: p.prevLabel },
+    chart: { from: buckets[0]?.from ?? p.from, to: buckets[buckets.length - 1]?.to ?? p.to },
+    ...summary,
+    insights: insightsOf({ kpis: summary.kpis, prevLabel: p.prevLabel, periodPhrase: periodPhraseOf(p.key), target: summary.target, sources: summary.sources }),
+  };
+};
+

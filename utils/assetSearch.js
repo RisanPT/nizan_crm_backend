@@ -105,6 +105,9 @@ export const parseAssetSearch = (query = {}) => {
     usable: yes(query.usable),
     final: yes(query.final),
     untagged: yes(query.untagged),
+    // celebrity work: items of shoots that name a celebrity (any, or the ones asked — Portfolio Management → Celebrities)
+    celebrity: yes(query.celebrity),
+    celebrityIds: ids(query.celebrityId),
     // the work behind the item (services/workQuality.js): an artist on it (employee id, or "n:name"), the client's review of it
     artist: listOf(query.artist).map(String).filter((k) => mongoose.isValidObjectId(k) || /^n:.+/.test(k)),
     review: listOf(query.review).filter((v) => REVIEW_FILTERS.includes(v)),

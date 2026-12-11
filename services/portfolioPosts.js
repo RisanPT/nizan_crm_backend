@@ -7,17 +7,29 @@ import PortfolioItem from '../models/PortfolioItem.js';
 
 const union = (match) => ({ $unionWith: { coll: PortfolioItem.collection.collectionName, pipeline: [{ $match: match }, { $addFields: { source: 'dropbox' } }] } });
 
+// an Instagram post that IS a Dropbox video of the gallery (Marketing posted it — services/readyToPost.js) is left out: the video
+// stands for it, so the work is not there twice
+const notPostedCopy = (match) => ({ $match: { $and: [match, { dropboxItemId: null }] } });
+
 /** The pipeline's start: both kinds ('' — the default), only the Instagram posts, or only the Dropbox works. */
 const start = (match, source = '') => {
   if (source === 'dropbox') return { model: PortfolioItem, head: [{ $match: match }, { $addFields: { source: 'dropbox' } }] };
-  if (source === 'instagram') return { model: ContentItem, head: [{ $match: match }] };
-  return { model: ContentItem, head: [{ $match: match }, union(match)] };
+  if (source === 'instagram') return { model: ContentItem, head: [notPostedCopy(match)] };
+  return { model: ContentItem, head: [notPostedCopy(match), union(match)] };
 };
 
 /** The works matching [match] (ids already ObjectIds — an aggregate does not cast), newest first unless [sort] says otherwise. */
-export const findPortfolioPosts = (match, { source = '', sort = { publishedDate: -1, _id: -1 }, skip = 0, limit = 300, project = null } = {}) => {
+// [addFields] = fields worked out before the sort (Reels sorts on "when it went live, else when it was added")
+export const findPortfolioPosts = (match, { source = '', sort = { publishedDate: -1, _id: -1 }, skip = 0, limit = 300, project = null, addFields = null } = {}) => {
   const { model, head } = start(match, source);
-  return model.aggregate([...head, { $sort: sort }, ...(skip ? [{ $skip: skip }] : []), { $limit: limit }, ...(project ? [{ $project: project }] : [])]);
+  return model.aggregate([
+    ...head,
+    ...(addFields ? [{ $addFields: addFields }] : []),
+    { $sort: sort },
+    ...(skip ? [{ $skip: skip }] : []),
+    { $limit: limit },
+    ...(project ? [{ $project: project }] : []),
+  ]);
 };
 
 export const countPortfolioPosts = async (match, { source = '' } = {}) => {

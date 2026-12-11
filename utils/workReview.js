@@ -75,8 +75,12 @@ const roleOf = (s) => (s?.roleType === 'lead' ? 'Lead Artist' : s?.roleType === 
 /** A person's key: their employee id, else their name ("n:sana k") for records from before ids were kept. */
 export const artistKey = (id, name) => (id ? String(id) : `n:${String(name ?? '').trim().toLowerCase()}`);
 
-/** Adds one person to [team] (deduped by id, else by name; a Lead Artist role wins). */
-const addMember = (team, { id = '', name = '', role = 'Team member' }) => {
+/**
+ * Adds one person to [team] (deduped by id, else by name; a Lead Artist role wins). [roleType] (lead / assistant) and [hints] (the role
+ * typed on the work, her specialisation, her works — what utils/workParts.js reads for the part she did) are kept, merged across the
+ * booking and its packages.
+ */
+const addMember = (team, { id = '', name = '', role = 'Team member', roleType = '', hints = [] }) => {
   const n = String(name ?? '').trim();
   if (!id && !n) return;
   const same = team.find((m) => (id && m.id === id) || (n && m.name.toLowerCase() === n.toLowerCase()));
@@ -87,10 +91,14 @@ const addMember = (team, { id = '', name = '', role = 'Team member' }) => {
     }
     if (!same.name && n) same.name = n;
     if (role === 'Lead Artist') same.role = role;
+    if (roleType === 'lead' || !same.roleType) same.roleType = roleType || same.roleType;
+    // the typed role of a package ("Hair") beats a generic one ("Assistant") kept first
+    if (hints[0] && (!same.hints?.[0] || /^(assistant|associate|lead artist|team member)$/i.test(same.hints[0]))) same.hints = hints;
     return;
   }
-  team.push({ key: artistKey(id, n), id, name: n, role });
+  team.push({ key: artistKey(id, n), id, name: n, role, roleType, hints });
 };
+const hintsOf = (s) => [String(s?.role ?? '').trim(), String(s?.specialization ?? '').trim(), ...(s?.works ?? []).map((w) => String(w ?? '').trim())];
 
 const leadFirst = (team) => team.sort((a, b) => (a.role === 'Lead Artist' ? 0 : 1) - (b.role === 'Lead Artist' ? 0 : 1));
 
@@ -98,7 +106,7 @@ const leadFirst = (team) => team.sort((a, b) => (a.role === 'Lead Artist' ? 0 : 
 export const teamOfBooking = (booking) => {
   const team = [];
   const add = (list) => {
-    for (const s of list ?? []) if (s && s.roleType !== 'driver') addMember(team, { id: s.employeeId ? idOf(s.employeeId) : '', name: s.artistName, role: roleOf(s) });
+    for (const s of list ?? []) if (s && s.roleType !== 'driver') addMember(team, { id: s.employeeId ? idOf(s.employeeId) : '', name: s.artistName, role: roleOf(s), roleType: s.roleType ?? '', hints: hintsOf(s) });
   };
   add(booking?.assignedStaff);
   for (const it of booking?.bookingItems ?? []) add(it?.assignedStaff);

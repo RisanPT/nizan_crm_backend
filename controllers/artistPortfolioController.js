@@ -3,7 +3,8 @@
 //   The ARTIST (and assistant — role `artist` with an Employee): her works (finished = the Team N posts credited to her; raw = the
 //   work's Dropbox folder; the client's review), photos from her phone into the work's Dropbox, colleagues' finished work (never the
 //   client), her reviews, and reviewing colleagues' posts (never her own work).
-//   The ARTIST HEAD (and the Creative Director, management): the works waiting for the head's review, and one artist's reviews.
+//   The ARTIST HEAD (and the Creative Director, management): the works waiting for the head's review, and one artist's reviews — and
+//   rejecting an artist's work for the portfolio (utils/portfolioRejection.js): she is told why, sends it again, it is accepted.
 import asyncHandler from 'express-async-handler';
 import mongoose from 'mongoose';
 import Booking from '../models/Booking.js';
@@ -12,8 +13,12 @@ import Review from '../models/Review.js';
 import User from '../models/User.js';
 import WorkFootage from '../models/WorkFootage.js';
 import ArtistWorkReview from '../models/ArtistWorkReview.js';
+import PortfolioRejection from '../models/PortfolioRejection.js';
+import PortfolioItem from '../models/PortfolioItem.js';
+import { sentBackView } from '../utils/portfolioSubmission.js';
 import { isPortfolioArtist, isWorkArtist, canHeadReview, canOpenPortfolio, mayManageGallery, isGalleryViewer } from '../utils/portfolioAccess.js';
 import { monthDays, myWorkDays, othersFilter, othersPostView, myPostView, isPortfolioWork, artistSafeReview, filterFacets, OTHERS_PAGE_SIZE, GALLERY_SOURCES } from '../utils/artistPortfolio.js';
+import { PARTS } from '../utils/workParts.js';
 import { cleanReviewInput, peerReviewRefusal, headReviewRefusal, reviewOut, areaAverages, visibleReviews } from '../utils/workReviewRules.js';
 import { parseInstagramHandle } from '../utils/instagramHandle.js';
 import { reviewView, workScore, teamOfBooking } from '../utils/workReview.js';
@@ -25,10 +30,12 @@ import { myWorks, headerOf, rawFilesOf, workLabels, clientReviewsFilter, dayRang
 import { creditQuietly, captionFilter } from '../services/postCredit.js';
 import { aggregatePortfolioPosts, countPortfolioPosts, findPortfolioPost, findPortfolioPosts } from '../services/portfolioPosts.js';
 import { canEnterCreative } from './contentController.js';
+import { panelReviewsOf } from '../services/reelReview.js';
 import { syncWorkFolder, footageRecordFor } from './workFootageController.js';
 import { dropboxEnabled, dropboxRoot, DropboxProblem, ensureFolder, listFolder, uploadFile } from '../services/dropbox.js';
 import { footageFolderPath } from '../utils/workFootage.js';
-import { notify, NOTIFICATION_TYPES } from '../utils/notify.js';
+import { notify, NOTIFICATION_TYPES, getUserIdsByRoles } from '../utils/notify.js';
+import { cleanRejection, cleanNote, checkDecision, resubmitRefusal, rejectionView, reasonsText, hideRejectedFilter, isRejectedPost, OPEN_REJECTION_STATES } from '../utils/portfolioRejection.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const bad = (res, message, status = 400) => {
@@ -110,8 +117,9 @@ export const getMyPosts = asyncHandler(async (req, res) => {
   const me = artistOnly(req, res);
   const q = { artistIds: oid(me), status: 'published' };
   if (req.query.month) q.publishedDate = monthRange(monthOf(req, res).month);
-  const posts = await findPortfolioPosts(q, { limit: 300 });
-  res.json({ posts: posts.map(myPostView) });
+  const [posts, emp] = await Promise.all([findPortfolioPosts(q, { limit: 300 }), Employee.findById(me).select('skills').lean()]);
+  const as = { me, skills: new Map([[me, emp?.skills ?? []]]) };
+  res.json({ posts: posts.map((p) => myPostView(p, as)) });
 });
 
 // @route GET /api/artist-portfolio/works/:bookingId — one of her works, all its days
@@ -179,7 +187,49 @@ export const uploadMyPhotos = asyncHandler(async (req, res) => {
   res.status(201).json({ added: files.length, day });
 });
 
+// @route POST /api/artist-portfolio/works/:bookingId/resubmit { note } — she sends her rejected work again: after adding better photos
+// (or a link) to the work, or saying what she changed. It goes back to the Artist Head's queue; the heads are told.
+export const resubmitMyWork = asyncHandler(async (req, res) => {
+  const me = artistOnly(req, res);
+  const booking = await myBooking(req, res, me);
+  const current = await PortfolioRejection.findOne({ bookingId: booking._id, artistId: oid(me) }).lean();
+  // new files in the work's Dropbox folder (her photos sync it) or a link handed in since it was rejected
+  const changedSince = !!current?.rejectedAt && !!(await WorkFootage.exists({ bookingId: booking._id, updatedAt: { $gt: current.rejectedAt } }));
+  const refusal = resubmitRefusal({ current, changedSince, note: req.body?.note ?? '' });
+  if (refusal) bad(res, refusal.message, refusal.status);
+  const note = String(req.body?.note ?? '').trim();
+  const now = new Date();
+  const saved = await PortfolioRejection.findOneAndUpdate(
+    { _id: current._id, state: 'rejected' },
+    {
+      $set: { state: 'resubmitted', resubmittedAt: now, resubmitNote: note },
+      $push: { history: { $each: [{ at: now, action: 'resubmitted', byUser: req.user._id, byName: req.user.name ?? '', note }], $slice: -50 } },
+    },
+    { new: true },
+  ).lean();
+  if (!saved) bad(res, 'This work changed meanwhile — open it again.', 409);
+  try {
+    // the one who rejected it, and the Artist Heads
+    const heads = (await getUserIdsByRoles(['artist_head'])).map(String);
+    await notify({
+      recipients: [...new Set([...(saved.rejectedBy ? [String(saved.rejectedBy)] : []), ...heads])],
+      type: NOTIFICATION_TYPES.ARTIST_WORK_RESUBMITTED,
+      title: 'Work sent again',
+      body: `${req.user.name || 'An artist'} sent her work${booking.customerName ? ` for ${booking.customerName}` : ''} again${note ? `: "${note}"` : ''}. Check it in Review Work.`,
+      link: '/artist-head/reviews',
+      createdBy: req.user._id,
+      excludeUserId: req.user._id,
+    });
+  } catch (e) {
+    console.error('[portfolio] could not tell the heads about a work sent again:', e?.message ?? e);
+  }
+  res.json({ rejection: rejectionView(saved) });
+});
+
 // ── other artists ───────────────────────────────────────────────────────────
+
+/** The works rejected and not yet accepted again ({ bookingId, artistId } — as ObjectIds, for a query). */
+const openRejections = () => PortfolioRejection.find({ state: { $in: OPEN_REJECTION_STATES } }).select('bookingId artistId').limit(5000).lean();
 
 // @route GET /api/artist-portfolio/others?artist=&look=&district=&month=&page= — colleagues' finished work (never the client)
 export const getOthers = asyncHandler(async (req, res) => {
@@ -196,32 +246,95 @@ export const getOthers = asyncHandler(async (req, res) => {
   if (month && !monthDays(month)) bad(res, 'Choose a month (YYYY-MM).');
   const work = wide ? String(req.query.work ?? '').trim() : '';
   if (work) validId(res, work, 'That work');
+  const part = String(req.query.part ?? '').trim();
+  if (part && !PARTS.includes(part)) bad(res, 'Choose Makeup, Hair or Saree draping.');
   const page = Math.max(1, Math.min(200, Number.parseInt(req.query.page, 10) || 1));
-  const filter = othersFilter({ me, artist, look: String(req.query.look ?? ''), district: String(req.query.district ?? ''), month, work }, { oid, monthRange });
+  const shown = othersFilter({ me, artist, look: String(req.query.look ?? ''), district: String(req.query.district ?? ''), month, work, part }, { oid, monthRange });
+  // a rejected work is out of the portfolio for everyone but the reviewers above the artists (who see it, marked)
+  const open = await openRejections();
+  const seesRejected = canHeadReview(req.user) || mayManageGallery(req.user);
+  const hide = seesRejected ? null : hideRejectedFilter(open);
+  const filter = hide ? { $and: [shown, hide] } : shown;
   const [total, posts] = await Promise.all([
     countPortfolioPosts(filter, { source }),
     findPortfolioPosts(filter, {
       source,
       skip: (page - 1) * OTHERS_PAGE_SIZE,
       limit: OTHERS_PAGE_SIZE,
-      project: { contentType: 1, mediaType: 1, permalink: 1, thumbUrl: 1, igPictureUrl: 1, portfolioThumbUrl: 1, publishedDate: 1, scheduledDate: 1, metrics: 1, workTags: 1, artistIds: 1, source: 1, fileName: 1, bookingId: 1, title: 1, workDay: 1 },
+      project: { contentType: 1, mediaType: 1, permalink: 1, thumbUrl: 1, igPictureUrl: 1, portfolioThumbUrl: 1, publishedDate: 1, scheduledDate: 1, metrics: 1, workTags: 1, artistIds: 1, credits: 1, source: 1, fileName: 1, bookingId: 1, title: 1, workDay: 1, 'post.state': 1, 'post.permalink': 1 },
     }),
   ]);
   const ids = [...new Set(posts.flatMap((p) => (p.artistIds ?? []).map(idOf)))];
   // the brides — the gallery's own view only
   const bookingIds = wide ? [...new Set(posts.map((p) => idOf(p.bookingId)).filter((id) => mongoose.isValidObjectId(id)))] : [];
   const [people, mine, brides] = await Promise.all([
-    ids.length ? Employee.find({ _id: { $in: ids } }).select('name').lean() : [],
+    ids.length ? Employee.find({ _id: { $in: ids } }).select('name skills').lean() : [],
     posts.length ? ArtistWorkReview.find({ kind: 'peer', byUser: req.user._id, postId: { $in: posts.map((p) => p._id) } }).select('postId artistId ratings.overall').lean() : [],
     bookingIds.length ? Booking.find({ _id: { $in: bookingIds } }).select('customerName').lean() : [],
   ]);
   const names = new Map(people.map((e) => [idOf(e), e.name]));
+  const skills = new Map(people.map((e) => [idOf(e), e.skills ?? []]));
   const clients = new Map(brides.map((b) => [idOf(b), String(b.customerName ?? '').trim()]));
   res.json({
     page,
     pageSize: OTHERS_PAGE_SIZE,
     total,
-    posts: posts.map((p) => othersPostView(p, names, { withWork: wide, clients, myReviews: mine.filter((r) => idOf(r.postId) === idOf(p)).map((r) => ({ artistId: idOf(r.artistId), overall: r.ratings?.overall ?? null })) })),
+    posts: posts.map((p) => ({
+      ...othersPostView(p, names, { withWork: wide, clients, skills, myReviews: mine.filter((r) => idOf(r.postId) === idOf(p)).map((r) => ({ artistId: idOf(r.artistId), overall: r.ratings?.overall ?? null })) }),
+      ...(seesRejected && isRejectedPost(p, open) ? { rejected: true } : {}),
+    })),
+  });
+});
+
+// @route GET /api/artist-portfolio/reels?page= — the artist login's first screen (the user, 2026-12-09): every artist's finished
+// VIDEOS, full screen one after another, the LAST UPLOADED FIRST (when it was added to the gallery — not the work's day). Her own and
+// her colleagues' alike (`mine` marks hers), each as Other Artists shows it: never the bride, the booking or the file's own name.
+// Only the Dropbox videos (the player cannot play an Instagram post or a photo); a work under an open rejection is left out for everyone.
+// "Last uploaded" = when it went into the gallery (liveAt — an approved new version comes back to the top), else (older ones, which
+// have none) when it was added.
+// An artist's page 1 STARTS with her own videos the Creative Director sent back to her (locked: blurred, with why, till a new version
+// is approved — utils/portfolioSubmission.js); nobody else ever gets them.
+export const REELS_PAGE_SIZE = 12;
+export const MAX_LOCKED_REELS = 10;
+export const getReels = asyncHandler(async (req, res) => {
+  await galleryOnly(req, res);
+  const me = isPortfolioArtist(req.user) ? idOf(req.user.employeeId) : '';
+  const page = Math.max(1, Math.min(200, Number.parseInt(req.query.page, 10) || 1));
+  const shown = { status: 'published', mediaType: 'video', 'artistIds.0': { $exists: true } };
+  const hide = hideRejectedFilter(await openRejections());
+  const posts = await findPortfolioPosts(hide ? { $and: [shown, hide] } : shown, {
+    source: 'dropbox',
+    addFields: { reelAt: { $ifNull: ['$liveAt', '$createdAt'] } },
+    sort: { reelAt: -1, _id: -1 },
+    skip: (page - 1) * REELS_PAGE_SIZE,
+    limit: REELS_PAGE_SIZE + 1, // one more: is there a next page
+    project: { contentType: 1, mediaType: 1, permalink: 1, thumbUrl: 1, portfolioThumbUrl: 1, publishedDate: 1, workTags: 1, artistIds: 1, credits: 1, source: 1, 'post.state': 1, 'post.permalink': 1 },
+  });
+  const hasMore = posts.length > REELS_PAGE_SIZE;
+  const list = posts.slice(0, REELS_PAGE_SIZE);
+  const locked =
+    me && page === 1
+      ? await PortfolioItem.find({ status: 'returned', mediaType: 'video', artistIds: oid(me) }).sort({ 'sentBack.at': -1, _id: -1 }).limit(MAX_LOCKED_REELS).lean()
+      : [];
+  const ids = [...new Set([...list, ...locked].flatMap((p) => (p.artistIds ?? []).map(idOf)))];
+  const people = ids.length ? await Employee.find({ _id: { $in: ids } }).select('name skills').lean() : [];
+  const names = new Map(people.map((e) => [idOf(e), e.name]));
+  const skills = new Map(people.map((e) => [idOf(e), e.skills ?? []]));
+  res.json({
+    page,
+    pageSize: REELS_PAGE_SIZE,
+    hasMore,
+    posts: [
+      ...locked.map((p) => {
+        const { fileName, ...view } = othersPostView({ ...p, source: 'dropbox' }, names, { skills });
+        // hers: the work and the day, for her new version
+        return { ...view, mine: true, locked: true, version: p.version ?? 1, title: p.title ?? '', bookingId: idOf(p.bookingId), workDay: p.workDay || '', sentBack: sentBackView(p.sentBack) };
+      }),
+      ...list.map((p) => {
+        const { fileName, ...view } = othersPostView(p, names, { skills }); // never the file's own name: it may carry the bride's
+        return { ...view, mine: Boolean(me) && (p.artistIds ?? []).some((a) => idOf(a) === me) };
+      }),
+    ],
   });
 });
 
@@ -230,21 +343,23 @@ export const getOthers = asyncHandler(async (req, res) => {
 export const getFilters = asyncHandler(async (req, res) => {
   await galleryOnly(req, res);
   const match = { status: 'published', 'artistIds.0': { $exists: true } };
-  const [tags, months] = await Promise.all([
+  const [tags, parts, months] = await Promise.all([
     aggregatePortfolioPosts(match, [{ $unwind: '$workTags' }, { $group: { _id: '$workTags', n: { $sum: 1 } } }, { $sort: { n: -1 } }, { $limit: 300 }]),
+    // how many works have each part credited (a work counted once per part)
+    aggregatePortfolioPosts(match, [{ $unwind: '$credits' }, { $group: { _id: { w: '$_id', part: '$credits.part' } } }, { $group: { _id: '$_id.part', n: { $sum: 1 } } }]),
     aggregatePortfolioPosts(match, [{ $match: { publishedDate: { $ne: null } } }, { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$publishedDate', timezone: 'Asia/Kolkata' } }, n: { $sum: 1 } } }, { $sort: { _id: -1 } }, { $limit: 36 }]),
   ]);
-  res.json(filterFacets(tags, months));
+  res.json(filterFacets(tags, months, parts));
 });
 
 export const getArtists = asyncHandler(async (req, res) => {
   await galleryOnly(req, res);
   const [people, counts] = await Promise.all([
-    Employee.find({ artistRole: { $in: ['artist', 'assistant'] }, status: { $ne: 'inactive' } }).select('name profileImage instagram artistRole').sort({ name: 1 }).limit(500).lean(),
+    Employee.find({ artistRole: { $in: ['artist', 'assistant'] }, status: { $ne: 'inactive' } }).select('name profileImage instagram artistRole skills').sort({ name: 1 }).limit(500).lean(),
     aggregatePortfolioPosts({ status: 'published', 'artistIds.0': { $exists: true } }, [{ $unwind: '$artistIds' }, { $group: { _id: '$artistIds', n: { $sum: 1 } } }]),
   ]);
   const n = new Map(counts.map((c) => [idOf(c._id), c.n]));
-  res.json({ artists: people.map((e) => ({ id: idOf(e), name: e.name, photo: e.profileImage ?? '', instagram: e.instagram ?? '', artistRole: e.artistRole ?? '', posts: n.get(idOf(e)) ?? 0 })) });
+  res.json({ artists: people.map((e) => ({ id: idOf(e), name: e.name, photo: e.profileImage ?? '', instagram: e.instagram ?? '', artistRole: e.artistRole ?? '', skills: e.skills ?? [], posts: n.get(idOf(e)) ?? 0 })) });
 });
 
 // ── reviews ─────────────────────────────────────────────────────────────────
@@ -270,9 +385,13 @@ export const putPeerReview = asyncHandler(async (req, res) => {
   const me = artistOnly(req, res);
   validId(res, req.params.postId, 'That post');
   validId(res, req.params.artistId, 'That artist');
-  const post = await findPortfolioPost(req.params.postId, 'status artistIds');
+  const post = await findPortfolioPost(req.params.postId, 'status artistIds bookingId');
   const refusal = peerReviewRefusal({ post, employeeId: me, artistId: req.params.artistId });
   if (refusal) bad(res, refusal.message, refusal.status);
+  // out of the portfolio while any artist credited on it has her work of that booking rejected (nobody but the reviewers sees it)
+  if (post.bookingId && (await PortfolioRejection.exists({ bookingId: post.bookingId, artistId: { $in: (post.artistIds ?? []).map(oid) }, state: { $in: OPEN_REJECTION_STATES } }))) {
+    bad(res, 'This work was rejected and sent back to the artist — it is not open for reviews now.', 409);
+  }
   const v = cleanReviewInput(req.body);
   if (!v.ok) bad(res, v.message);
   const key = { kind: 'peer', byUser: req.user._id, artistId: oid(req.params.artistId), bookingId: null, postId: post._id };
@@ -294,14 +413,19 @@ const withLabels = async (reviews) => {
 // @route GET /api/artist-portfolio/reviews — her Reviews tab: the clients' and the head's (never what colleagues wrote of her)
 export const getMyReviews = asyncHandler(async (req, res) => {
   const me = artistOnly(req, res);
-  const [client, written] = await Promise.all([clientReviewsOf(me), ArtistWorkReview.find({ artistId: oid(me), kind: 'head' }).sort({ updatedAt: -1 }).limit(200).lean()]);
+  const [client, written, panel] = await Promise.all([
+    clientReviewsOf(me),
+    ArtistWorkReview.find({ artistId: oid(me), kind: 'head' }).sort({ updatedAt: -1 }).limit(200).lean(),
+    panelReviewsOf(me), // the review panel's — with each reviewer's full name (the user, 2026-12-09)
+  ]);
   const shown = visibleReviews(written, { viewer: req.user, artistId: me });
   const head = shown.filter((r) => r.kind === 'head');
   const scores = client.map((c) => c.score).filter((s) => s > 0);
   res.json({
     client,
     head: await withLabels(head),
-    averages: { client: scores.length ? Math.round((scores.reduce((t, s) => t + s, 0) / scores.length) * 10) / 10 : null, head: areaAverages(head) },
+    panel: panel.panel,
+    averages: { client: scores.length ? Math.round((scores.reduce((t, s) => t + s, 0) / scores.length) * 10) / 10 : null, head: areaAverages(head), panel: panel.average },
   });
 });
 
@@ -342,19 +466,100 @@ export const putHeadReview = asyncHandler(async (req, res) => {
   res.json(reviewOut(review));
 });
 
+/** Tell the artist [artistId] (her logins) about her work. */
+const tellArtistAbout = async (artistId, { type, title, body, createdBy }) => {
+  const users = await User.find({ employeeId: artistId, active: { $ne: false } }).select('_id').lean();
+  if (!users.length) return;
+  await notify({ recipients: users.map((u) => u._id), type, title, body, link: '/portfolio?tab=works', createdBy });
+};
+
+// @route PUT /api/artist-portfolio/head/works/:bookingId/rejection/:artistId { decision: 'reject', reasons[], note } | { decision:
+// 'accept', note } — the Artist Head (Creative Director, management) rejects one artist's work for the portfolio — never her own — or
+// accepts it again. She is told either way.
+export const putRejection = asyncHandler(async (req, res) => {
+  headOnly(req, res);
+  validId(res, req.params.bookingId);
+  validId(res, req.params.artistId, 'That artist');
+  const artistId = String(req.params.artistId);
+  if (idOf(req.user?.employeeId) && idOf(req.user.employeeId) === artistId) bad(res, 'You cannot reject or accept your own work.', 403);
+  const booking = await Booking.findById(req.params.bookingId).select(PORTFOLIO_BOOKING_FIELDS).lean();
+  if (!booking) bad(res, 'That work was not found.', 404);
+  const refusal = headReviewRefusal({ user: req.user, booking, artistId });
+  if (refusal) bad(res, refusal.message, refusal.status);
+  if (!isPortfolioWork(booking) || !eventDaysOf(booking).some((d) => d <= todayIst())) bad(res, 'That work is not in the portfolio (it has not happened yet, or it was cancelled or postponed).', 409);
+  const decision = String(req.body?.decision ?? '');
+  const current = await PortfolioRejection.findOne({ bookingId: booking._id, artistId: oid(artistId) }).lean();
+  const allowed = checkDecision({ current, decision });
+  if (!allowed.ok) bad(res, allowed.message, allowed.status);
+  const now = new Date();
+  const byName = req.user.name ?? '';
+  let saved = null;
+  if (decision === 'reject') {
+    const v = cleanRejection(req.body);
+    if (!v.ok) bad(res, v.message, v.status);
+    const { reasons, note } = v.value;
+    const entry = { at: now, action: 'rejected', byUser: req.user._id, byName, reasons, note };
+    const set = { state: 'rejected', reasons, note, rejectedAt: now, rejectedBy: req.user._id, rejectedByName: byName, resubmittedAt: null, resubmitNote: '', decidedAt: null, decidedByName: '' };
+    if (current) {
+      // only from the state it was read in: two heads at once do not both reject
+      saved = await PortfolioRejection.findOneAndUpdate({ _id: current._id, state: current.state }, { $set: set, $inc: { round: 1 }, $push: { history: { $each: [entry], $slice: -50 } } }, { new: true }).lean();
+    } else {
+      try {
+        saved = (await PortfolioRejection.create({ bookingId: booking._id, artistId: oid(artistId), ...set, round: 1, history: [entry] })).toObject();
+      } catch (e) {
+        if (e?.code !== 11000) throw e;
+      }
+    }
+    if (!saved) bad(res, 'Someone changed this work meanwhile — open it again.', 409);
+    try {
+      await tellArtistAbout(artistId, {
+        type: NOTIFICATION_TYPES.ARTIST_WORK_REJECTED,
+        title: 'Your work was rejected',
+        body: `${byName || 'The Artist Head'} rejected your work${booking.customerName ? ` for ${booking.customerName}` : ''}: ${reasonsText(reasons)}${note ? ` — "${note}"` : ''}. Add better photos and send it again from your portfolio.`,
+        createdBy: req.user._id,
+      });
+    } catch (e) {
+      console.error('[portfolio] could not tell the artist about the rejection:', e?.message ?? e);
+    }
+  } else {
+    const n = cleanNote(req.body?.note);
+    if (!n.ok) bad(res, n.message, n.status);
+    saved = await PortfolioRejection.findOneAndUpdate(
+      { _id: current._id, state: current.state },
+      { $set: { state: 'accepted', decidedAt: now, decidedByName: byName }, $push: { history: { $each: [{ at: now, action: 'accepted', byUser: req.user._id, byName, note: n.value }], $slice: -50 } } },
+      { new: true },
+    ).lean();
+    if (!saved) bad(res, 'Someone changed this work meanwhile — open it again.', 409);
+    try {
+      await tellArtistAbout(artistId, {
+        type: NOTIFICATION_TYPES.ARTIST_WORK_ACCEPTED,
+        title: 'Your work is back in the portfolio',
+        body: `${byName || 'The Artist Head'} accepted your work${booking.customerName ? ` for ${booking.customerName}` : ''}${n.value ? `: "${n.value}"` : ''}.`,
+        createdBy: req.user._id,
+      });
+    } catch (e) {
+      console.error('[portfolio] could not tell the artist about the acceptance:', e?.message ?? e);
+    }
+  }
+  res.json({ rejection: rejectionView(saved) });
+});
+
 // @route GET /api/artist-portfolio/head/queue?from&to — works waiting for the head's review (oldest first), with who still owes the
-// raw files
+// raw files — and, whatever their day, the works rejected and not yet accepted again (the ones sent again first)
 export const getHeadQueue = asyncHandler(async (req, res) => {
   headOnly(req, res);
   const today = todayIst();
   const to = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.to ?? '')) ? String(req.query.to) : today;
   const from = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.from ?? '')) ? String(req.query.from) : addDays(to, -14);
   if (to < from) bad(res, 'The end date is before the start date.');
+  const open = await PortfolioRejection.find({ state: { $in: OPEN_REJECTION_STATES } }).limit(2000).lean();
+  const openBookings = new Set(open.map((r) => idOf(r.bookingId)));
   const bookings = await Booking.find({
     $or: [
       { selectedDates: { $elemMatch: { $gte: from, $lte: `${to}￿` } } },
       { 'bookingItems.selectedDates': { $elemMatch: { $gte: from, $lte: `${to}￿` } } },
       { selectedDates: { $size: 0 }, bookingDate: dayRange(from, to) },
+      ...(openBookings.size ? [{ _id: { $in: [...openBookings].map(oid) } }] : []),
     ],
   })
     .select(PORTFOLIO_BOOKING_FIELDS)
@@ -362,9 +567,14 @@ export const getHeadQueue = asyncHandler(async (req, res) => {
     .lean();
   // a reviewer who is an artist herself (the Creative Director, an Artist Head on the team) never reviews her own work: she is left out
   const meId = idOf(req.user?.employeeId);
+  const daysOf = (b) => {
+    const inWindow = eventDaysOf(b).filter((d) => d >= from && d <= to && d <= today);
+    // a rejected work from before the window: its days so far
+    return inWindow.length || !openBookings.has(idOf(b)) ? inWindow : eventDaysOf(b).filter((d) => d <= today);
+  };
   const works = bookings
     .filter(isPortfolioWork)
-    .map((b) => ({ b, days: eventDaysOf(b).filter((d) => d >= from && d <= to && d <= today), team: teamOfBooking(b).filter((m) => m.id && m.id !== meId) }))
+    .map((b) => ({ b, days: daysOf(b), team: teamOfBooking(b).filter((m) => m.id && m.id !== meId) }))
     .filter((w) => w.days.length && w.team.length);
   const ids = works.map((w) => w.b._id);
   const [reviews, footage, posts] = await Promise.all([
@@ -385,12 +595,27 @@ export const getHeadQueue = asyncHandler(async (req, res) => {
           const r = mine.find((x) => x.kind === 'head' && idOf(x.artistId) === m.id);
           return r ? reviewOut(r) : null;
         })(),
+        rejection: rejectionView(open.find((r) => idOf(r.bookingId) === bid && idOf(r.artistId) === m.id) ?? null),
       }));
       const rawOwed = days.filter((d) => footageState(footage.find((f) => idOf(f.bookingId) === bid && f.day === d)) === 'waiting');
-      return { bookingId: bid, client: b.customerName ?? '', services: [b.service, ...(b.bookingItems ?? []).map((i) => i?.service)].filter(Boolean).slice(0, 3), place: b.district ?? '', days, artists, rawOwed, posts: postsBy.get(bid) ?? 0, waiting: artists.filter((a) => !a.headReview).length };
+      return {
+        bookingId: bid,
+        client: b.customerName ?? '',
+        services: [b.service, ...(b.bookingItems ?? []).map((i) => i?.service)].filter(Boolean).slice(0, 3),
+        place: b.district ?? '',
+        days,
+        artists,
+        rawOwed,
+        posts: postsBy.get(bid) ?? 0,
+        // to look at: no review from the head yet, or sent again after a rejection
+        waiting: artists.filter((a) => !a.headReview || a.rejection?.state === 'resubmitted').length,
+        resubmitted: artists.filter((a) => a.rejection?.state === 'resubmitted').length,
+        // rejected, waiting for the artist
+        rejected: artists.filter((a) => a.rejection?.state === 'rejected').length,
+      };
     })
-    .filter((w) => w.waiting > 0)
-    .sort((x, y) => (x.days[0] ?? '').localeCompare(y.days[0] ?? ''));
+    .filter((w) => w.waiting > 0 || w.rejected > 0)
+    .sort((x, y) => Number(y.resubmitted > 0) - Number(x.resubmitted > 0) || (x.days[0] ?? '').localeCompare(y.days[0] ?? ''));
   res.json({ from, to, items });
 });
 
@@ -400,7 +625,7 @@ export const getHeadArtist = asyncHandler(async (req, res) => {
   const artistId = validId(res, req.params.employeeId, 'That artist');
   const emp = await Employee.findById(artistId).select('name profileImage instagram artistRole').lean();
   if (!emp) bad(res, 'That artist was not found.', 404);
-  const [client, written] = await Promise.all([clientReviewsOf(artistId), ArtistWorkReview.find({ artistId: oid(artistId) }).sort({ updatedAt: -1 }).limit(300).lean()]);
+  const [client, written, panel] = await Promise.all([clientReviewsOf(artistId), ArtistWorkReview.find({ artistId: oid(artistId) }).sort({ updatedAt: -1 }).limit(300).lean(), panelReviewsOf(artistId)]);
   // her own page, opened by a reviewer who is an artist too: what colleagues wrote of her stays hidden from her, as for every artist
   const own = !!idOf(req.user?.employeeId) && idOf(req.user.employeeId) === String(artistId);
   const by = (k) => (own && k === 'peer' ? [] : written.filter((r) => r.kind === k));
@@ -410,7 +635,8 @@ export const getHeadArtist = asyncHandler(async (req, res) => {
     client,
     head: await withLabels(by('head')),
     peer: await withLabels(by('peer')),
-    averages: { client: scores.length ? Math.round((scores.reduce((t, s) => t + s, 0) / scores.length) * 10) / 10 : null, head: areaAverages(by('head')), peer: areaAverages(by('peer')) },
+    panel: panel.panel,
+    averages: { client: scores.length ? Math.round((scores.reduce((t, s) => t + s, 0) / scores.length) * 10) / 10 : null, head: areaAverages(by('head')), peer: areaAverages(by('peer')), panel: panel.average },
   });
 });
 

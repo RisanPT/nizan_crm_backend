@@ -10,6 +10,7 @@ import MarketingShoot from '../models/MarketingShoot.js';
 import ArtistWorkReview from '../models/ArtistWorkReview.js';
 import { workView, workTeam, reviewView, reviewFiltersOf, REVIEW_FILTERS, qualityByArtist, qualityTotals, worstFirst, artistKey } from '../utils/workReview.js';
 import { istStart, istEnd } from '../utils/istDate.js';
+import { panelStarsOf } from './reelReview.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const oid = (v) => new mongoose.Types.ObjectId(String(v));
@@ -198,6 +199,8 @@ export const teamReviewsOf = async (artistIds, from, to) => {
   const ids = [...new Set(artistIds.filter((x) => mongoose.isValidObjectId(x)).map(String))];
   if (!ids.length) return new Map();
   const rows = await ArtistWorkReview.find({ artistId: { $in: ids.map(oid) }, createdAt: { $gte: istStart(from), $lte: istEnd(to) } }).select('artistId kind ratings.overall').lean();
+  // the review panel's stars (each person's own part's), as the Artist Quality tab's "Panel ★" (services/reelReview.js)
+  const panel = await panelStarsOf(ids, istStart(from), istEnd(to));
   const out = new Map();
   for (const id of ids) {
     const mine = rows.filter((r) => idOf(r.artistId) === id);
@@ -205,7 +208,7 @@ export const teamReviewsOf = async (artistIds, from, to) => {
       const v = mine.filter((r) => r.kind === kind).map((r) => Number(r.ratings?.overall)).filter((x) => x >= 1 && x <= 5);
       return { avg: v.length ? Math.round((v.reduce((t, x) => t + x, 0) / v.length) * 10) / 10 : null, count: v.length };
     };
-    out.set(id, { head: of('head'), peer: of('peer') });
+    out.set(id, { head: of('head'), peer: of('peer'), panel: panel.get(id) ?? { avg: null, count: 0 } });
   }
   return out;
 };

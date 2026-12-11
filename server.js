@@ -57,7 +57,9 @@ import marketingSocialsRoutes from './routes/marketingSocialsRoutes.js';
 import creativeRoutes from './routes/creativeRoutes.js';
 import ceoBooksRoutes from './routes/ceoBooksRoutes.js';
 import financeHeadRoutes from './routes/financeHeadRoutes.js';
+import shootCostRoutes from './routes/shootCostRoutes.js';
 import artistPortfolioRoutes from './routes/artistPortfolioRoutes.js';
+import reelReviewRoutes from './routes/reelReviewRoutes.js';
 import marketingPortfolioRoutes from './routes/marketingPortfolioRoutes.js';
 import marketingLeadReportRoutes from './routes/marketingLeadReportRoutes.js';
 import marketingCampaignHubRoutes from './routes/marketingCampaignHubRoutes.js';
@@ -70,6 +72,7 @@ import { startMarketingReportScheduler } from './services/marketingReportSchedul
 import { seedMarketingMasterData } from './utils/seedMarketingMaster.js';
 import { startMarketingEodReminders } from './services/marketingEodReminders.js';
 import { startPortfolioReminders } from './services/portfolioReminders.js';
+import { startReelReviewSweep } from './services/reelReview.js';
 import { startReviewAutoSend } from './services/reviewAutoSend.js';
 import trialRoutes from './routes/trialRoutes.js';
 import consultationRoutes from './routes/consultationRoutes.js';
@@ -321,7 +324,9 @@ app.use('/api/work-footage', workFootageRoutes); // footage from works: the arti
 app.use('/api/marketing/socials', marketingSocialsRoutes); // Socials module: overview, calendar, assets, accounts, performance, reports
 app.use('/api/ceo-books', ceoBooksRoutes); // the CEO dashboard (Zoho-style books view) and its setup
 app.use('/api/finance-head', financeHeadRoutes); // the Finance Head dashboard (cards, revenue vs expenses, sales, receivables, departments)
+app.use('/api/shoot-costs', shootCostRoutes); // marketing shoot costs waiting for the Finance Head, and the decision
 app.use('/api/creative', creativeRoutes); // the Creative Director dashboard (shoots, posts, gallery approvals, creative tasks — read-only)
+app.use('/api/reel-reviews', reelReviewRoutes); // the reel review panel: reels rated blind by people the Creative Director chooses
 app.use('/api/artist-portfolio', artistPortfolioRoutes); // the artists' portfolio: their works (Instagram posts + Dropbox raw files), colleagues' work, reviews
 app.use('/api/trials', trialRoutes);
 app.use('/api/consultations', consultationRoutes);       // Stylist video consultations (SRS v1.2)
@@ -424,6 +429,7 @@ const startServer = async () => {
     await migrateAndSyncAll();
     await seedMarketingMasterData();
     startMarketingEodReminders();
+    startReelReviewSweep(); // the reel review panel: overdue reviews expire and go to someone else, reminders (off with REEL_REVIEWS=off)
     startPortfolioReminders(); // artists' portfolio: 10:00 IST reminders for work days whose photos and videos are not in Dropbox (off with PORTFOLIO_REMINDERS=off)
     startMarketingReportScheduler(); // scheduled marketing reports (off with MARKETING_REPORT_SCHEDULER=off)
     startReviewAutoSend(); // off unless REVIEW_AUTO_SEND_FROM is set

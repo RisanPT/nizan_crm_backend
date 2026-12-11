@@ -2,8 +2,11 @@
 // are not in Dropbox yet (utils/artistPortfolio.js photosDue — nothing uploaded, no folder files, no link handed in), its artists are
 // told once (ARTIST_CONTENT_DUE, opening their portfolio), and the Artist Head gets one digest of what is still owed.
 // Each reminder is claimed first (models/PortfolioReminder.js), so a restart or a second server never sends it twice.
+// The same run reminds about STUCK VIDEOS (runStuckVideoReminders, 2026-12-10): one waiting for the Creative Director WAITING_REMIND_DAYS+
+// → the CDs (one digest), one sent back SENT_BACK_REMIND_DAYS+ with no new version → its artists — once per video and round.
 // Off with PORTFOLIO_REMINDERS=off.
 import Booking from '../models/Booking.js';
+import PortfolioItem from '../models/PortfolioItem.js';
 import User from '../models/User.js';
 import WorkFootage from '../models/WorkFootage.js';
 import PortfolioReminder from '../models/PortfolioReminder.js';
@@ -11,7 +14,9 @@ import { isPortfolioWork, photosDue, PHOTOS_DUE_DAYS } from '../utils/artistPort
 import { teamOfBooking } from '../utils/workReview.js';
 import { eventDaysOf } from '../utils/crmCare.js';
 import { addDays, istDayKey } from '../utils/istDate.js';
-import { notify, NOTIFICATION_TYPES } from '../utils/notify.js';
+import { ADMIN_ROLES, getUserIdsByRoles, notify, NOTIFICATION_TYPES } from '../utils/notify.js';
+import { REELS_LINK, SENT_BACK_REMIND_DAYS, SUBMISSIONS_LINK, WAITING_REMIND_DAYS, sentBackReminderNotice, waitingDigestNotice } from '../utils/portfolioSubmission.js';
+import { creativeDirectorIds, creditedUserIds } from './portfolioSubmission.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 export const REMINDER_TIME_MIN = 10 * 60; // 10:00 IST
@@ -95,6 +100,72 @@ export const runPortfolioReminders = async (now = new Date()) => {
   return { workDays: due.length, told, digest };
 };
 
+const DAY_MS = 86400e3;
+const STUCK_LIST_MAX = 200;
+const timeKey = (at) => (at ? new Date(at).getTime() : 0);
+
+/**
+ * Stuck videos on [now] → { waiting, cdTold, sentBack, artistsTold }. A video waiting for the Creative Director WAITING_REMIND_DAYS+
+ * days: the CDs get one notice listing every video waiting that long (admin when there is no CD) — sent when at least one of them was
+ * not in a reminder yet. A video sent back SENT_BACK_REMIND_DAYS+ days with no new version: its artists are told. Once per video and
+ * round (the key is its sent / sent-back moment: a new version, sent back again, is a new round).
+ */
+export const runStuckVideoReminders = async (now = new Date()) => {
+  const waitingSince = new Date(now.getTime() - WAITING_REMIND_DAYS * DAY_MS);
+  const sentBackSince = new Date(now.getTime() - SENT_BACK_REMIND_DAYS * DAY_MS);
+  const [waiting, returned] = await Promise.all([
+    PortfolioItem.find({ status: 'submitted', submittedAt: { $ne: null, $lte: waitingSince } })
+      .sort({ submittedAt: 1 })
+      .limit(STUCK_LIST_MAX)
+      .select('bookingId title submittedAt')
+      .lean(),
+    PortfolioItem.find({ status: 'returned', 'sentBack.at': { $ne: null, $lte: sentBackSince } })
+      .sort({ 'sentBack.at': 1 })
+      .limit(STUCK_LIST_MAX)
+      .select('bookingId title workDay artistIds sentBack')
+      .lean(),
+  ]);
+  const ids = [...new Set([...waiting, ...returned].map((i) => idOf(i.bookingId)))];
+  const works = new Map((ids.length ? await Booking.find({ _id: { $in: ids } }).select('bookingNumber customerName').lean() : []).map((b) => [idOf(b), b]));
+
+  // the Creative Directors: one notice, when a video joined the ones waiting too long
+  let fresh = 0;
+  for (const it of waiting) if (await claim(`stuck-cd|${idOf(it)}|${timeKey(it.submittedAt)}`)) fresh += 1;
+  let cdTold = 0;
+  if (fresh) {
+    let recipients = await creativeDirectorIds();
+    if (!recipients.length) recipients = (await getUserIdsByRoles(ADMIN_ROLES)).map(idOf);
+    const notice = waitingDigestNotice({
+      items: waiting.map((it) => ({ client: works.get(idOf(it.bookingId))?.customerName ?? '', title: it.title ?? '', since: it.submittedAt })),
+      total: waiting.length,
+    });
+    if (recipients.length) {
+      await notify({ recipients, type: NOTIFICATION_TYPES.PORTFOLIO_SUBMITTED, title: notice.title, body: notice.body, link: SUBMISSIONS_LINK, copyAdmins: false });
+      cdTold = recipients.length;
+    }
+  }
+
+  // the artists: each video sent back to them and still waiting for its new version
+  let artistsTold = 0;
+  for (const it of returned) {
+    if (!(await claim(`stuck-artist|${idOf(it)}|${timeKey(it.sentBack?.at)}`))) continue;
+    const recipients = await creditedUserIds(it);
+    if (!recipients.length) continue;
+    const notice = sentBackReminderNotice({ sentBack: it.sentBack, title: it.title ?? '', work: works.get(idOf(it.bookingId)), day: it.workDay ?? '', now });
+    await notify({
+      recipients,
+      type: NOTIFICATION_TYPES.PORTFOLIO_SENT_BACK,
+      title: notice.title,
+      body: notice.body,
+      link: REELS_LINK,
+      bookingId: it.bookingId ?? null,
+      copyAdmins: false, // a personal reminder: admins are not copied (utils/notify.js)
+    });
+    artistsTold += recipients.length;
+  }
+  return { waiting: waiting.length, cdTold, sentBack: returned.length, artistsTold };
+};
+
 /** Starts the daily run (10:00 IST, checked every 10 minutes). Safe to call once at boot. */
 export const startPortfolioReminders = () => {
   if (String(process.env.PORTFOLIO_REMINDERS || '').toLowerCase() === 'off') {
@@ -102,6 +173,7 @@ export const startPortfolioReminders = () => {
     return null;
   }
   let lastDay = '';
+  let lastStuckDay = '';
   const tick = async () => {
     try {
       const now = new Date();
@@ -114,6 +186,15 @@ export const startPortfolioReminders = () => {
       if (r.workDays) console.log('[Portfolio] Hand-in reminders:', JSON.stringify(r));
     } catch (err) {
       console.error('[Portfolio] Hand-in reminders failed:', err?.message || err);
+    }
+    // its own try: a failure of one never stops the other
+    try {
+      if (lastStuckDay === lastDay) return;
+      lastStuckDay = lastDay;
+      const s = await runStuckVideoReminders(new Date());
+      if (s.cdTold || s.artistsTold) console.log('[Portfolio] Stuck-video reminders:', JSON.stringify(s));
+    } catch (err) {
+      console.error('[Portfolio] Stuck-video reminders failed:', err?.message || err);
     }
   };
   const handle = setInterval(tick, 10 * 60 * 1000);

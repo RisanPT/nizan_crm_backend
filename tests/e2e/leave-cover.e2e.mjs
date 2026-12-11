@@ -37,6 +37,8 @@ const LeaveRequest = await imp('models/LeaveRequest.js');
 const CoverCase = await imp('models/CoverCase.js');
 const Notification = await imp('models/Notification.js');
 const ArtistAllocation = await imp('models/ArtistAllocation.js');
+const LeaveType = await imp('models/LeaveType.js');
+const Vehicle = await imp('models/Vehicle.js');
 const { ensureDefaultRoles } = await mod('controllers/roleController.js');
 const { sanitizeErrorResponses, errorHandler } = await mod('middleware/errorMiddleware.js');
 const { _resetTeamCache } = await mod('services/artistTeams.js');
@@ -54,6 +56,7 @@ app.use('/api/allocation', await imp('routes/allocationRoutes.js'));
 app.use('/api/artist-teams', await imp('routes/artistTeamRoutes.js'));
 app.use('/api/leave', await imp('routes/leaveRoutes.js'));
 app.use('/api/leave-cover', await imp('routes/leaveCoverRoutes.js'));
+app.use('/api/performance', await imp('routes/performanceRoutes.js'));
 app.use(errorHandler);
 const server = app.listen(0, '127.0.0.1');
 await new Promise((r) => server.once('listening', r));
@@ -343,6 +346,169 @@ await check('a new booking given to a team by the allocation: covering moves the
   const live = rows.filter((x) => x.active);
   assert.deepEqual([live.length, String(live[0].teamId), live[0].source], [1, nedha.id, 'cover']);
   assert.equal(rows.find((x) => !x.active).releasedReason, 'lead_changed');
+});
+
+console.log('\n— Phase 2: fleet, telling the client —');
+const cl = await LeaveType.create({ name: 'Casual Leave', code: 'CL', annualQuota: 2, paid: true, order: 1 });
+// (joined years ago: a new joiner has accrued almost no Casual Leave yet)
+const hibaEmp = await Employee.create({ name: 'Hiba', phone: '9100000077', artistRole: 'artist', status: 'active', type: 'in-house', dateOfJoining: new Date('2020-01-01') });
+const hiba = await login('Hiba', 'artist', { employeeId: hibaEmp._id });
+const fleetBoss = await login('Faisal', 'fleet_manager');
+const rafeek = await Employee.create({ name: 'Rafeek', artistRole: 'driver', status: 'active' });
+const innova = await Vehicle.create({ name: 'Innova', registrationNumber: 'KL 11 AB 1234' });
+const D3 = addDays(TODAY, 3);
+const bFleet = await makeBooking({ number: 'BK-F', client: 'Farsana', start: '07:00', end: '08:30', items: [item({ start: '07:00', end: '08:30', staff: [{ employeeId: hibaEmp._id, artistName: 'Hiba', roleType: 'lead' }, { employeeId: rafeek._id, artistName: 'Rafeek', roleType: 'driver' }] })] });
+await Booking.updateOne({ _id: bFleet._id }, { $set: { vehicleId: innova._id } });
+let fleetCase;
+await check('Hiba (driver + vehicle on her work) reports 3 days: the case keeps the client phone and the trip; fleet is told', async () => {
+  const r = await api('POST', '/leave/emergency', hiba, { fromDate: D1, toDate: D3, reason: 'Mother in hospital' });
+  assert.equal(r.status, 201, r.text);
+  const lr = await LeaveRequest.findById(r.body.leave._id).lean();
+  assert.deepEqual([lr.days, lr.leaveTypeName, lr.payReview?.status], [3, 'Casual Leave', 'pending']);
+  fleetCase = await CoverCase.findOne({ bookingId: bFleet._id }).lean();
+  assert.deepEqual([fleetCase.clientPhone, fleetCase.fleet.involved, fleetCase.fleet.driverName, fleetCase.fleet.vehicle], [bFleet.phone, true, 'Rafeek', 'KL 11 AB 1234 · Innova']);
+  const note = await Notification.findOne({ recipient: fleetBoss.id, type: 'fleet_recheck' }).lean();
+  assert.match(note.title, /^Hiba is on leave — 1 trip may change$/);
+});
+await check('fleet list: the fleet manager sees it waiting; a salesperson cannot; "checked" needs the new artist first', async () => {
+  const r = await api('GET', '/leave-cover/fleet', fleetBoss);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual([r.body.counts, r.body.cases.map((c) => c.bookingNumber)], [{ toCheck: 0, waiting: 1 }, ['BK-F']]);
+  assert.equal((await api('GET', '/leave-cover/fleet', sales)).status, 403);
+  assert.equal((await api('POST', `/leave-cover/${fleetCase._id}/fleet-checked`, fleetBoss)).status, 400);
+  assert.equal((await api('POST', `/leave-cover/${fleetCase._id}/client-told`, crm)).status, 400, 'nothing to tell the client yet');
+});
+await check('covered: fleet hears "pickup changed" and has it to re-check; CRM marks the client told; fleet marks it checked', async () => {
+  const a = await api('POST', `/leave-cover/${fleetCase._id}/assign`, crm, { employeeId: String(freelancer._id) });
+  assert.equal(a.status, 200, a.text);
+  assert.ok(a.body.case.fleet.changedAt);
+  const note = await Notification.findOne({ recipient: fleetBoss.id, type: 'fleet_recheck', title: /^Pickup changed: #BK-F Farsana/ }).lean();
+  assert.match(note.body, /Freelancer replaces Hiba on .*\(Rafeek · KL 11 AB 1234 · Innova\)/);
+  assert.deepEqual((await api('GET', '/leave-cover/fleet', fleetBoss)).body.counts, { toCheck: 1, waiting: 0 });
+  assert.equal((await api('POST', `/leave-cover/${fleetCase._id}/client-told`, sales)).status, 403);
+  const t = await api('POST', `/leave-cover/${fleetCase._id}/client-told`, crm);
+  assert.deepEqual([t.status, t.body.case.clientToldByName, !!t.body.case.clientToldAt], [200, 'Sana', true]);
+  assert.equal((await api('POST', `/leave-cover/${fleetCase._id}/fleet-checked`, crm)).status, 403, 'fleet only');
+  const k = await api('POST', `/leave-cover/${fleetCase._id}/fleet-checked`, fleetBoss);
+  assert.deepEqual([k.status, k.body.case.fleet.checkedByName], [200, 'Faisal']);
+  assert.deepEqual((await api('GET', '/leave-cover/fleet', fleetBoss)).body, { cases: [], counts: { toCheck: 0, waiting: 0 } });
+});
+
+console.log('\n— Phase 2: HR pay review —');
+const hibaLeave = () => LeaveRequest.findOne({ employeeId: hibaEmp._id, splitOf: null }).lean();
+const sameYear = D1.slice(0, 4) === D3.slice(0, 4);
+await check('HR sees the emergency leaves to review (with their works); CRM cannot', async () => {
+  const r = await api('GET', '/leave/pay-reviews', hr);
+  assert.equal(r.status, 200, r.text);
+  const h = r.body.leaves.find((l) => l.employeeName === 'Hiba');
+  assert.deepEqual([h.fromDay, h.toDay, h.days, h.works, h.covered, h.payReview.status], [D1, D3, 3, 1, 1, 'pending']);
+  assert.equal(r.body.counts.pending, r.body.leaves.length);
+  assert.ok(r.body.counts.pending >= 3, 'Nihala, Anagha, Hiba');
+  assert.equal((await api('GET', '/leave/pay-reviews', crm)).status, 403);
+});
+await check('the options: Casual Leave pays 2 of her 3 days (her own days given back first); loss of pay needs an unpaid type', async () => {
+  const id = (await hibaLeave())._id;
+  const o = await api('GET', `/leave/${id}/pay-options`, hr);
+  assert.equal(o.status, 200, o.text);
+  assert.deepEqual(o.body.workingDays, [D1, D2, D3]);
+  assert.equal(o.body.unpaidType, null);
+  const c = o.body.types.find((t) => t.name === 'Casual Leave');
+  if (sameYear) assert.deepEqual([c.available, c.paidDays, c.lopDays, c.unlimited], [2, 2, 1, false]);
+  const lop = await api('POST', `/leave/${id}/pay-review`, hr, { mode: 'lop' });
+  assert.equal(lop.status, 400);
+  assert.match(lop.body.message, /no unpaid \(LWP\) leave type/);
+});
+const lwp = await LeaveType.create({ name: 'Loss of Pay', code: 'LWP', annualQuota: 0, paid: false, order: 2 });
+await check('from her Casual Leave: split — 2 days paid stay on the leave, 1 day loss of pay is a second leave; she is told', async () => {
+  if (!sameYear) return console.log('      (skipped: the leave crosses the year end)');
+  const lr = await hibaLeave();
+  const r = await api('POST', `/leave/${lr._id}/pay-review`, hr, { mode: 'balance', leaveTypeId: String(cl._id), note: 'Balance first' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.body.message, `Hiba's emergency leave (${Number(D1.slice(8))} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(D1.slice(5, 7)) - 1]} – ${Number(D3.slice(8))} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(D3.slice(5, 7)) - 1]}): 2 days Casual Leave, 1 day loss of pay (her Casual Leave balance covers 2 days).`);
+  const p = await hibaLeave();
+  assert.deepEqual([istDayKey(p.toDate), p.days, p.leaveTypeName, p.payReview.status, p.payReview.paidDays, p.payReview.lopDays, p.payReview.originalDays, istDayKey(p.payReview.originalToDate)], [D2, 2, 'Casual Leave', 'done', 2, 1, 3, D3]);
+  const child = await LeaveRequest.findOne({ splitOf: p._id }).lean();
+  assert.deepEqual([istDayKey(child.fromDate), istDayKey(child.toDate), child.days, child.leaveTypeName, child.status, child.emergency], [D3, D3, 1, 'Loss of Pay', 'approved', true]);
+  assert.equal(String(p.payReview.splitLeaveId), String(child._id));
+  assert.ok(await Notification.findOne({ recipient: hiba.id, type: 'leave_pay_reviewed' }).lean());
+  // the cover side doesn't move: her My Works still shows the whole leave; the case is the same one
+  const mine = await api('GET', '/leave-cover/mine', hiba);
+  assert.deepEqual(mine.body.leaves.map((l) => [l.fromDay, l.toDay]), [[D1, D3]]);
+  assert.equal(await CoverCase.countDocuments({ leaveId: p._id }), 1);
+  // HR's list: no longer pending; the split part is never listed on its own
+  const list = await api('GET', '/leave/pay-reviews', hr);
+  assert.ok(!list.body.leaves.some((l) => l.employeeName === 'Hiba'));
+  const done = await api('GET', '/leave/pay-reviews?status=done', hr);
+  assert.deepEqual(done.body.leaves.filter((l) => l.employeeName === 'Hiba').map((l) => [l.toDay, l.days, l.payReview.paidDays, l.payReview.lopDays]), [[D3, 3, 2, 1]]);
+});
+await check('the payroll feed reads it as 2 paid + 1 unpaid day', async () => {
+  if (!sameYear) return;
+  const months = [...new Set([D1, D3].map((d) => d.slice(0, 7)))];
+  let paid = 0;
+  let unpaid = 0;
+  for (const m of months) {
+    const f = await api('GET', `/leave/payroll-feed?month=${Number(m.slice(5))}&year=${m.slice(0, 4)}`, hr);
+    assert.equal(f.status, 200, f.text);
+    const row = f.body.find((x) => String(x.employeeId) === String(hibaEmp._id));
+    paid += row?.paidDays ?? 0;
+    unpaid += row?.unpaidDays ?? 0;
+  }
+  assert.deepEqual([paid, unpaid], [2, 1]);
+});
+await check('the split part cannot be cancelled or reviewed on its own; an ordinary leave has no pay review', async () => {
+  if (!sameYear) return;
+  const child = await LeaveRequest.findOne({ splitOf: { $ne: null } }).lean();
+  const c = await api('POST', `/leave/${child._id}/cancel`, hr, { reason: 'x' });
+  assert.equal(c.status, 400);
+  assert.match(c.body.message, /loss-of-pay part of an emergency leave/);
+  assert.match((await api('GET', `/leave/${child._id}/pay-options`, hr)).body.message, /loss-of-pay part/);
+  assert.match((await api('GET', `/leave/${planned._id}/pay-options`, hr)).body.message, /Only an emergency leave|cancelled/);
+  assert.equal((await api('POST', `/leave/${(await hibaLeave())._id}/pay-review`, crm, { mode: 'lop' })).status, 403);
+});
+await check('reviewed again as all loss of pay: the split part goes, the whole leave is unpaid; and back again', async () => {
+  const lr = await hibaLeave();
+  const r = await api('POST', `/leave/${lr._id}/pay-review`, hr, { mode: 'lop', note: 'No balance to use' });
+  assert.equal(r.status, 200, r.text);
+  const p = await hibaLeave();
+  assert.deepEqual([istDayKey(p.toDate), p.days, p.leaveTypeName, p.payReview.paidDays, p.payReview.lopDays, p.payReview.originalToDate, p.payReview.splitLeaveId], [D3, 3, 'Loss of Pay', 0, 3, null, null]);
+  assert.equal(await LeaveRequest.countDocuments({ splitOf: p._id }), 0);
+  const again = await api('POST', `/leave/${p._id}/pay-review`, hr, { mode: 'balance', leaveTypeId: String(cl._id) });
+  assert.equal(again.status, 200, again.text);
+  if (sameYear) assert.equal(await LeaveRequest.countDocuments({ splitOf: p._id }), 1);
+  assert.equal((await api('POST', `/leave/${p._id}/pay-review`, hr, { mode: 'balance', leaveTypeId: String(lwp._id) })).status, 400, 'balance needs a paid type');
+});
+
+console.log('\n— Phase 2: the report and the evaluation hint —');
+await check('the report per artist: leaves, days, loss of pay, works and how they went, client told', async () => {
+  const r = await api('GET', `/leave-cover/report?from=${TODAY}&to=${D4}`, hr);
+  assert.equal(r.status, 200, r.text);
+  const h = r.body.artists.find((a) => a.name === 'Hiba');
+  assert.deepEqual([h.leaves, h.days, h.works, h.covered, h.clientTold, h.payPending], [1, 3, 1, 1, 1, 0]);
+  if (sameYear) assert.equal(h.lopDays, 1);
+  const n = r.body.artists.find((a) => a.name === 'Nihala');
+  assert.deepEqual([n.leaves, n.works, n.covered, n.payPending], [1, 3, 3, 1]);
+  assert.ok(r.body.artists.find((a) => a.name === 'Anagha'));
+  assert.ok(!r.body.artists.find((a) => a.name === 'Irfana'), 'a planned leave is not an emergency');
+  assert.equal(r.body.totals.leaves, 3);
+  assert.equal((await api('GET', `/leave-cover/report?from=${TODAY}&to=${D4}`, artistHead)).status, 200);
+  assert.equal((await api('GET', `/leave-cover/report?from=${TODAY}&to=${D4}`, sales)).status, 403);
+  assert.equal((await api('GET', `/leave-cover/report?from=${D4}&to=${TODAY}`, hr)).status, 400);
+});
+await check('the 5-Pillar hint: her emergency leaves that month for whoever evaluates her', async () => {
+  const [y, m] = D1.split('-').map(Number);
+  const r = await api('GET', `/performance/emergency-hint?employeeId=${hibaEmp._id}&month=${m}&year=${y}`, hr);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual([r.body.leaves, r.body.days, r.body.works, r.body.covered], [1, 3, 1, 1]);
+  const none = await api('GET', `/performance/emergency-hint?employeeId=${leads[2]._id}&month=${m}&year=${y}`, hr);
+  assert.deepEqual([none.body.leaves, none.body.works], [0, 0]);
+  assert.equal((await api('GET', `/performance/emergency-hint?employeeId=${hibaEmp._id}&month=${m}&year=${y}`, sales)).status, 403);
+  assert.equal((await api('GET', `/performance/emergency-hint?employeeId=${hibaEmp._id}&month=13&year=${y}`, hr)).status, 400);
+});
+await check('cancelling the emergency leave cancels its loss-of-pay part too', async () => {
+  const p = await hibaLeave();
+  const c = await api('POST', `/leave/${p._id}/cancel`, hr, { reason: 'She came in after all' });
+  assert.equal(c.status, 200, c.text);
+  if (sameYear) assert.deepEqual((await LeaveRequest.find({ splitOf: p._id }).lean()).map((x) => x.status), ['cancelled']);
 });
 
 console.log(`\n${pass} passed, ${failures.length} failed`);

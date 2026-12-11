@@ -8,11 +8,13 @@
 // callers use creditQuietly.
 import mongoose from 'mongoose';
 import ContentItem from '../models/ContentItem.js';
+import PortfolioItem from '../models/PortfolioItem.js';
 import MarketingAsset from '../models/MarketingAsset.js';
 import MarketingShoot from '../models/MarketingShoot.js';
 import Booking from '../models/Booking.js';
 import Employee from '../models/Employee.js';
 import { creditOf, creditChanged, workIdOfPost } from '../utils/postCredit.js';
+import { teamOfBooking } from '../utils/workReview.js';
 import { handlesInCaption } from '../utils/instagramHandle.js';
 import { WORK_BOOKING_FIELDS } from './workQuality.js';
 import { keepPictures } from './portfolioThumbs.js';
@@ -20,7 +22,7 @@ import { keepPictures } from './portfolioThumbs.js';
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const oid = (v) => new mongoose.Types.ObjectId(String(v));
 const escapeRx = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const POST_FIELDS = 'title caption hashtags brand publishedDate scheduledDate assetId shootId bookingId artistIds creditSource workTags';
+const POST_FIELDS = 'title caption hashtags brand publishedDate scheduledDate assetId shootId bookingId artistIds credits creditSource workTags';
 export const MAX_POSTS_PER_RUN = 5000;
 
 /** What the posts need to be credited: their assets, the shoots, the works, and the artists their captions tag. */
@@ -36,10 +38,15 @@ const contextOf = async (posts) => {
   const workIds = [...new Set(posts.map((p) => workIdOfPost(p, { assets, shoots })).filter((x) => x && mongoose.isValidObjectId(x)))];
   const works = new Map((workIds.length ? await Booking.find({ _id: { $in: workIds } }).select(WORK_BOOKING_FIELDS).lean() : []).map((b) => [idOf(b), b]));
   const handles = [...new Set(posts.flatMap((p) => handlesInCaption(p.caption)))];
-  const artistsByHandle = new Map(
-    (handles.length ? await Employee.find({ instagram: { $in: handles } }).select('instagram').lean() : []).map((e) => [e.instagram, idOf(e)]),
-  );
-  return { assets, shoots, works, artistsByHandle };
+  const tagged = handles.length ? await Employee.find({ instagram: { $in: handles } }).select('instagram skills').lean() : [];
+  const artistsByHandle = new Map(tagged.map((e) => [e.instagram, idOf(e)]));
+  // each one's skills: the part she did (utils/workParts.js)
+  const teamIds = [...new Set([...works.values()].flatMap((b) => teamOfBooking(b).map((m) => m.id)).filter(Boolean))];
+  const skillsById = new Map([
+    ...tagged.map((e) => [idOf(e), e.skills ?? []]),
+    ...(teamIds.length ? await Employee.find({ _id: { $in: teamIds } }).select('skills').lean() : []).map((e) => [idOf(e), e.skills ?? []]),
+  ]);
+  return { assets, shoots, works, artistsByHandle, skillsById };
 };
 
 /** What crediting the posts matching [filter] would change (Marketing's own credits left alone). → { checked, changes: [{ post, next }] } */
@@ -50,7 +57,7 @@ export const planCredits = async (filter, { limit = MAX_POSTS_PER_RUN, skip = 0 
   const changes = [];
   for (const p of posts) {
     const work = ctx.works.get(workIdOfPost(p, ctx)) ?? null;
-    const next = creditOf(p, { work, artistsByHandle: ctx.artistsByHandle });
+    const next = creditOf(p, { work, artistsByHandle: ctx.artistsByHandle, skillsById: ctx.skillsById });
     if (creditChanged(p, next)) changes.push({ post: p, next });
   }
   return { checked: posts.length, changes };
@@ -65,7 +72,7 @@ export const recreditPosts = async (filter, { limit = MAX_POSTS_PER_RUN, skip = 
       updateOne: {
         // only while nobody credited it by hand in between
         filter: { _id: p._id, creditSource: { $ne: 'manual' } },
-        update: { $set: { bookingId: next.bookingId ? oid(next.bookingId) : null, artistIds: next.artistIds.map(oid), creditSource: next.creditSource, workTags: next.workTags } },
+        update: { $set: { bookingId: next.bookingId ? oid(next.bookingId) : null, artistIds: next.artistIds.map(oid), credits: next.credits.map((c) => ({ employeeId: oid(c.employeeId), part: c.part })), creditSource: next.creditSource, workTags: next.workTags } },
       },
     });
   }
@@ -94,4 +101,15 @@ export const creditQuietly = async (what, filter, { pictures = true } = {}) => {
     console.error(`[portfolio] crediting after ${what} failed:`, err?.message ?? err);
     return null;
   }
+};
+
+/**
+ * Her credits whose part was not set take her skill, now that she has exactly one (so the Skill filter finds them). A part set by hand
+ * is never changed.
+ */
+export const fillUnsetParts = async (employeeId, skills) => {
+  if ((skills ?? []).length !== 1) return;
+  const id = oid(idOf(employeeId));
+  const op = [{ credits: { $elemMatch: { employeeId: id, part: '' } } }, { $set: { 'credits.$[c].part': skills[0] } }, { arrayFilters: [{ 'c.employeeId': id, 'c.part': '' }] }];
+  await Promise.all([PortfolioItem.updateMany(...op), ContentItem.updateMany(...op)]);
 };

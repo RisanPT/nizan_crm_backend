@@ -26,6 +26,8 @@ import MetaAdsSync from '../models/MetaAdsSync.js';
 import MetaLeadSettings from '../models/MetaLeadSettings.js';
 import { tagMetaLeads } from '../services/metaLeadTags.js';
 import { metaStatusWord } from '../utils/metaAds.js';
+import { targetView, SEASONS, CULTURES } from '../utils/campaignTargeting.js';
+import { withDistrictNames, campaignTargeting, targetingSuggestions } from '../services/campaignTargeting.js';
 
 // The Campaigns hub — Overview, All Campaigns, Performance, Creatives & Ads, Budget & Spend, Leads & Conversions, Reports & Insights (the
 // marketing team's document, pages "Campaigns — Overview with Meta sync" and "Screens 02 to 07"). Routes: routes/marketingCampaignHubRoutes.js,
@@ -70,7 +72,8 @@ const pageOf = (req, dflt = 10) => ({ limit: Math.min(Math.max(parseInt(req.quer
 
 // ── loading ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const CAMPAIGN_FIELDS = 'title channel status startDate endDate createdAt brand platform objective budget dailyBudget metaCampaignId metaStatus metaStatusAt audienceNote notes';
+const CAMPAIGN_FIELDS =
+  'title channel status startDate endDate createdAt brand platform objective budget dailyBudget metaCampaignId metaStatus metaStatusAt audienceNote notes targetDistricts targetPincodes targetCultures targetSeason';
 const LEAD_FIELDS = 'campaignId status priority source region district leadDate createdAt bookingId creative';
 
 const leadWindow = (from, to) => ({ $or: [{ leadDate: { $gte: istStart(from), $lt: istEnd(to) } }, { leadDate: null, createdAt: { $gte: istStart(from), $lt: istEnd(to) } }] });
@@ -179,6 +182,8 @@ const campaignShape = (c) => ({
   audienceNote: c.audienceNote ?? '',
   notes: c.notes ?? '',
   createdAt: c.createdAt ?? null,
+  // what it aims at: districts, pincodes, cultures, a festival / season (utils/campaignTargeting.js)
+  targets: targetView(c),
 });
 
 const importShape = (l) => ({
@@ -238,7 +243,12 @@ const campaignMap = (campaigns) => new Map(campaigns.map((c) => [idOf(c), c]));
 
 export const getSetup = asyncHandler(async (_req, res) => {
   const campaigns = await Campaign.find().sort({ title: 1 }).limit(500).select('title status brand').lean();
-  res.json({ campaigns: campaigns.map((c) => ({ id: idOf(c), title: c.title, status: S.statusOfCampaign(c), brand: S.brandOfCampaign(c) })) });
+  res.json({
+    campaigns: campaigns.map((c) => ({ id: idOf(c), title: c.title, status: S.statusOfCampaign(c), brand: S.brandOfCampaign(c) })),
+    // the targeting pickers (the districts come from the District list)
+    seasons: SEASONS,
+    cultures: CULTURES,
+  });
 });
 
 // ── Overview ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -320,7 +330,7 @@ export const getCampaign = asyncHandler(async (req, res) => {
   const c = await Campaign.findById(req.params.id).select(CAMPAIGN_FIELDS).lean();
   if (!c) return fail(res, 404, 'That campaign was not found.');
   const prev = T.previousRange(range);
-  const [metrics, lb, countsTowardSales, gst, ads, spentTo, logs] = await Promise.all([
+  const [metrics, lb, countsTowardSales, gst, ads, spentTo, logs, targeting] = await Promise.all([
     CampaignDailyMetric.find({ campaignId: c._id, day: { $gte: prev.from, $lte: range.to } }).sort({ day: -1 }).limit(800).lean(),
     loadLeadsAndBookings(prev.from, range.to, c._id),
     makeCountsTowardSales(),
@@ -328,6 +338,7 @@ export const getCampaign = asyncHandler(async (req, res) => {
     loadAdRows([c], { ...range, brand: 'all' }),
     loadSpentTo(range),
     MarketingActivity.find({ campaignId: c._id }).sort({ loggedAt: -1 }).limit(2000).select('memberId workedOn status timeSpentMinutes entryDate loggedAt').lean(),
+    campaignTargeting(c, range),
   ]);
   const one = [c];
   const outcomes = S.leadOutcomes({ leads: lb.leads, bookings: lb.bookings, countsTowardSales, gst });
@@ -368,15 +379,30 @@ export const getCampaign = asyncHandler(async (req, res) => {
       members: [...byMember.values()].sort((a, b) => b.minutes - a.minutes),
       recent: logs.slice(0, 10).map((l) => ({ id: idOf(l), member: nameOf.get(idOf(l.memberId)) ?? '', workedOn: l.workedOn, status: l.status, minutes: l.timeSpentMinutes ?? 0, day: l.entryDate })),
     },
+    // did it reach what it aims at, over the period (null = it aims at no place or culture)
+    targeting,
   });
 });
 
 /** The Meta ID is how an import finds the campaign: two campaigns cannot share one. */
 const metaIdTaken = async (metaCampaignId, exceptId) => !!metaCampaignId && !!(await Campaign.exists({ metaCampaignId, ...(exceptId ? { _id: { $ne: exceptId } } : {}) }));
 
+/** The target districts of a cleaned save get their names from the District list; false after answering 400. */
+const nameTargetDistricts = async (res, value) => {
+  if (!value.targetDistricts) return true;
+  const named = await withDistrictNames(value.targetDistricts);
+  if (!named.ok) {
+    fromInput(res, named);
+    return false;
+  }
+  value.targetDistricts = named.value;
+  return true;
+};
+
 export const createCampaign = asyncHandler(async (req, res) => {
   const v = cleanCampaignInput(req.body);
   if (!v.ok) return fromInput(res, v);
+  if (!(await nameTargetDistricts(res, v.value))) return;
   if (await metaIdTaken(v.value.metaCampaignId)) return fail(res, 409, 'Another campaign already has that Meta campaign ID.', { field: 'metaCampaignId' });
   try {
     const c = await Campaign.create({ ...v.value, createdBy: req.user._id });
@@ -395,6 +421,7 @@ export const updateCampaign = asyncHandler(async (req, res) => {
   if (!c) return fail(res, 404, 'That campaign was not found.');
   const v = cleanCampaignInput(req.body, c);
   if (!v.ok) return fromInput(res, v);
+  if (!(await nameTargetDistricts(res, v.value))) return;
   if (v.value.metaCampaignId && (await metaIdTaken(v.value.metaCampaignId, c._id))) return fail(res, 409, 'Another campaign already has that Meta campaign ID.', { field: 'metaCampaignId' });
   const metaBefore = c.metaCampaignId ?? '';
   Object.assign(c, v.value);
@@ -422,6 +449,18 @@ export const deleteCampaign = asyncHandler(async (req, res) => {
   await Promise.all([CampaignDailyMetric.deleteMany({ campaignId: c._id }), CampaignAd.deleteMany({ campaignId: c._id })]);
   await c.deleteOne();
   res.json({ message: 'Campaign deleted' });
+});
+
+// ── Targeting suggestions (the editor's "Suggest from past demand") ──────────────────────────────────────────────────────────────
+
+/** ?start=&end= (the campaign's dates, optional) &brand= → where demand was last season (or the last 12 months). */
+export const getTargetingSuggestions = asyncHandler(async (req, res) => {
+  const start = String(req.query.start ?? '');
+  const end = String(req.query.end ?? '');
+  if ((start && !isDay(start)) || (end && !isDay(end))) return fail(res, 400, 'The dates must be YYYY-MM-DD.');
+  const brand = String(req.query.brand ?? 'all').toLowerCase();
+  if (!['all', 'main', 'kerala'].includes(brand)) return fail(res, 400, 'Choose All, Main or Kerala.');
+  res.json(await targetingSuggestions({ start, end, brand, today: toDateStr() }));
 });
 
 // ── Performance ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────

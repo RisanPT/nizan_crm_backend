@@ -8,9 +8,10 @@
 import { teamOfBooking, eventDayOf } from './workReview.js';
 import { handlesInCaption } from './instagramHandle.js';
 import { workTags } from './workTags.js';
+import { MAX_CREDITED, creditIds, creditsFromTeam } from './workParts.js';
 
+export { MAX_CREDITED };
 export const CREDIT_SOURCES = ['', 'work', 'caption', 'manual'];
-export const MAX_CREDITED = 12;
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const dayOf = (d) => {
@@ -46,30 +47,55 @@ const tagsOf = (post, work) =>
     ? workTags({ services: servicesOf(work), district: work.district, day: eventDayOf(work) || dayOf(post.publishedDate ?? post.scheduledDate), brand: post.brand })
     : workTags({ services: [post.title, ...(post.hashtags ?? [])], day: dayOf(post.publishedDate ?? post.scheduledDate), brand: post.brand });
 
-/**
- * The automatic credit of [post] → { bookingId, artistIds, creditSource, workTags }, or null for a post Marketing credited by hand
- * (never changed here). [work] = the booking behind it (WORK_BOOKING_FIELDS), or null; [artistsByHandle] = Map(handle → employee id).
- */
-export const creditOf = (post, { work = null, artistsByHandle = new Map() } = {}) => {
-  if (post?.creditSource === 'manual') return null;
-  const bookingId = work ? idOf(work) : null;
-  const team = work ? [...new Set(teamOfBooking(work).map((m) => m.id).filter(Boolean))] : [];
-  if (team.length) return { bookingId, artistIds: team.slice(0, MAX_CREDITED), creditSource: 'work', workTags: tagsOf(post, work) };
-  const tagged = [...new Set(handlesInCaption(post?.caption).map((h) => artistsByHandle.get(h)).filter(Boolean).map(String))];
-  if (tagged.length) return { bookingId, artistIds: tagged.slice(0, MAX_CREDITED), creditSource: 'caption', workTags: tagsOf(post, work) };
-  return { bookingId, artistIds: [], creditSource: '', workTags: [] };
+/** Who did which part, for [ids] (in order): the work team's guessed parts (utils/workParts.js); anyone not on it, her one skill or ''. */
+const partsFor = (ids, members, skillsById) => {
+  const guessed = creditsFromTeam(members, skillsById);
+  return ids.flatMap((id) => {
+    const mine = guessed.filter((c) => c.employeeId === id);
+    const skills = skillsById.get(id) ?? [];
+    return mine.length ? mine : [{ employeeId: id, part: skills.length === 1 ? skills[0] : '' }];
+  });
 };
 
-/** Marketing's own credit: the work picked (its artists, unless Marketing picked the artists too) and/or the artists picked. */
-export const manualCredit = (post, { work = null, artistIds = null } = {}) => {
-  const picked = Array.isArray(artistIds) ? [...new Set(artistIds.map(idOf).filter(Boolean))] : null;
-  const team = work ? [...new Set(teamOfBooking(work).map((m) => m.id).filter(Boolean))] : [];
-  return { bookingId: work ? idOf(work) : null, artistIds: (picked ?? team).slice(0, MAX_CREDITED), creditSource: 'manual', workTags: tagsOf(post, work) };
+/**
+ * The automatic credit of [post] → { bookingId, artistIds, credits, creditSource, workTags }, or null for a post Marketing credited by
+ * hand (never changed here). [work] = the booking behind it (WORK_BOOKING_FIELDS), or null; [artistsByHandle] = Map(handle → employee
+ * id); [skillsById] = Map(employee id → skills), for the part each one did.
+ */
+export const creditOf = (post, { work = null, artistsByHandle = new Map(), skillsById = new Map() } = {}) => {
+  if (post?.creditSource === 'manual') return null;
+  const bookingId = work ? idOf(work) : null;
+  const members = work ? teamOfBooking(work) : [];
+  const team = [...new Set(members.map((m) => m.id).filter(Boolean))].slice(0, MAX_CREDITED);
+  if (team.length) return { bookingId, artistIds: team, credits: partsFor(team, members, skillsById), creditSource: 'work', workTags: tagsOf(post, work) };
+  const tagged = [...new Set(handlesInCaption(post?.caption).map((h) => artistsByHandle.get(h)).filter(Boolean).map(String))].slice(0, MAX_CREDITED);
+  if (tagged.length) return { bookingId, artistIds: tagged, credits: partsFor(tagged, [], skillsById), creditSource: 'caption', workTags: tagsOf(post, work) };
+  return { bookingId, artistIds: [], credits: [], creditSource: '', workTags: [] };
+};
+
+/**
+ * Marketing's (or the Creative Director's) own credit: the work picked (its artists, unless the artists were picked too) and/or the
+ * artists picked — or who did which part ([credits] = [{ employeeId, part }], already checked), which then decides the artists.
+ */
+export const manualCredit = (post, { work = null, artistIds = null, credits = null, skillsById = new Map() } = {}) => {
+  const members = work ? teamOfBooking(work) : [];
+  const team = [...new Set(members.map((m) => m.id).filter(Boolean))];
+  const picked = Array.isArray(credits) ? creditIds(credits) : Array.isArray(artistIds) ? [...new Set(artistIds.map(idOf).filter(Boolean))] : null;
+  const ids = (picked ?? team).slice(0, MAX_CREDITED);
+  const parts = Array.isArray(credits) ? credits.filter((c) => ids.includes(c.employeeId)) : partsFor(ids, members, skillsById);
+  return { bookingId: work ? idOf(work) : null, artistIds: ids, credits: parts, creditSource: 'manual', workTags: tagsOf(post, work) };
 };
 
 /** Does [next] change what [post] holds now? (Saves a write for every post a sync touches that is already right.) */
 export const creditChanged = (post, next) => {
   if (!next) return false;
   const same = (a, b) => JSON.stringify((a ?? []).map(String)) === JSON.stringify((b ?? []).map(String));
-  return idOf(post?.bookingId) !== idOf(next.bookingId) || (post?.creditSource ?? '') !== next.creditSource || !same(post?.artistIds, next.artistIds) || !same(post?.workTags, next.workTags);
+  const parts = (list) => (list ?? []).map((c) => `${idOf(c.employeeId)}|${c.part ?? ''}`);
+  return (
+    idOf(post?.bookingId) !== idOf(next.bookingId) ||
+    (post?.creditSource ?? '') !== next.creditSource ||
+    !same(post?.artistIds, next.artistIds) ||
+    !same(post?.workTags, next.workTags) ||
+    (Array.isArray(next.credits) && !same(parts(post?.credits), parts(next.credits)))
+  );
 };

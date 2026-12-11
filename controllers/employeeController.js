@@ -13,8 +13,9 @@ import { workHistoryOf } from '../services/employeeHistory.js';
 import { getHrScope } from '../utils/hrDeptScope.js';
 import { logChange, snapshot } from '../utils/audit.js';
 import { parseInstagramHandle } from '../utils/instagramHandle.js';
-import { creditQuietly, captionFilter } from '../services/postCredit.js';
+import { creditQuietly, captionFilter, fillUnsetParts } from '../services/postCredit.js';
 import { authorizeUserChange } from '../utils/userAccess.js';
+import { cleanSkills } from '../utils/workParts.js';
 
 // Employee fields tracked in the HR change log (pay, bank, IDs, job facts).
 const EMPLOYEE_AUDIT_FIELDS = [
@@ -406,6 +407,12 @@ export const createEmployee = async (req, res) => {
       timeboxName: req.body.timeboxName ? String(req.body.timeboxName).trim() : '',
     };
 
+    // what she does on a work: makeup / hair / draping (utils/workParts.js — her portfolio is credited by part)
+    if (req.body.skills !== undefined) {
+      const sk = cleanSkills(req.body.skills);
+      if (!sk.ok) return res.status(400).json({ message: sk.message });
+      employeeData.skills = sk.value;
+    }
     if (employeeCode) employeeData.employeeCode = employeeCode.trim().toUpperCase();
     if (dateOfBirth) employeeData.dateOfBirth = new Date(dateOfBirth);
     if (dateOfJoining) employeeData.dateOfJoining = new Date(dateOfJoining);
@@ -537,6 +544,11 @@ export const updateEmployee = async (req, res) => {
     employee.artistRole = artistRole ?? employee.artistRole;
     employee.specialization = effectiveSpecialization;
     employee.works = normalizedWorks;
+    if (req.body.skills !== undefined) {
+      const sk = cleanSkills(req.body.skills);
+      if (!sk.ok) return res.status(400).json({ message: sk.message });
+      employee.skills = sk.value;
+    }
     employee.phone = phone ?? employee.phone;
     employee.status = status ?? employee.status;
     employee.regionId = regionId != null ? normalizedRegionId : employee.regionId;
@@ -632,6 +644,8 @@ export const updateEmployee = async (req, res) => {
     }
 
     await employee.save();
+    // her credits with no part yet take her one skill (never fails the save)
+    if (req.body.skills !== undefined) await fillUnsetParts(employee._id, employee.skills).catch((err) => console.warn('[employees] parts not filled:', err?.message ?? err));
     await logChange({
       req, entity: 'Employee', entityId: employee._id, employeeId: employee._id,
       action: 'update', before: auditBefore, after: employee, fields: EMPLOYEE_AUDIT_FIELDS,

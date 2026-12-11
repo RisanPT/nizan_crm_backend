@@ -122,6 +122,7 @@ const applyCredit = (item, credit) => {
   const c = manualCredit(item, { work: credit.work, artistIds: credit.artistIds });
   item.bookingId = c.bookingId;
   item.artistIds = c.artistIds;
+  item.credits = c.credits; // who did which part (utils/workParts.js)
   item.creditSource = 'manual';
   item.workTags = c.workTags;
   return false;

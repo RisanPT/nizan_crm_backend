@@ -20,9 +20,11 @@ const leadSchema = mongoose.Schema(
       // breaks equality checks and lead↔booking matching. Normalise on write.
       set: (v) => String(v ?? '').replace(/\s+/g, '').trim(),
     },
+    // One of the four lead sources (utils/marketingLeadStages.js LEAD_SOURCES, 2026-12-08); older leads keep the source they were saved
+    // with, and the reports count it in one of the four.
     source: {
       type: String,
-      default: 'WhatsApp (Organic)',
+      default: 'WhatsApp',
     },
     // Marketing campaign this lead is attributed to — drives campaign ROI
     // (revenue from this lead's bookings rolls up to the campaign).

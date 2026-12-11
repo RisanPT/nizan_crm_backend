@@ -5,18 +5,35 @@ import Employee from '../models/Employee.js';
 import Review from '../models/Review.js';
 import WorkFootage from '../models/WorkFootage.js';
 import ArtistWorkReview from '../models/ArtistWorkReview.js';
+import PortfolioRejection from '../models/PortfolioRejection.js';
 import { WORK_BOOKING_FIELDS, reviewsOfBookings } from './workQuality.js';
 import { reviewView, workScore, teamOfBooking } from '../utils/workReview.js';
 import { myWorkDays, photosDue, artistSafeReview, myPostView } from '../utils/artistPortfolio.js';
 import { footageState, footageFiles, footageFolderName, footageFolderPath, sizeLabel } from '../utils/workFootage.js';
 import { reviewOut } from '../utils/workReviewRules.js';
+import { OPEN_REJECTION_STATES, itemRejectionView, rejectionView } from '../utils/portfolioRejection.js';
+import { SUBMISSION_STATES, sentBackView } from '../utils/portfolioSubmission.js';
+import PortfolioItem from '../models/PortfolioItem.js';
 import { eventDaysOf } from '../utils/crmCare.js';
 import { istStart, istEnd } from '../utils/istDate.js';
 import { dropboxEnabled, dropboxRoot, listFolder, temporaryLink } from './dropbox.js';
 import { countPortfolioPosts, findPortfolioPosts } from './portfolioPosts.js';
+import { profilePhotoTokenOf } from '../utils/storyRules.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 export const oid = (v) => new mongoose.Types.ObjectId(String(v));
+
+/** Where a video she sent stands, for her (utils/portfolioSubmission.js): waiting for the Creative Director, or sent back — and why. */
+export const submissionReviewView = (p) => ({
+  state: p.status,
+  version: p.version ?? 1,
+  title: p.title ?? '',
+  sentBack: sentBackView(p.status === 'returned' ? p.sentBack : null),
+  submittedAt: p.submittedAt ?? null,
+  submittedByName: p.submittedBy?.name ?? '',
+  note: p.submitNote ?? '',
+  rawClips: (p.raw ?? []).length,
+});
 
 export const PORTFOLIO_BOOKING_FIELDS = `${WORK_BOOKING_FIELDS} serviceStart contentCreationRequired`;
 
@@ -62,20 +79,33 @@ const rawOf = (booking, day, rec, today) => ({
 
 /**
  * Her works with a day in [from]..[to] (up to [today]), newest first: each with its days' raw files, the posts credited to her, the
- * client's review (without the team's notes), and the head's review of it.
+ * client's review (without the team's notes), the head's review of it, and — while it is open — its rejection.
  */
 export const myWorks = async (employeeId, { from, to, today }) => {
   const bookings = (await bookingsOf(employeeId, { from, to })).map((b) => ({ b, days: myWorkDays(b, employeeId, { today, from, to }) })).filter((w) => w.days.length);
   if (!bookings.length) return [];
   const ids = bookings.map((w) => w.b._id);
-  const [posts, footage, reviews, mine] = await Promise.all([
+  const [posts, keptOut, footage, reviews, mine, rejected, emp] = await Promise.all([
     findPortfolioPosts({ bookingId: { $in: ids }, artistIds: oid(employeeId), status: 'published' }, { limit: 2000 }), // Instagram posts and Dropbox works
+    // her photos / videos kept out of the gallery as Rejected (training): she sees them, marked, with why — nobody else but the heads
+    // …and her videos waiting for the Creative Director or sent back to her to re-edit (utils/portfolioSubmission.js): hers only
+    PortfolioItem.find({ bookingId: { $in: ids }, artistIds: oid(employeeId), status: { $in: ['rejected', ...SUBMISSION_STATES] } }).sort({ publishedDate: -1 }).limit(500).lean(),
     WorkFootage.find({ bookingId: { $in: ids } }).select('bookingId day folderName links files totalBytes status fileRequestUrl').lean(),
     reviewsOfBookings(ids.map(String)),
     ArtistWorkReview.find({ artistId: oid(employeeId), bookingId: { $in: ids }, kind: 'head' }).lean(),
+    // her works rejected for the portfolio and not yet accepted again
+    PortfolioRejection.find({ artistId: oid(employeeId), bookingId: { $in: ids }, state: { $in: OPEN_REJECTION_STATES } }).lean(),
+    Employee.findById(employeeId).select('skills').lean(),
   ]);
+  // the part(s) she did on each (utils/workParts.js)
+  const as = { me: String(employeeId), skills: new Map([[String(employeeId), emp?.skills ?? []]]) };
   const postsBy = new Map();
-  for (const p of posts) postsBy.set(idOf(p.bookingId), [...(postsBy.get(idOf(p.bookingId)) ?? []), myPostView(p)]);
+  for (const p of posts) postsBy.set(idOf(p.bookingId), [...(postsBy.get(idOf(p.bookingId)) ?? []), myPostView(p, as)]);
+  for (const p of keptOut) {
+    const view = myPostView({ ...p, source: 'dropbox' }, as);
+    const out = p.status === 'rejected' ? { ...view, rejected: true, rejection: itemRejectionView(p) } : { ...view, review: submissionReviewView(p) };
+    postsBy.set(idOf(p.bookingId), [...(postsBy.get(idOf(p.bookingId)) ?? []), out]);
+  }
   const footageBy = new Map(footage.map((f) => [`${idOf(f.bookingId)}|${f.day}`, f]));
   const reviewBy = (bid, kind) => mine.find((r) => idOf(r.bookingId) === bid && r.kind === kind) ?? null;
   return bookings
@@ -92,6 +122,7 @@ export const myWorks = async (employeeId, { from, to, today }) => {
         posts: postsBy.get(bid) ?? [],
         clientReview: artistSafeReview(reviewView(reviews.get(bid) ?? null)),
         headReview: reviewBy(bid, 'head') ? reviewOut(reviewBy(bid, 'head')) : null,
+        rejection: rejectionView(rejected.find((r) => idOf(r.bookingId) === bid) ?? null),
       };
     })
     .sort((x, y) => (y.days[0]?.day ?? '').localeCompare(x.days[0]?.day ?? ''));
@@ -103,7 +134,7 @@ export const clientReviewsFilter = (employeeId) => ({ status: 'submitted', $or: 
 /** The portfolio's header: who she is, and her figures. */
 export const headerOf = async (employeeId) => {
   const [emp, works, posts, rated] = await Promise.all([
-    Employee.findById(employeeId).select('name profileImage instagram artistRole').lean(),
+    Employee.findById(employeeId).select('name profileImage instagram artistRole skills').lean(),
     Booking.countDocuments({ $or: [{ 'assignedStaff.employeeId': oid(employeeId) }, { 'bookingItems.assignedStaff.employeeId': oid(employeeId) }], status: { $nin: ['cancelled', 'canceled', 'rejected', 'lost', 'draft', 'pending', 'postponed'] } }),
     countPortfolioPosts({ artistIds: oid(employeeId), status: 'published' }),
     Review.find(clientReviewsFilter(employeeId)).select('overall brideScore teamMemberScore').limit(2000).lean(),
@@ -113,8 +144,11 @@ export const headerOf = async (employeeId) => {
     employeeId: String(employeeId),
     name: emp?.name ?? '',
     photo: emp?.profileImage ?? '',
+    // a photo she set herself (she may take it off; one HR set, HR changes — controllers/artistStoryController.js)
+    photoMine: !!profilePhotoTokenOf(emp?.profileImage),
     instagram: emp?.instagram ?? '',
     artistRole: emp?.artistRole ?? '',
+    skills: emp?.skills ?? [],
     totals: { works, posts, clientReviews: scores.length, avgClientScore: scores.length ? Math.round((scores.reduce((t, s) => t + s, 0) / scores.length) * 10) / 10 : null },
   };
 };

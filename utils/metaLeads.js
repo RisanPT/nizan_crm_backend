@@ -14,7 +14,7 @@
 import crypto from 'node:crypto';
 
 export const META_GRAPH_VERSION_DEFAULT = 'v25.0';
-export const META_LEAD_SOURCE = 'Paid Ads Leads'; // the CRM's own source for ad leads (sourceKeyOf → meta_ads; the app's kLeadSources)
+export const META_LEAD_SOURCE = 'Meta Ad'; // the CRM's own source for ad leads — one of the four lead sources (utils/marketingLeadStages.js LEAD_SOURCES, 2026-12-08)
 export const META_LEAD_BY = 'Meta Lead Ads'; // createdByName of a lead made from a form
 export const META_MAX_ATTEMPTS = 6;
 export const META_CHECK_MAX_DAYS = 90; // Meta keeps a form's leads for 90 days

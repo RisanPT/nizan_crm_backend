@@ -1,7 +1,7 @@
 // Pure unit tests: node --test tests/artistPortfolio.test.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { monthDays, isPortfolioWork, myWorkDays, photosDue, artistSafeReview, myPostView, othersPostView, othersFilter, filterFacets } from '../utils/artistPortfolio.js';
+import { monthDays, isPortfolioWork, myWorkDays, photosDue, artistSafeReview, myPostView, othersPostView, othersFilter, filterFacets, withoutDropboxLinks } from '../utils/artistPortfolio.js';
 import { photoTypeOf } from '../middleware/portfolioPhotoUpload.js';
 
 const booking = (over = {}) => ({
@@ -122,5 +122,51 @@ test('the filters offer only what has posts: looks in the usual order, districts
   assert.deepEqual(f.looks, [{ value: 'bridal', posts: 5 }, { value: 'party', posts: 1 }]);
   assert.deepEqual(f.districts, [{ value: 'malappuram', posts: 7 }, { value: 'kozhikode', posts: 3 }]);
   assert.deepEqual(f.months, [{ value: '2026-11', posts: 4 }, { value: '2026-10', posts: 2 }]);
-  assert.deepEqual(filterFacets(), { looks: [], districts: [], months: [] });
+  assert.deepEqual(filterFacets(), { looks: [], districts: [], months: [], skills: [] });
+  // the skills: the parts with works credited, in order ('' = part not set is not one)
+  assert.deepEqual(filterFacets([], [], [{ _id: 'draping', n: 2 }, { _id: '', n: 9 }, { _id: 'makeup', n: 5 }]).skills, [
+    { value: 'makeup', label: 'Makeup', posts: 5 },
+    { value: 'draping', label: 'Saree draping', posts: 2 },
+  ]);
 });
+
+test('who did which part: a post names each person and her part; her own view says her part; the filter finds her hair works', () => {
+  const A = 'a'.repeat(24);
+  const B = 'b'.repeat(24);
+  const post = { _id: 'p1', artistIds: [A, B], credits: [{ employeeId: A, part: 'makeup' }, { employeeId: B, part: '' }] };
+  const names = new Map([[A, 'Nihala'], [B, 'Sana']]);
+  assert.deepEqual(othersPostView(post, names).credits, [{ id: A, name: 'Nihala', part: 'makeup' }, { id: B, name: 'Sana', part: '' }]);
+  assert.deepEqual(othersPostView(post, names, { skills: new Map([[B, ['hair']]]) }).credits[1].part, 'hair', 'a part not set: her one skill');
+  assert.deepEqual(myPostView(post, { me: A }).myParts, ['makeup']);
+  assert.deepEqual(myPostView(post, { me: B }).myParts, [], 'part not set: no chip');
+  assert.deepEqual(myPostView(post).myParts, []);
+  const oid = (x) => `oid(${x})`;
+  const f = othersFilter({ artist: B, part: 'hair' }, { oid, monthRange: () => null });
+  assert.deepEqual(f.$and.at(-1), { credits: { $elemMatch: { employeeId: `oid(${B})`, part: 'hair' } } });
+  assert.deepEqual(othersFilter({ part: 'draping' }, { oid, monthRange: () => null }).$and.at(-1), { 'credits.part': 'draping' });
+  assert.equal(othersFilter({ part: 'nails' }, { oid, monthRange: () => null }).$and.length, 2, 'not a part: ignored');
+});
+
+test('protected viewers: every Dropbox work goes out without its link, however deep; Instagram\'s stay; nothing else changes', () => {
+  const when = new Date('2026-12-09T00:00:00Z');
+  const body = {
+    page: 1,
+    posts: [
+      { id: 'd1', source: 'dropbox', permalink: 'https://www.dropbox.com/scl/fi/a/x.mp4?rlkey=k', fileName: 'x.mp4' },
+      { id: 'i1', source: 'instagram', permalink: 'https://www.instagram.com/reel/i1/' },
+    ],
+    stream: '/marketing/media/stream/t',
+    item: { id: 'd2', source: 'dropbox', link: 'https://www.dropbox.com/scl/fi/b/y.mp4?rlkey=k', work: { day: '2026-12-01' } },
+    taking: [{ work: { id: 'd3', source: 'dropbox', link: 'https://www.dropbox.com/x', permalink: 'https://www.dropbox.com/x' } }],
+    at: when,
+  };
+  const out = withoutDropboxLinks(body);
+  assert.deepEqual([out.posts[0].permalink, out.posts[0].fileName, out.posts[1].permalink], ['', 'x.mp4', 'https://www.instagram.com/reel/i1/']);
+  assert.deepEqual([out.item.link, out.item.work.day, out.taking[0].work.link, out.taking[0].work.permalink], ['', '2026-12-01', '', '']);
+  assert.equal(out.stream, '/marketing/media/stream/t', 'the play address stays');
+  assert.equal(out.at, when, 'a date as it is');
+  assert.equal(body.posts[0].permalink, 'https://www.dropbox.com/scl/fi/a/x.mp4?rlkey=k', 'the input is not changed');
+  assert.deepEqual([withoutDropboxLinks(null), withoutDropboxLinks('x'), withoutDropboxLinks(3)], [null, 'x', 3]);
+  assert.equal('link' in withoutDropboxLinks({ source: 'dropbox', permalink: 'p' }), false, 'no field added');
+});
+

@@ -137,7 +137,7 @@ await check('waiting for a first contact: the form lead — where, when, how hot
   assert.equal(w.place, 'Malappuram');
   assert.equal(w.eventInDays, 79);
   assert.equal(w.priority, 'Hot');
-  assert.equal(w.source, 'Meta Ads');
+  assert.equal(w.source, 'Meta Ad', 'one of the four sources (the lead itself still says Meta Ads)');
   assert.equal(w.assignee, 'Sana Sales');
   assert.ok(Number.isFinite(w.waitingMinutes));
   const text = JSON.stringify(ov);
@@ -171,7 +171,7 @@ await check('reports: the last six months by default; leads by source, the team,
   assert.equal(r.body.from, `${monthAfter(today, -5)}-01`);
   assert.equal(r.body.to, today);
   assert.ok(r.body.totals.leads >= 9);
-  assert.equal(r.body.bySource.find((s) => s.name === 'Website').count, 2);
+  assert.equal(r.body.bySource.find((s) => s.name === 'Profile Awareness').count, 2, 'the two website leads');
   const sanaRow = r.body.team.find((t) => t.name === 'Sana Sales');
   assert.equal(sanaRow.booked, 1);
   assert.equal(sanaRow.medianReplyMinutes, 6, 'her one answered form lead');
@@ -250,7 +250,7 @@ await check('filter options: places, sources, salespeople (and Unassigned), even
   for (const p of ['Kochi', 'Kozhikode', 'Thrissur', 'Malappuram']) assert.ok(o.places.includes(p), p);
   assert.equal(o.places.filter((p) => p.toLowerCase() === 'kochi').length, 1, 'Kochi once');
   assert.ok(o.sources.some((s) => /instagram/i.test(s)));
-  assert.ok(o.sources.includes('Website'));
+  assert.deepEqual(o.sources, ['Instagram', 'WhatsApp', 'Profile Awareness', 'Meta Ad'], 'the four sources only (2026-12-08)');
   assert.deepEqual(o.salespeople.find((x) => x.id === String(sana.user._id)), { id: String(sana.user._id), name: 'Sana Sales' });
   assert.deepEqual(o.salespeople.at(-1), { id: '__none__', name: 'Unassigned' });
   assert.ok(o.priorities.includes('Hot'));
@@ -274,7 +274,7 @@ await check('reports take the same filters', async () => {
   const r = (await call('GET', '/ceo/sales/reports?place=Thrissur', ceo)).body;
   assert.equal(r.filtered, true);
   assert.equal(r.totals.leads, 2);
-  assert.equal(r.bySource.find((s) => s.name === 'Website').count, 2);
+  assert.equal(r.bySource.find((s) => s.name === 'Profile Awareness').count, 2);
   const s = (await call('GET', `/ceo/sales/reports?salesperson=${sana.user._id}`, ceo)).body;
   assert.equal(s.totals.bookings, 1);
   assert.deepEqual(s.byRegion.map((x) => x.name), ['Kozhikode']);
@@ -293,6 +293,41 @@ await check('the period: today against yesterday, this month against the same da
   assert.deepEqual([c.period.from, c.period.to, c.period.prevFrom, c.period.prevTo], [yesterday, today, addDays(today, -3), addDays(today, -2)]);
   assert.equal(ov.period.key, 'week');
   assert.equal(ov.period.from, weekFrom);
+});
+
+await check('the Overview (2026-12-08 mockup): leads today, the month so far against the same days before, conversions, revenue, its weeks, the four sources', async () => {
+  const r = await q('/summary');
+  assert.equal(r.status, 200);
+  const s = r.body;
+  assert.deepEqual([s.period.key, s.period.from, s.period.to], ['month', `${m0}-01`, today], 'this month so far by default');
+  assert.equal(s.kpis.leadsToday, ov.kpis.newToday, 'the same count as Lead Analytics');
+  assert.ok(s.kpis.conversions >= 1, 'the Kochi lead booked today');
+  assert.deepEqual(s.sources.map((x) => x.label), ['Instagram', 'WhatsApp', 'Profile Awareness', 'Meta Ad']);
+  assert.equal(s.sources.reduce((a, x) => a + x.count, 0), s.kpis.leads, 'every lead in one of the four');
+  assert.equal(s.buckets[0].label, 'Week 1');
+  assert.equal(s.buckets[0].from, `${m0}-01`);
+  assert.ok(s.buckets.length >= 4 && s.buckets.length <= 5, 'weeks 1–7 … 29–end');
+  assert.equal(s.buckets.filter((b) => !b.future).reduce((a, b) => a + b.leads, 0), s.kpis.leads, 'the weeks add up to the month so far');
+  assert.ok(s.buckets.every((b) => (b.from > today) === Boolean(b.future)), 'weeks after today are marked to come');
+  // revenue = bookings made, as the period's sales on the other tabs
+  const m = (await q('?period=month')).body;
+  assert.equal(s.kpis.revenue, m.sales.week.value);
+  const t = (await q('?period=today')).body;
+  assert.equal(s.revenue.today, t.sales.week.value);
+  assert.ok(Array.isArray(s.insights) && s.insights.every((i) => ['good', 'bad', 'info'].includes(i.tone) && i.text));
+  assert.ok(!JSON.stringify(s).includes('Rahma Secret'), 'no client name');
+  // last month: the whole month before, against the one before it
+  const lm = (await q('/summary?period=last_month')).body;
+  assert.equal(lm.period.from, `${monthAfter(today, -1)}-01`);
+  assert.ok(lm.period.to < `${m0}-01`);
+  // a filter narrows it; who may open it
+  const ig = (await q('/summary?source=Instagram')).body;
+  assert.equal(ig.filtered, true);
+  assert.equal(ig.kpis.leadsToday, 2, 'the two Instagram leads of today');
+  assert.deepEqual(ig.sources.filter((x) => x.count > 0).map((x) => x.label), ['Instagram']);
+  for (const who of [sana, artist]) assert.equal((await q('/summary', who)).status, 403);
+  assert.equal((await call('GET', '/ceo/sales/summary')).status, 401);
+  assert.equal((await q('/summary', ed)).status, 200, 'the Executive Director too');
 });
 
 await check('a period that makes no sense is refused with a reason', async () => {

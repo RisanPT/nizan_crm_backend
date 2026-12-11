@@ -74,6 +74,18 @@ const contentItemSchema = mongoose.Schema(
     // automatic credit; '' = nobody yet) and the tags it got by itself (look, district, month, brand).
     bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', default: null },
     artistIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Employee' }], default: [] },
+    // WHO DID WHICH PART (utils/workParts.js; 2026-12-09): each person and her part — makeup / hair / draping, '' = on the team, part
+    // not set. artistIds stays the people in it (every older read uses it).
+    credits: {
+      type: [
+        {
+          employeeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', required: true },
+          part: { type: String, enum: ['makeup', 'hair', 'draping', ''], default: '' },
+          _id: false,
+        },
+      ],
+      default: undefined,
+    },
     creditSource: { type: String, enum: ['', 'work', 'caption', 'manual'], default: '' },
     workTags: { type: [String], default: [] },
     // From the Instagram sync: what the post is, and its picture as Instagram gives it (a link that EXPIRES after a few days — the
@@ -83,6 +95,9 @@ const contentItemSchema = mongoose.Schema(
     portfolioThumbUrl: { type: String, default: '', trim: true },
 
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    // this Instagram post IS that Dropbox video of the artists' gallery, posted by Marketing (Ready to post — services/readyToPost.js):
+    // the gallery shows the video, not this post twice
+    dropboxItemId: { type: mongoose.Schema.Types.ObjectId, ref: 'PortfolioItem', default: null },
   },
   { timestamps: true },
 );
@@ -92,6 +107,7 @@ contentItemSchema.index({ brand: 1, status: 1, scheduledDate: 1 });
 contentItemSchema.index({ shootId: 1 });
 contentItemSchema.index({ assetId: 1 });
 contentItemSchema.index({ artistIds: 1, publishedDate: -1 });
+contentItemSchema.index({ 'credits.employeeId': 1, 'credits.part': 1 }, { sparse: true });
 contentItemSchema.index({ bookingId: 1 });
 // the Creative Director's dashboard: posts published in a range, and the posts waiting for review
 contentItemSchema.index({ publishedDate: -1 });

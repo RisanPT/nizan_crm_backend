@@ -7,6 +7,7 @@ import StylistClient from '../models/StylistClient.js';
 import { postDoc, safePost } from '../services/posting.js';
 import { regionScopedMatch } from '../utils/geoScope.js';
 import { advancedLeadConditions, demandBy, demandRows, demandWindow, DEMAND_ROWS } from '../utils/leadFilters.js';
+import { leadSourceGroup, normalizeLeadSource } from '../utils/marketingLeadStages.js';
 import { addDays, istStart, todayIst } from '../utils/istDate.js';
 import { worksBetween } from '../utils/crmCare.js';
 import { applyLeadGeography } from '../services/leadGeography.js';
@@ -129,6 +130,18 @@ const auditEntry = (req, action, note = '') => ({
 });
 
 /**
+ * The Leads list's source filter: the source picked (Instagram, WhatsApp, Profile Awareness, Meta Ad — or an older spelling, read as
+ * its group) → a condition matching every saved spelling counted in that group (2026-12-08: older leads keep their own source), or
+ * null for All. WhatsApp also takes the leads saved with no source.
+ */
+const sourceCondition = async (picked) => {
+  if (!picked || picked === 'All') return null;
+  const group = leadSourceGroup(String(picked));
+  const values = (await Lead.distinct('source')).filter((v) => leadSourceGroup(v) === group);
+  return group.key === 'whatsapp' ? { $or: [{ source: { $in: values } }, { source: { $in: [null, ''] } }] } : { source: { $in: values } };
+};
+
+/**
  * The Leads list's filter → { query } or { error }: who may see which leads (a salesperson: her own), the salesperson picked, the
  * search, status, source, month (the day the lead came in) and the advanced filters (utils/leadFilters.js). Shared by the list and
  * the "most demanded" view, so both count the same leads. The territory scope (regionScopedMatch) is added by the caller.
@@ -180,13 +193,9 @@ const leadListQuery = (user, q = {}) => {
     and.push({ $or: or });
   }
 
-  if (source && source !== 'All') {
-    if (source === 'Other') {
-      and.push({ source: { $nin: ['Instagram', 'YouTube', 'Reference', 'Walk-in'] } });
-    } else {
-      and.push({ source: String(source) });
-    }
-  }
+  // the source picked (one of the four — utils/marketingLeadStages.js) matches the older spellings counted in it: sourceCondition
+  if (q.sourceCondition) and.push(q.sourceCondition);
+  else if (source && source !== 'All') and.push({ source: String(source) });
 
   if (month && month !== 'All') {
     const [year, monthStr] = String(month).split('-');
@@ -218,7 +227,7 @@ export const getLeads = async (req, res) => {
   const limit = parseInt(req.query.limit) || 20;
   const skip = (page - 1) * limit;
 
-  const built = leadListQuery(req.user, req.query);
+  const built = leadListQuery(req.user, { ...req.query, sourceCondition: await sourceCondition(req.query.source) });
   if (built.error) return res.status(400).json({ message: built.error });
   const { query } = built;
 
@@ -341,7 +350,7 @@ export const getLeadDemand = async (req, res) => {
   const rest = { ...req.query };
   delete rest.eventFrom;
   delete rest.eventTo;
-  const built = leadListQuery(req.user, rest);
+  const built = leadListQuery(req.user, { ...rest, sourceCondition: await sourceCondition(rest.source) });
   if (built.error) return res.status(400).json({ message: built.error });
   try {
     const match = { ...built.query, ...(await regionScopedMatch(req.user)) };
@@ -594,12 +603,8 @@ export const getLeadsReport = async (req, res) => {
         .map(([key, count]) => ({ key, count }))
         .sort((a, b) => b.count - a.count);
     };
-    const SOURCE_BUCKETS = ['Instagram', 'YouTube', 'Reference', 'Walk-in'];
-    const sourceKey = (l) => {
-      const s = (l.source || '').trim();
-      if (!s) return 'Other';
-      return SOURCE_BUCKETS.includes(s) ? s : 'Other';
-    };
+    // the four lead sources (older spellings counted in theirs — utils/marketingLeadStages.js)
+    const sourceKey = (l) => leadSourceGroup(l.source).label;
 
     // Daily series (IST days) across the period.
     const series = [];
@@ -647,6 +652,8 @@ export const createLead = async (req, res) => {
     const leadData = stripServerOwned({ ...req.body });
     // Old app versions may still send this; duplicates are no longer allowed.
     delete leadData.allowDuplicate;
+    // One of the four lead sources only (2026-12-08) — an older spelling an old app sends is saved as its group.
+    leadData.source = normalizeLeadSource(leadData.source);
     // Pincode / district → consistent stored geography (the region and names are derived). Country / city and the other
     // marketing details (WhatsApp, e-mail, budget, language, referral, creative) are checked the same way.
     try {
@@ -713,6 +720,8 @@ export const updateLead = async (req, res) => {
     if (!existing) {
       return res.status(404).json({ message: 'Lead not found' });
     }
+    // A changed source is one of the four (2026-12-08); an older lead's own source, sent back unchanged, is kept as it was.
+    if (leadData.source !== undefined && leadData.source !== existing.source) leadData.source = normalizeLeadSource(leadData.source);
 
     // Changing a number to one another lead already uses would create a
     // duplicate — refuse it like createLead does.

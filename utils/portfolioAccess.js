@@ -37,3 +37,19 @@ export const mayManageGallery = (u) => ['admin', 'manager'].includes(lc(u?.role)
  * their writes anyway). Marketing and the Creative Director are let in by contentController.canEnterCreative.
  */
 export const isGalleryViewer = (u) => isLeadership(u);
+
+/**
+ * May set a person's skills (makeup / hair / draping — the parts her portfolio is credited by; utils/workParts.js): the Creative
+ * Director, admin and management, the Artist Head, and HR.
+ */
+export const maySetSkills = (u) => mayManageGallery(u) || isArtistHead(u) || lc(u?.role) === 'hr';
+
+/**
+ * May open a portfolio work OUTSIDE the app — its Dropbox link, the file itself? Only the Creative Director, admin / management,
+ * Marketing ([creative] = canEnterCreative(u), which needs the role's permissions) and leadership. Everyone else — the artists and
+ * assistants, the Artist Head, HR, the review panel — sees the work only inside the app, protected: no Dropbox link, a play address
+ * bound to their login, their name over the video, screen recording blocked where the phone allows (the user, 2026-12-09: "Artists +
+ * reviewers only").
+ */
+export const opensPortfolioOutside = (u, { creative = false } = {}) => creative === true || mayManageGallery(u) || isGalleryViewer(u);
+

@@ -171,3 +171,86 @@ export const workLine = (w) => {
   const day = d?.day ? new Date(`${d.day}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '';
   return [`#${w.bookingNumber || '—'} ${w.customerName ?? ''}`.trim(), [day, fmt12(d?.start)].filter(Boolean).join(' '), w.role === 'lead' ? 'main artist' : 'assistant'].filter(Boolean).join(' · ');
 };
+
+// ── PHASE 2 (2026-12-07): HR's pay review, the fleet flag, the report ───────────────────────────────────────────────────────────────
+
+/**
+ * HR's pay review of an emergency leave: which of its working days are paid from a leave type's balance — the FIRST ones, as many as
+ * the balance covers (each year its own balance) — and which are loss of pay (the rest). [available]: { 'YYYY': days left } or null (a
+ * type without a quota: every day paid). [per]: 1, or 0.5 for a half-day leave. → { paid: [days], lop: [days], paidDays, lopDays }
+ */
+export const splitPay = ({ workingDays = [], per = 1, available = null }) => {
+  const left = available ? { ...available } : null;
+  let i = 0;
+  for (; i < workingDays.length; i += 1) {
+    if (!left) continue;
+    const y = String(workingDays[i]).slice(0, 4);
+    if (!((Number(left[y]) || 0) >= per)) break;
+    left[y] -= per;
+  }
+  const paid = workingDays.slice(0, i);
+  const lop = workingDays.slice(i);
+  return { paid, lop, paidDays: paid.length * per, lopDays: lop.length * per };
+};
+
+/** A driver or a vehicle on the work: the package's driver, else the booking's own. → { involved, driverName, vehicleId } */
+export const fleetOfWork = ({ booking, unitStaff = [] }) => {
+  const driver = (unitStaff ?? []).find((s) => s?.roleType === 'driver') ?? (booking?.assignedStaff ?? []).find((s) => s?.roleType === 'driver') ?? null;
+  const vehicleId = booking?.vehicleId ? idOf(booking.vehicleId) : '';
+  return { involved: !!driver || !!booking?.driverId || !!vehicleId, driverName: driver?.artistName || booking?.driverName || '', vehicleId };
+};
+
+/** Minutes from a case opening to its cover (a covered case), else null. */
+export const minutesToCover = (c) => {
+  if (c?.status !== 'covered' || !c.createdAt || !c.closedAt) return null;
+  return Math.max(0, Math.round((new Date(c.closedAt).getTime() - new Date(c.createdAt).getTime()) / 60000));
+};
+
+/** How a case stands for the report: covered | handled | missed | open | dropped (its reason went: leave cancelled, work moved…). */
+export const caseResult = (c, today) => {
+  if (c?.status === 'covered') return 'covered';
+  if (c?.status === 'open') return String(c.lastDay) < today ? 'missed' : 'open';
+  return c?.outcome === 'handled' ? 'handled' : 'dropped';
+};
+
+const mean = (xs) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
+
+/**
+ * The emergency-leave report. [leaves]: the emergency leaves (the whole leave — not a split's loss-of-pay part), [cases]: their cover
+ * cases. → { totals, artists: [{ employeeId, name, leaves, days, lopDays, payPending, works, covered, handled, missed, open, dropped,
+ * clientTold, avgCoverMinutes, lastDay }] } — the most leaves first.
+ */
+export const coverReport = ({ leaves = [], cases = [], today = '' }) => {
+  const blank = (employeeId, name) => ({ employeeId, name, leaves: 0, days: 0, lopDays: 0, payPending: 0, works: 0, covered: 0, handled: 0, missed: 0, open: 0, dropped: 0, clientTold: 0, minutes: [], lastDay: '' });
+  const by = new Map();
+  const row = (id, name) => {
+    if (!by.has(id)) by.set(id, blank(id, name));
+    const r = by.get(id);
+    if (!r.name && name) r.name = name;
+    return r;
+  };
+  for (const l of leaves) {
+    const r = row(idOf(l.employeeId), l.employeeName ?? '');
+    r.leaves += 1;
+    r.days += Number(l.payReview?.originalDays ?? l.days) || 0;
+    if (l.payReview?.status === 'done') r.lopDays += Number(l.payReview.lopDays) || 0;
+    else r.payPending += 1;
+    const day = l.fromDay ?? '';
+    if (day > r.lastDay) r.lastDay = day;
+  }
+  for (const c of cases) {
+    const r = row(idOf(c.employeeId), c.employeeName ?? '');
+    r.works += 1;
+    r[caseResult(c, today)] += 1;
+    if (c.clientToldAt) r.clientTold += 1;
+    const m = minutesToCover(c);
+    if (m != null) r.minutes.push(m);
+  }
+  const artists = [...by.values()]
+    .map(({ minutes, ...r }) => ({ ...r, avgCoverMinutes: mean(minutes) }))
+    .sort((a, b) => b.leaves - a.leaves || b.days - a.days || b.works - a.works || a.name.localeCompare(b.name));
+  const sum = (k) => artists.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+  const allMinutes = cases.map(minutesToCover).filter((m) => m != null);
+  const totals = { artists: artists.length, ...Object.fromEntries(['leaves', 'days', 'lopDays', 'payPending', 'works', 'covered', 'handled', 'missed', 'open', 'dropped', 'clientTold'].map((k) => [k, sum(k)])), avgCoverMinutes: mean(allMinutes) };
+  return { totals, artists };
+};

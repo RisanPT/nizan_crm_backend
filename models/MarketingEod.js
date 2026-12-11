@@ -16,6 +16,9 @@ const marketingRoleSchema = new mongoose.Schema(
     name: { type: String, required: true, unique: true, trim: true },
     sortOrder: { type: Number, default: 0 },
     isActive: { type: Boolean, default: true },
+    // The Daily EOD pages this role files ('social' / 'production'); not set = worked out from what the member counts
+    // (utils/marketingDailyReport.js resolvePages).
+    reportPages: { type: [{ type: String, enum: ['social', 'production'] }], default: undefined },
   },
   { timestamps: true }
 );
@@ -30,6 +33,9 @@ const marketingTeamMemberSchema = new mongoose.Schema(
     activeTo: { type: Date, default: null },
     sortOrder: { type: Number, default: 0 },
     isActive: { type: Boolean, default: true },
+    // The Daily EOD pages this member files (not set = their role's) and the Instagram pages they handle (not set = every page).
+    reportPages: { type: [{ type: String, enum: ['social', 'production'] }], default: undefined },
+    reportBrands: { type: [{ type: String, enum: ['main', 'kerala'] }], default: undefined },
   },
   { timestamps: true }
 );
@@ -107,6 +113,9 @@ const marketingCalendarSettingSchema = new mongoose.Schema(
     editWindowDays: { type: Number, default: 2, min: 0 },
     // FR-11: HH:mm (IST) at which members who haven't filed are reminded.
     reminderTime: { type: String, default: '19:00' },
+    // From this day (YYYY-MM-DD) a member who files Daily EOD pages counts as "filed" only with a SUBMITTED Daily EOD
+    // (reminders + Missed EODs). null = off: hours on the day entry decide, as before.
+    dailyReportFrom: { type: String, default: null },
   },
   { timestamps: true }
 );

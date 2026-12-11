@@ -9,6 +9,7 @@ import { isWorkArtist } from './portfolioAccess.js';
 import { footageState } from './workFootage.js';
 import { addDays } from './istDate.js';
 import { LOOK_NAMES } from './workTags.js';
+import { PARTS, PART_LABELS, effectiveCredits, partsOf } from './workParts.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const lc = (v) => String(v ?? '').trim().toLowerCase();
@@ -53,8 +54,11 @@ const dayOf = (d) => {
   return t && !Number.isNaN(t.getTime()) ? new Date(t.getTime() + 5.5 * 3600e3).toISOString().slice(0, 10) : '';
 };
 
-/** One of HER posts (her own portfolio: she may see everything about her own work). */
-export const myPostView = (p) => ({
+/**
+ * One of HER posts (her own portfolio: she may see everything about her own work). [me] = her employee id, [skills] = Map(employee id
+ * → skills): the part(s) she did on it (myParts; [] = part not set).
+ */
+export const myPostView = (p, { me = '', skills = new Map() } = {}) => ({
   id: idOf(p),
   title: p.title ?? '',
   contentType: p.contentType ?? '',
@@ -68,11 +72,14 @@ export const myPostView = (p) => ({
   bookingId: p.bookingId ? idOf(p.bookingId) : null,
   source: sourceOf(p),
   fileName: p.fileName ?? '',
+  // a Dropbox video Marketing posted on Instagram: the post's (public) link — utils/readyToPost.js
+  instagram: p.post?.state === 'posted' ? p.post.permalink ?? '' : '',
   workDay: sourceOf(p) === 'dropbox' ? p.workDay || '' : '',
+  myParts: me ? partsOf(effectiveCredits(p, skills), me).filter(Boolean) : [],
 });
 
 /** A COLLEAGUE's post: the work as it went out — never who the client was. [names] = Map(employee id → name). */
-export const othersPostView = (p, names = new Map(), { myReviews = [], withWork = false, clients = new Map() } = {}) => ({
+export const othersPostView = (p, names = new Map(), { myReviews = [], withWork = false, clients = new Map(), skills = new Map() } = {}) => ({
   id: idOf(p),
   contentType: p.contentType ?? '',
   mediaType: p.mediaType ?? '',
@@ -84,10 +91,16 @@ export const othersPostView = (p, names = new Map(), { myReviews = [], withWork 
   // the look and the place (the month and brand tags are left out: the day says when)
   tags: (p.workTags ?? []).filter((t) => !/^\d{4}-\d{2}$/.test(t) && !['main', 'kerala'].includes(t)),
   artists: (p.artistIds ?? []).map(idOf).filter((id) => names.has(id)).map((id) => ({ id, name: names.get(id) })),
+  // who did which part (utils/workParts.js): "Makeup · Nihala  Hair · Sana"; part '' = on it, part not set
+  credits: effectiveCredits(p, skills)
+    .filter((c) => names.has(c.employeeId))
+    .map((c) => ({ id: c.employeeId, name: names.get(c.employeeId), part: c.part })),
   // the reviews the viewer wrote of this post's artists (her own; nobody else's)
   myReviews,
   source: sourceOf(p),
   fileName: p.fileName ?? '',
+  // a Dropbox video Marketing posted on Instagram: the post's (public) link — utils/readyToPost.js
+  instagram: p.post?.state === 'posted' ? p.post.permalink ?? '' : '',
   // the Artist Gallery's own view only (never an artist's Other Artists): the work it shows ("More from this work"), its bride
   // ([clients] = Map(booking id → name)) and, for a Dropbox work, its own name ("Full film") and day
   ...(withWork
@@ -100,11 +113,15 @@ export const othersPostView = (p, names = new Map(), { myReviews = [], withWork 
     : {}),
 });
 
-/** The Other Artists filter as a query on posts (all optional). [me] = the viewer's employee id: her own posts are not "other". */
-export const othersFilter = ({ me, artist = '', look = '', district = '', month = '', work = '' }, { oid, monthRange }) => {
+/**
+ * The Other Artists filter as a query on posts (all optional). [me] = the viewer's employee id: her own posts are not "other". [part] =
+ * makeup / hair / draping: the works someone did that part of — with [artist], the ones SHE did that part of (her hair portfolio).
+ */
+export const othersFilter = ({ me, artist = '', look = '', district = '', month = '', work = '', part = '' }, { oid, monthRange }) => {
   const and = [{ status: 'published' }, { 'artistIds.0': { $exists: true } }];
   if (me) and.push({ artistIds: { $ne: oid(me) } });
   if (artist) and.push({ artistIds: oid(artist) });
+  if (part && PARTS.includes(part)) and.push(artist ? { credits: { $elemMatch: { employeeId: oid(artist), part } } } : { 'credits.part': part });
   if (work) and.push({ bookingId: oid(work) }); // one work's finished works (both sources)
   for (const t of [look, district].map(lc).filter(Boolean)) and.push({ workTags: t });
   if (month) and.push({ publishedDate: monthRange(month) });
@@ -114,9 +131,10 @@ export const othersFilter = ({ me, artist = '', look = '', district = '', month 
 /**
  * What the Other Artists filters can offer, from the tags on the published, credited posts ([tagRows] = [{ _id: tag, n }]) and the
  * months they went out in ([monthRows] = [{ _id: 'YYYY-MM', n }]): the looks (in the usual order), the districts (most posts first) and
- * the months (newest first). A month or brand tag is neither.
+ * the months (newest first). A month or brand tag is neither. [partRows] = [{ _id: part, n }] → the skills (how many works have that
+ * part credited; the parts with works, in order).
  */
-export const filterFacets = (tagRows = [], monthRows = []) => {
+export const filterFacets = (tagRows = [], monthRows = [], partRows = []) => {
   const counts = new Map(tagRows.filter((r) => r && typeof r._id === 'string' && r._id).map((r) => [r._id, Number(r.n) || 0]));
   const looks = LOOK_NAMES.filter((l) => counts.has(l)).map((l) => ({ value: l, posts: counts.get(l) }));
   const districts = [...counts.entries()]
@@ -127,5 +145,27 @@ export const filterFacets = (tagRows = [], monthRows = []) => {
     .filter((r) => /^\d{4}-\d{2}$/.test(String(r?._id ?? '')))
     .sort((a, b) => String(b._id).localeCompare(String(a._id)))
     .map((r) => ({ value: String(r._id), posts: Number(r.n) || 0 }));
-  return { looks, districts, months };
+  const parts = new Map(partRows.filter((r) => PARTS.includes(r?._id)).map((r) => [r._id, Number(r.n) || 0]));
+  const skills = PARTS.filter((p) => parts.get(p)).map((value) => ({ value, label: PART_LABELS[value], posts: parts.get(value) }));
+  return { looks, districts, months, skills };
 };
+
+/**
+ * [body] (an answer about to be sent) with every Dropbox work's links blanked — `permalink` and `link` of any object whose source is
+ * 'dropbox', however deep — for a viewer who sees the work only inside the app (utils/portfolioAccess.js opensPortfolioOutside). The app
+ * plays a work by its id (GET /items/:id/media), never by its link, so nothing stops playing; "Open in Dropbox" goes away by itself.
+ * Instagram's links are public and stay. Other values are returned as they are; the input is not changed.
+ */
+export const withoutDropboxLinks = (body, depth = 0) => {
+  if (depth > 12 || body === null || typeof body !== 'object') return body;
+  if (Array.isArray(body)) return body.map((x) => withoutDropboxLinks(x, depth + 1));
+  if (Object.getPrototypeOf(body) !== Object.prototype) return body; // a Date, an ObjectId, a Buffer…: as it is
+  const out = {};
+  for (const [k, v] of Object.entries(body)) out[k] = withoutDropboxLinks(v, depth + 1);
+  if (out.source === 'dropbox') {
+    if ('permalink' in out) out.permalink = '';
+    if ('link' in out) out.link = '';
+  }
+  return out;
+};
+

@@ -9,8 +9,28 @@ import mongoose from 'mongoose';
 const portfolioItemSchema = new mongoose.Schema(
   {
     source: { type: String, enum: ['dropbox'], default: 'dropbox' },
-    // published = in the gallery; removed = taken out by the Creative Director / admin (kept for the record)
-    status: { type: String, enum: ['published', 'removed'], default: 'published' },
+    // published = in the gallery; rejected = kept OUT of the gallery for training (her own portfolio shows it, marked, and so does the
+    // heads' Training list — utils/portfolioRejection.js); removed = taken out by the Creative Director / admin (kept for the record)
+    // submitted = an ARTIST sent it (edited + raw), waiting for the Creative Director; returned = the CD sent it back to its artists to
+    // re-edit (they see it locked, with why; nobody else sees it) — utils/portfolioSubmission.js. Both are out of the gallery and Reels.
+    status: { type: String, enum: ['published', 'rejected', 'removed', 'submitted', 'returned'], default: 'published' },
+    // why it was rejected (while status is 'rejected'): reasons = ITEM_REJECTION_REASONS keys
+    rejection: {
+      type: new mongoose.Schema(
+        {
+          reasons: { type: [String], default: [] },
+          note: { type: String, default: '', maxlength: 500 },
+          at: { type: Date, default: null },
+          by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+          byName: { type: String, default: '' },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    // link = a Dropbox link pasted; upload = a file sent from the app into the company Dropbox (dropboxPath = where it went)
+    origin: { type: String, enum: ['link', 'upload'], default: 'link' },
+    dropboxPath: { type: String, default: '' },
     // its own name ("Full film", "Reel", "Highlights") — a bride often has two videos
     title: { type: String, default: '', trim: true, maxlength: 120 },
     // the link as pasted (rlkey and all — newer Dropbox links do not open without it); permalink = the same, for the "open" button
@@ -26,6 +46,18 @@ const portfolioItemSchema = new mongoose.Schema(
     portfolioThumbUrl: { type: String, default: '', trim: true },
     bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', required: true },
     artistIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Employee' }], default: [] },
+    // WHO DID WHICH PART (utils/workParts.js; 2026-12-09): each person and her part — makeup / hair / draping, '' = on the team, part
+    // not set. artistIds stays the people in it (every older read uses it).
+    credits: {
+      type: [
+        {
+          employeeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', required: true },
+          part: { type: String, enum: ['makeup', 'hair', 'draping', ''], default: '' },
+          _id: false,
+        },
+      ],
+      default: undefined,
+    },
     workTags: { type: [String], default: [] },
     creditSource: { type: String, default: 'manual' },
     // the work's day (IST noon) — the gallery sorts and filters by month on it
@@ -34,14 +66,103 @@ const portfolioItemSchema = new mongoose.Schema(
     // to that day's artists (utils/galleryWorks.js). '' = the whole booking (added before 2026-12-03, or no day picked)
     workDay: { type: String, default: '' },
     addedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    // the reel review panel (services/reelReview.js): how many times it was sent (claimed atomically — two sends at once make one round),
+    // when last, and the round whose reviews its artists were told about
+    reviewRound: { type: Number, default: 0 },
+    reviewSentAt: { type: Date, default: null },
+    reviewNotifiedRound: { type: Number, default: 0 },
     addedByName: { type: String, default: '' },
+    // ── sent by an artist / sent back to her (2026-12-10; utils/portfolioSubmission.js) ──
+    // who sent it, when, and her note to the Creative Director
+    submittedBy: {
+      type: new mongoose.Schema(
+        {
+          userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+          employeeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', default: null },
+          name: { type: String, default: '' },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    submittedAt: { type: Date, default: null },
+    submitNote: { type: String, default: '', maxlength: 500 },
+    // the raw clips sent with it (the work day's footage folder in Dropbox) — the Creative Director plays them next to the edit.
+    // name = its name in Dropbox; original = the camera's name she sent it with ("IMG_0101.MOV" — what the CD sees)
+    raw: {
+      type: [{ path: String, name: String, original: String, size: Number, at: Date, byName: String, _id: false }],
+      default: undefined,
+    },
+    // the file now is version [version]; the earlier files (newest first), each with the send-back that asked for the next one
+    version: { type: Number, default: 1 },
+    versions: {
+      type: [
+        {
+          version: Number,
+          fileUrl: String,
+          link: String,
+          permalink: String,
+          fileName: String,
+          dropboxPath: String,
+          portfolioThumbUrl: String,
+          at: Date,
+          byName: String,
+          sentBack: { type: mongoose.Schema.Types.Mixed, default: null },
+          _id: false,
+        },
+      ],
+      default: undefined,
+    },
+    // why it was sent back (while 'returned'): reedit = fix this edit, resubmit = send a different video
+    sentBack: {
+      type: new mongoose.Schema(
+        {
+          kind: { type: String, enum: ['reedit', 'resubmit'], default: 'reedit' },
+          reasons: { type: [String], default: [] },
+          note: { type: String, default: '', maxlength: 500 },
+          // notes pinned to moments of the video (seconds), in time order — utils/portfolioSubmission.js cleanPins
+          marks: { type: [{ at: Number, note: { type: String, maxlength: 200 }, _id: false }], default: undefined },
+          at: { type: Date, default: null },
+          by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+          byName: { type: String, default: '' },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    approvedAt: { type: Date, default: null },
+    approvedByName: { type: String, default: '' },
+    // when it went into the gallery (added / approved / put back) — Reels shows the newest first by it (older ones have none: their
+    // createdAt stands in)
+    liveAt: { type: Date, default: null },
     removedAt: { type: Date, default: null },
     removedByName: { type: String, default: '' },
+    // ── Ready to post (2026-12-10; utils/readyToPost.js) ── Marketing's answer on an approved video: posted on Instagram (its link —
+    // contentId = the Instagram sync's post of it, which the gallery then leaves out: this video stands for it) or not posting. None
+    // = still to post.
+    post: {
+      type: new mongoose.Schema(
+        {
+          state: { type: String, enum: ['posted', 'skipped'], required: true },
+          permalink: { type: String, default: '' },
+          shortcode: { type: String, default: '' },
+          postedAt: { type: Date, default: null },
+          contentId: { type: mongoose.Schema.Types.ObjectId, ref: 'ContentItem', default: null },
+          note: { type: String, default: '', maxlength: 300 },
+          at: { type: Date, default: null },
+          by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+          byName: { type: String, default: '' },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
   },
   { timestamps: true }
 );
 
 portfolioItemSchema.index({ artistIds: 1, publishedDate: -1 });
+portfolioItemSchema.index({ 'credits.employeeId': 1, 'credits.part': 1 });
 portfolioItemSchema.index({ bookingId: 1 });
 portfolioItemSchema.index({ status: 1, publishedDate: -1 });
 // the same file is added to a work once

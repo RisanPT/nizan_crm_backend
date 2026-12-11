@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import Booking from '../models/Booking.js';
 import CoverCase from '../models/CoverCase.js';
 import Employee from '../models/Employee.js';
+import Vehicle from '../models/Vehicle.js';
 import LeaveRequest from '../models/LeaveRequest.js';
 import { AllocationRefusal, loadAllocationState, placedUnitsOf, syncAllocationsForBooking } from './artistAllocation.js';
 import { getAllocationSettings } from './allocationSettings.js';
@@ -10,6 +11,7 @@ import * as A from '../utils/artistAllocation.js';
 import * as C from '../utils/leaveCover.js';
 import { normalizeAssignedStaff, packageStaffOf, staffByUnit, summarizeAssignedStaff } from '../utils/bookingStaff.js';
 import { mayAllocate, mayApproveExtra, mayViewAllocation } from '../utils/allocationAccess.js';
+import { isLeaveDeskUser } from '../utils/leaveDesk.js';
 import { addDays, istDayKey, istEnd, istStart, todayIst } from '../utils/istDate.js';
 import { getUserIdsByEmployeeIds, getUserIdsByRoles, notify, NOTIFICATION_TYPES } from '../utils/notify.js';
 
@@ -25,13 +27,18 @@ import { getUserIdsByEmployeeIds, getUserIdsByRoles, notify, NOTIFICATION_TYPES 
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const FIELDS =
-  'bookingNumber customerName status selectedDates bookingDate serviceStart serviceEnd eventSlot service pincode address district region districtId mapUrl dateMaps bookingItems assignedStaff salesPersonId createdBy updatedAt createdAt';
+  'bookingNumber customerName phone status selectedDates bookingDate serviceStart serviceEnd eventSlot service pincode address district region districtId mapUrl dateMaps bookingItems assignedStaff driverId driverName vehicleId salesPersonId createdBy updatedAt createdAt';
 /** Who is told a work needs cover (admins get a copy of every notification anyway). */
 const HEAD_ROLES = ['artist_head', 'crm_manager', 'crm'];
+/** Fleet: told when the artist on a work with a driver / vehicle changes; re-checks the trip (as fleetController's FLEET_MANAGER_ROLES). */
+const FLEET_ROLES = ['fleet_manager', 'admin', 'manager'];
+export const mayFleet = (user) => FLEET_ROLES.includes(String(user?.role ?? '').trim().toLowerCase());
 const MAX_WINDOW_DAYS = 120;
 
 /** A leave's days and half: { fromDay, toDay, halfDay } (India time; leave dates are stored at midday UTC). */
 export const leaveWindowOf = (lr) => ({ fromDay: istDayKey(lr.fromDate), toDay: istDayKey(lr.toDate), halfDay: lr.halfDay || 'none' });
+/** The same for the whole leave — a leave HR split for pay (its paid part kept here) runs to payReview.originalToDate. */
+export const wholeWindowOf = (lr) => ({ ...leaveWindowOf(lr), ...(lr.payReview?.originalToDate ? { toDay: istDayKey(lr.payReview.originalToDate) } : {}) });
 
 const daysFrom = (fromDay, toDay) => {
   const out = [];
@@ -112,11 +119,52 @@ export const caseView = (c, today = todayIst()) => ({
   createdAt: c.createdAt ?? null,
   urgent: c.status === 'open' && C.isUrgent(c, today),
   missed: c.status === 'open' && String(c.lastDay) < today,
+  clientPhone: c.clientPhone ?? '',
+  clientToldAt: c.clientToldAt ?? null,
+  clientToldByName: c.clientToldByName ?? '',
+  fleet: {
+    involved: !!c.fleet?.involved,
+    driverName: c.fleet?.driverName ?? '',
+    vehicle: c.fleet?.vehicle ?? '',
+    changedAt: c.fleet?.changedAt ?? null,
+    checkedAt: c.fleet?.checkedAt ?? null,
+    checkedByName: c.fleet?.checkedByName ?? '',
+  },
 });
 
 // ── opening and closing ──────────────────────────────────────────────────────
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** The vehicles' labels by id ("KL 11 AB 1234 · Innova"). */
+const vehicleLabels = async (ids) => {
+  const ok = [...new Set(ids.filter((x) => mongoose.isValidObjectId(x)))];
+  if (!ok.length) return new Map();
+  const rows = await Vehicle.find({ _id: { $in: ok } }).select('name registrationNumber').lean();
+  return new Map(rows.map((v) => [idOf(v), [v.registrationNumber, v.name].filter(Boolean).join(' · ')]));
+};
+
+/** Fleet hears of it: an artist on leave on works with a driver / vehicle (the trip may change), or one covered (re-check who is picked up). */
+const tellFleet = async ({ title, body, bookingId = null, driverEmployeeIds = [], actor = null }) => {
+  try {
+    const recipients = [...(await getUserIdsByRoles(['fleet_manager'])), ...(driverEmployeeIds.length ? await getUserIdsByEmployeeIds(driverEmployeeIds) : [])];
+    await notify({ recipients, type: NOTIFICATION_TYPES.FLEET_RECHECK, title, body, bookingId, link: '/fleet/assignments', createdBy: actor?._id ?? null, excludeUserId: actor?._id ?? null });
+  } catch (e) {
+    console.error('[leave cover] fleet notification failed:', e?.message ?? e);
+  }
+};
+
+/** A work with a driver / vehicle got a new artist: fleet re-checks who is picked up and where. */
+const tellFleetChanged = async ({ kase, coverName, actor }) => {
+  const when = (kase.days ?? []).map((d) => `${A.fmtDay(d.day)}${d.timeSet !== false && d.start ? ` ${A.fmtTime(d.start)}` : ''}`).join(', ');
+  const trip = [kase.fleet?.driverName, kase.fleet?.vehicle].filter(Boolean).join(' · ');
+  await tellFleet({
+    title: `Pickup changed: #${kase.bookingNumber || '—'} ${kase.customerName ?? ''}`.trim(),
+    body: `${coverName} replaces ${kase.employeeName || 'the artist on leave'} on ${when}${trip ? ` (${trip})` : ''}. Re-check the trip and mark it checked on Fleet → Assignments.`,
+    bookingId: kase.bookingId,
+    actor,
+  });
+};
 
 const tellHeadsOpened = async ({ lr, cases, actor }) => {
   try {
@@ -147,9 +195,12 @@ export const openCasesForLeave = async (leaveDoc, { actor = null } = {}) => {
     if (!lr || lr.status !== 'approved') return [];
     const leave = leaveWindowOf(lr);
     const works = await worksDuringLeave(lr.employeeId, leave);
+    const fleetOf = new Map(works.map((w) => [w, C.fleetOfWork({ booking: w.booking, unitStaff: w.unit.staff })]));
+    const vehicles = await vehicleLabels([...fleetOf.values()].map((f) => f.vehicleId));
     const created = [];
     for (const w of works) {
       const v = workView(w);
+      const f = fleetOf.get(w);
       try {
         const doc = await CoverCase.create({
           leaveId: lr._id,
@@ -172,6 +223,8 @@ export const openCasesForLeave = async (leaveDoc, { actor = null } = {}) => {
           lastDay: v.days[v.days.length - 1].day,
           openedBy: actor?._id ?? null,
           openedByName: actor?.name ?? '',
+          clientPhone: String(w.booking.phone ?? ''),
+          fleet: { involved: f.involved, driverName: f.driverName, vehicle: vehicles.get(f.vehicleId) ?? '' },
         });
         created.push(doc.toObject());
       } catch (e) {
@@ -179,6 +232,15 @@ export const openCasesForLeave = async (leaveDoc, { actor = null } = {}) => {
       }
     }
     if (created.length) await tellHeadsOpened({ lr, cases: created, actor });
+    const withFleet = created.filter((c) => c.fleet?.involved);
+    if (withFleet.length) {
+      await tellFleet({
+        title: `${lr.employeeName || 'An artist'} is on leave — ${plural(withFleet.length, 'trip')} may change`,
+        body: `${C.sortCases(withFleet).slice(0, 3).map(C.workLine).join(' | ')}${withFleet.length > 3 ? ` … and ${withFleet.length - 3} more` : ''}. Don't pick her up; the Artist Head is finding another artist — you'll hear who.`,
+        bookingId: withFleet.length === 1 ? withFleet[0].bookingId : null,
+        actor,
+      });
+    }
     return created;
   } catch (e) {
     console.error('[leave cover] opening the cases failed:', e?.message ?? e);
@@ -222,8 +284,12 @@ const reconcile = async (cases) => {
     if (r) {
       const status = r.outcome === 'changed_on_booking' && r.coverEmployeeId ? 'covered' : 'closed';
       const set = { status, outcome: r.outcome, closeNote: r.note, closedAt: new Date(), ...(r.coverEmployeeId ? { coverEmployeeId: r.coverEmployeeId, coverName: r.coverName } : {}) };
-      await CoverCase.updateOne({ _id: c._id, status: 'open' }, { $set: set });
-      out.push({ ...c, ...set });
+      if (status === 'covered' && c.fleet?.involved) Object.assign(set, { 'fleet.changedAt': new Date(), 'fleet.checkedAt': null, 'fleet.checkedByName': '' });
+      const res = await CoverCase.updateOne({ _id: c._id, status: 'open' }, { $set: set });
+      const merged = { ...c, ...set, fleet: c.fleet ? { ...c.fleet, ...(set['fleet.changedAt'] ? { changedAt: set['fleet.changedAt'], checkedAt: null, checkedByName: '' } : {}) } : c.fleet };
+      for (const k of Object.keys(merged)) if (k.startsWith('fleet.')) delete merged[k];
+      if (res.modifiedCount && status === 'covered' && c.fleet?.involved) await tellFleetChanged({ kase: merged, coverName: r.coverName ?? 'another artist', actor: null });
+      out.push(merged);
       continue;
     }
     // still needs someone: the days it needs her on may have moved (a reschedule within the leave)
@@ -273,13 +339,18 @@ export const myCover = async (user) => {
   const emp = idOf(user?.employeeId);
   if (!mongoose.isValidObjectId(emp)) return { leaves: [] };
   const today = todayIst();
-  const leaves = await LeaveRequest.find({ employeeId: emp, status: 'approved', emergency: true, toDate: { $gte: istStart(today) } }).select('fromDate toDate halfDay reason').sort({ fromDate: 1 }).lean();
+  // (a leave HR split for pay keeps its whole days in payReview.originalToDate)
+  const since = istStart(today);
+  const leaves = await LeaveRequest.find({ employeeId: emp, status: 'approved', emergency: true, splitOf: null, $or: [{ toDate: { $gte: since } }, { 'payReview.originalToDate': { $gte: since } }] })
+    .select('fromDate toDate halfDay reason payReview.originalToDate')
+    .sort({ fromDate: 1 })
+    .lean();
   if (!leaves.length) return { leaves: [] };
   const cases = await reconcile(await CoverCase.find({ leaveId: { $in: leaves.map((l) => l._id) } }).lean());
   return {
     leaves: leaves.map((l) => {
       const mine = cases.filter((c) => idOf(c.leaveId) === idOf(l));
-      return { id: idOf(l), ...leaveWindowOf(l), reason: l.reason ?? '', open: mine.filter((c) => c.status === 'open').length, covered: mine.filter((c) => c.status === 'covered').length };
+      return { id: idOf(l), ...wholeWindowOf(l), reason: l.reason ?? '', open: mine.filter((c) => c.status === 'open').length, covered: mine.filter((c) => c.status === 'covered').length };
     }),
   };
 };
@@ -432,11 +503,13 @@ export const assignCover = async ({ caseId, employeeId, user, confirmConflicts =
   } catch (e) {
     console.error('[leave cover] allocation rows not updated:', e?.message ?? e);
   }
+  const fleetSet = kase.fleet?.involved ? { 'fleet.changedAt': new Date(), 'fleet.checkedAt': null, 'fleet.checkedByName': '' } : {};
   await CoverCase.updateOne(
     { _id: kase._id, status: 'open' },
-    { $set: { status: 'covered', outcome: 'covered', coverEmployeeId: emp._id, coverName: emp.name ?? '', closedAt: new Date(), closeNote: '', decidedBy: user?._id ?? null, decidedByName: user?.name ?? '' } },
+    { $set: { status: 'covered', outcome: 'covered', coverEmployeeId: emp._id, coverName: emp.name ?? '', closedAt: new Date(), closeNote: '', decidedBy: user?._id ?? null, decidedByName: user?.name ?? '', ...fleetSet } },
   );
   await tellCovered({ kase, emp, actor: user });
+  if (kase.fleet?.involved) await tellFleetChanged({ kase, coverName: emp.name ?? 'Another artist', actor: user });
   return { case: caseView(await CoverCase.findById(kase._id).lean()), warnings };
 };
 
@@ -449,4 +522,76 @@ export const closeCase = async ({ caseId, note, user }) => {
   const r = await CoverCase.findOneAndUpdate({ _id: caseId, status: 'open' }, { $set: { status: 'closed', outcome: 'handled', closeNote: n.slice(0, 300), closedAt: new Date(), decidedBy: user?._id ?? null, decidedByName: user?.name ?? '' } }, { new: true }).lean();
   if (!r) throw new AllocationRefusal('This work no longer needs cover — refresh.', { code: 'COVER_CLOSED' });
   return caseView(r);
+};
+
+// ── telling the client ───────────────────────────────────────────────────────
+
+/** Records that the client was told of the change (the message itself goes from the person's own WhatsApp — never sent from here). */
+export const markClientTold = async ({ caseId, user }) => {
+  if (!mayAllocate(user)) throw new AllocationRefusal('Only the CRM team, the Artist Head or a manager can do this.', { status: 403 });
+  if (!mongoose.isValidObjectId(caseId)) throw new AllocationRefusal('That work was not found.', { status: 404 });
+  const r = await CoverCase.findOneAndUpdate({ _id: caseId, status: 'covered' }, { $set: { clientToldAt: new Date(), clientToldByName: user?.name ?? '' } }, { new: true }).lean();
+  if (!r) throw new AllocationRefusal('Only a covered work can be marked "client told".', { status: 400 });
+  return caseView(r);
+};
+
+// ── fleet re-check ───────────────────────────────────────────────────────────
+
+/**
+ * Fleet's list: works with a driver / vehicle whose artist is on leave (still being covered) or changed, from today on, not yet re-checked.
+ * → { cases, counts: { toCheck, waiting } } — toCheck: a new artist, re-check the pickup; waiting: still finding someone.
+ */
+export const fleetList = async (user) => {
+  if (!mayFleet(user) && !mayViewAllocation(user)) throw new AllocationRefusal('Only fleet managers see this list.', { status: 403 });
+  const today = todayIst();
+  const raw = await CoverCase.find({ 'fleet.involved': true, lastDay: { $gte: today }, status: { $in: ['open', 'covered'] }, 'fleet.checkedAt': null }).lean();
+  const rows = C.sortCases((await reconcile(raw)).filter((c) => (c.status === 'open' || c.status === 'covered') && !c.fleet?.checkedAt));
+  const views = rows.map((c) => caseView(c, today));
+  return { cases: views, counts: { toCheck: views.filter((c) => c.status === 'covered').length, waiting: views.filter((c) => c.status === 'open').length } };
+};
+
+/** Fleet re-checked the trip of a covered work. */
+export const fleetChecked = async ({ caseId, user }) => {
+  if (!mayFleet(user)) throw new AllocationRefusal('Only fleet managers can mark a trip checked.', { status: 403 });
+  if (!mongoose.isValidObjectId(caseId)) throw new AllocationRefusal('That work was not found.', { status: 404 });
+  const r = await CoverCase.findOneAndUpdate({ _id: caseId, 'fleet.involved': true, status: 'covered' }, { $set: { 'fleet.checkedAt': new Date(), 'fleet.checkedByName': user?.name ?? '' } }, { new: true }).lean();
+  if (!r) throw new AllocationRefusal('Only a covered work with a driver or vehicle can be marked checked — the artist may not be chosen yet.', { status: 400 });
+  return caseView(r);
+};
+
+// ── the report ───────────────────────────────────────────────────────────────
+
+/** Who sees the emergency leave report: the allocation viewers (Artist Head, CRM, managers), the leave desk (HR, admin). */
+export const mayViewCoverReport = (user) => mayViewAllocation(user) || isLeaveDeskUser(user);
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+/**
+ * Emergency leaves that start in [from..to] (India days) per artist, with how their works went — { from, to, totals, artists }.
+ * [employeeId] narrows it to one person (the evaluation's hint).
+ */
+export const coverReport = async ({ from, to, employeeId = null, user }) => {
+  if (!mayViewCoverReport(user)) throw new AllocationRefusal('Only the Artist Head, CRM, HR and managers see this report.', { status: 403 });
+  return buildCoverReport({ from, to, employeeId });
+};
+
+/** The report without the access check — for a caller that checked it its own way (the evaluation's hint: whoever may evaluate her). */
+export const buildCoverReport = async ({ from, to, employeeId = null }) => {
+  if (!DAY_RE.test(String(from)) || !DAY_RE.test(String(to)) || from > to) throw new AllocationRefusal('Choose the dates (from – to).', { status: 400 });
+  if ((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000 > 400) throw new AllocationRefusal('Choose at most about a year.', { status: 400 });
+  const q = { emergency: true, splitOf: null, status: 'approved', fromDate: { $gte: istStart(from), $lte: istEnd(to) } };
+  if (employeeId) {
+    if (!mongoose.isValidObjectId(employeeId)) throw new AllocationRefusal('That person was not found.', { status: 400 });
+    q.employeeId = employeeId;
+  }
+  const leaves = await LeaveRequest.find(q).select('employeeId employeeName fromDate toDate days payReview').lean();
+  const cases = leaves.length ? await reconcile(await CoverCase.find({ leaveId: { $in: leaves.map((l) => l._id) } }).lean()) : [];
+  const names = new Map();
+  const ids = [...new Set(leaves.map((l) => idOf(l.employeeId)))].filter((x) => mongoose.isValidObjectId(x));
+  if (ids.length) for (const e of await Employee.find({ _id: { $in: ids } }).select('name').lean()) names.set(idOf(e), e.name ?? '');
+  const r = C.coverReport({
+    leaves: leaves.map((l) => ({ ...l, employeeName: names.get(idOf(l.employeeId)) || l.employeeName || '', fromDay: istDayKey(l.fromDate) })),
+    cases,
+    today: todayIst(),
+  });
+  return { from, to, ...r };
 };

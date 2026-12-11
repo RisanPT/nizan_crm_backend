@@ -158,7 +158,7 @@ const tellMarketing = async (rec, booking, by) => {
     recipients: ids,
     type: NOTIFICATION_TYPES.FOOTAGE_UPLOADED,
     title: 'Footage from a work is in',
-    body: `${by || 'An artist'} added the footage of ${rec.folderName}. It is in Creative Portfolio → Footage, ready to edit.`,
+    body: `${by || 'An artist'} added the footage of ${rec.folderName}. It is in Portfolio Management → Footage, ready to edit.`,
     bookingId: booking._id,
     link: '/marketing/portfolio?tab=footage',
     excludeUserId: null,

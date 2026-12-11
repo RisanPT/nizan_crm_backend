@@ -20,6 +20,19 @@ export const NOTIFICATION_TYPES = {
   // The artists' portfolio: the Artist Head reviewed an artist's work / a work day's photos and videos are not in Dropbox yet.
   ARTIST_WORK_REVIEWED: 'artist_work_reviewed',
   ARTIST_CONTENT_DUE: 'artist_content_due',
+  // the portfolio: a work rejected (to the artist), sent again (to the heads), accepted (to the artist)
+  ARTIST_WORK_REJECTED: 'artist_work_rejected',
+  ARTIST_WORK_RESUBMITTED: 'artist_work_resubmitted',
+  ARTIST_WORK_ACCEPTED: 'artist_work_accepted',
+  // a video an artist sent the Creative Director (edited + raw) / a new version of it (to the CDs); one sent back to its artists to
+  // re-edit (locked for them till a new version is approved); approved and in Reels (to the one who sent it) — services/portfolioSubmission.js
+  PORTFOLIO_SUBMITTED: 'portfolio_submitted',
+  PORTFOLIO_SENT_BACK: 'portfolio_sent_back',
+  PORTFOLIO_APPROVED: 'portfolio_approved',
+  // Marketing posted an artist's approved video on Instagram (to its artists — services/readyToPost.js)
+  PORTFOLIO_POSTED: 'portfolio_posted',
+  // an artist's story taken down by the Creative Director / admin, and why (to her — controllers/artistStoryController.js)
+  STORY_REMOVED: 'story_removed',
   // the smart booking allocation (services/artistAllocation.js): a work given to an artist team / taken off it; an EXTRA slot to OK
   ARTIST_ASSIGNED: 'artist_assigned',
   ARTIST_UNASSIGNED: 'artist_unassigned',
@@ -36,6 +49,9 @@ export const NOTIFICATION_TYPES = {
   COVER_NEEDED: 'cover_needed',
   COVER_DONE: 'cover_done',
   EMERGENCY_LEAVE: 'emergency_leave',
+  // Phase 2: HR settled an emergency leave's pay (to the artist); an artist changed on a work with a driver / vehicle (to fleet).
+  LEAVE_PAY_REVIEWED: 'leave_pay_reviewed',
+  FLEET_RECHECK: 'fleet_recheck',
   FOLLOWUP_ASSIGNED: 'followup_assigned',
   FOLLOWUP_DUE: 'followup_due',
   FOLLOWUP_MISSED: 'followup_missed',
@@ -67,6 +83,9 @@ export const NOTIFICATION_TYPES = {
   // A project's estimated cost is waiting for the finance head / was decided (approved or sent back).
   PROJECT_COST_REQUEST: 'project_cost_request',
   PROJECT_COST_DECISION: 'project_cost_decision',
+  // A marketing shoot's cost is waiting for the Finance Head / was decided (controllers/shootCostController.js).
+  SHOOT_COST_REQUEST: 'shoot_cost_request',
+  SHOOT_COST_DECISION: 'shoot_cost_decision',
   // Spending on a project reached 80% of its approved budget / went past it.
   PROJECT_BUDGET_ALERT: 'project_budget_alert',
   // A task's due date was moved later (extended) by whoever plans the project: its assignee is told.
@@ -92,8 +111,21 @@ export const NOTIFICATION_TYPES = {
   HIRING_PLAN_RAISED: 'hiring_plan_raised',
   OFFBOARDING_STARTED: 'offboarding_started',
   PROBATION_ENDING: 'probation_ending',
+  // A training was assigned (controllers/trainingController.js): to the trainee and to the trainer — opens My Training.
+  TRAINING_ASSIGNED: 'training_assigned',
+  // A photo / video of a work was rejected (kept out of the gallery for training): HR is told — opens Artist Training.
+  TRAINING_NEEDED: 'training_needed',
+  // A trainer submitted a session (with its result photos) for approval: HR is told — opens Orientation & Training → Training Assignments.
+  TRAINING_SUBMITTED: 'training_submitted',
+  // The reel review panel (services/reelReview.js): a reel given to a reviewer, their reviews due by tomorrow (once a day), and the
+  // artists told their reel's round of reviews is in. All personal: admins are not copied.
+  REEL_REVIEW_ASSIGNED: 'reel_review_assigned',
+  REEL_REVIEW_DUE: 'reel_review_due',
+  REEL_REVIEWED: 'reel_reviewed',
   MARKETING_EOD_REMINDER: 'marketing_eod_reminder',
   MARKETING_EOD_MISSED_SUMMARY: 'marketing_eod_missed_summary',
+  // A marketing team member's Daily EOD says something is blocking them (to the Marketing Managers; again only when the text changes).
+  MARKETING_EOD_BLOCKER: 'marketing_eod_blocker',
   // A scheduled marketing report (Team Dashboard, Campaigns, Lead Report) is ready for its period.
   MARKETING_REPORT_READY: 'marketing_report_ready',
   // Marketing Coordinations: a request was given to a team member / an approval they raised was decided (or escalated).

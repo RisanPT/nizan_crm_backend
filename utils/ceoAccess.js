@@ -30,6 +30,9 @@ const WRITE_ALLOW = [
   // decide on what is waiting for them (approve / reject / defer) and set what reaches them
   { methods: ['POST'], re: /^\/api\/decisions\/[^/]+\/decide$/ },
   { methods: ['PUT'], re: /^\/api\/decision-policy$/ },
+  // their own review of a reel, when the Creative Director has put them on the review panel (controllers/reelReviewController.js: only
+  // a review given to them; the user, 2026-12-09)
+  { methods: ['PUT'], re: /^\/api\/reel-reviews\/tasks\/[^/]+$/ },
   // the setup of their own dashboard (fiscal year lock, sections) — the user's choice, 2026-11-27
   { methods: ['PUT'], re: /^\/api\/ceo-books\/settings$/ },
   // their own internal mail (send, drafts, attachments, read / star / trash) — it only ever touches their own mailbox
@@ -159,9 +162,9 @@ export const LEADERSHIP_READ_OK_MOUNTS = [
   '/api/goals', '/api/grievances', '/api/help', '/api/hr', '/api/hr-analytics', '/api/inventory', '/api/it-tasks',
   '/api/leads', '/api/leave', '/api/leave-cover', '/api/lms', '/api/mail', '/api/manpower', '/api/marketing', '/api/marketing/campaign-hub', '/api/marketing/coordinations', '/api/marketing/eod', '/api/marketing/lead-report', '/api/marketing/portfolio', '/api/marketing/socials', '/api/marketing/strategies', '/api/marketing/weekly', '/api/marketing/reports', '/api/marketing/media', '/api/marketing/team', '/api/meta', '/api/monthly-objectives',
   '/api/notifications', '/api/offboarding', '/api/okrs', '/api/onboarding', '/api/packages', '/api/performance',
-  '/api/pincodes', '/api/project-docs', '/api/projects', '/api/recruitment', '/api/regions', '/api/regularizations',
+  '/api/pincodes', '/api/project-docs', '/api/projects', '/api/recruitment', '/api/reel-reviews', '/api/regions', '/api/regularizations',
   '/api/reimbursements', '/api/reports', '/api/reviews', '/api/sales-reports', '/api/sales-returns', '/api/sales-targets',
-  '/api/shifts', '/api/slots', '/api/states', '/api/strategic-vision', '/api/stylist-clients', '/api/subscriptions',
+  '/api/shifts', '/api/shoot-costs', '/api/slots', '/api/states', '/api/strategic-vision', '/api/stylist-clients', '/api/subscriptions',
   '/api/tax-filings', '/api/tickets', '/api/time-blocks', '/api/timebox', '/api/timesheets', '/api/travel',
   '/api/trial-packages', '/api/trials', '/api/upload', '/api/vehicles',
   // Team N website: the public enquiry form and the CMS (read-only for leadership; the guard refuses CMS writes).

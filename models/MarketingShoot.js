@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { COST_STATUSES, SHOOT_COST_CATEGORIES } from '../utils/shootCost.js';
 
 // A shoot plan in the Creative Portfolio (the marketing team's document: Shoot Planner → Production Calendar → Shoot Reports → Gallery).
 // The plan is typed ONCE — brand, content pillar, date, crew, what it should produce — and every other screen reads it: the calendar
@@ -68,6 +69,38 @@ const documentSchema = new mongoose.Schema(
   { _id: false },
 );
 
+// a vendor hired for the shoot (Portfolio Management → Vendors): what they do on it and the amount agreed (₹, optional)
+const shootVendorSchema = new mongoose.Schema(
+  {
+    vendorId: { type: mongoose.Schema.Types.ObjectId, ref: 'MarketingVendor', required: true },
+    service: { type: String, default: '', trim: true, maxlength: 120 }, // "Bridal stills", "Temple jewellery set"…
+    amount: { type: Number, default: null, min: 0 },
+  },
+  { _id: false },
+);
+
+// the shoot's other costs (studio, travel, food, a celebrity's fee…) — with the vendors' amounts, the cost the Finance Head approves
+const costLineSchema = new mongoose.Schema(
+  {
+    category: { type: String, enum: SHOOT_COST_CATEGORIES, default: 'other' },
+    label: { type: String, default: '', trim: true, maxlength: 120 },
+    amount: { type: Number, required: true, min: 0 },
+  },
+  { _id: false },
+);
+
+// what happened to the cost, newest last: sent, a change sent (with why), approved (the amount), sent back (with what to change)
+const costEventSchema = new mongoose.Schema(
+  {
+    at: { type: Date, default: Date.now },
+    byName: { type: String, default: '' },
+    action: { type: String, enum: ['sent', 'changed', 'approved', 'returned', 'withdrawn'], required: true },
+    amount: { type: Number, default: 0 },
+    note: { type: String, default: '', maxlength: 300 },
+  },
+  { _id: false },
+);
+
 const milestoneSchema = new mongoose.Schema(
   {
     key: { type: String, enum: MILESTONE_KEYS, required: true },
@@ -109,6 +142,27 @@ const marketingShootSchema = new mongoose.Schema(
     },
     storyboard: { type: [frameSchema], default: [] },
     documents: { type: [documentSchema], default: [] }, // PDFs on the moodboard / storyboard
+    // the celebrities in the shoot (Portfolio Management → Celebrities) — a celebrity shoot; its gallery items are their portfolio
+    celebrityIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'MarketingCelebrity' }], default: [] },
+    vendors: { type: [shootVendorSchema], default: [] },
+    // COST & APPROVAL (utils/shootCost.js, controllers/shootCostController.js): the cost = the vendors' amounts + these lines. It goes to
+    // the Finance Head; a shoot with a cost goes into production only once it is approved (the approved amount stays the limit).
+    costLines: { type: [costLineSchema], default: [] },
+    costStatus: { type: String, enum: COST_STATUSES, default: 'none' },
+    costRequested: { type: Number, default: 0, min: 0 }, // what is asked (kept equal to the cost while it waits)
+    approvedCost: { type: Number, default: 0, min: 0 }, // what the Finance Head approved last (0 = never)
+    costRequestedAt: { type: Date, default: null },
+    costRequestedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    costRequestedByName: { type: String, default: '' },
+    costChangeReason: { type: String, default: '', maxlength: 300 }, // why an approved cost went up
+    costDecision: {
+      at: { type: Date, default: null },
+      byUser: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      byName: { type: String, default: '' },
+      note: { type: String, default: '', maxlength: 300 },
+      amount: { type: Number, default: 0 },
+    },
+    costHistory: { type: [costEventSchema], default: [] },
     // the work (a CRM booking) the shoot covers, when it covers one — the booking's Content card reads the shoot through this
     bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', default: null },
     rescheduleCount: { type: Number, default: 0, min: 0 },
@@ -120,6 +174,10 @@ const marketingShootSchema = new mongoose.Schema(
 marketingShootSchema.index({ shootDate: 1, brand: 1 });
 marketingShootSchema.index({ status: 1, shootDate: 1 });
 marketingShootSchema.index({ bookingId: 1 });
+marketingShootSchema.index({ celebrityIds: 1 });
+marketingShootSchema.index({ 'vendors.vendorId': 1 });
+// Finance → Project budgets → Marketing shoots: the costs waiting for the Finance Head
+marketingShootSchema.index({ costStatus: 1, costRequestedAt: 1 });
 // the Creative Director's dashboard: shoots made, or with a step done, since the range began
 marketingShootSchema.index({ createdAt: -1 });
 marketingShootSchema.index({ 'milestones.doneAt': 1 });

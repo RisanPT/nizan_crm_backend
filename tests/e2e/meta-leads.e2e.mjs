@@ -219,7 +219,7 @@ await check('a form becomes a CRM lead: answers in their fields, its campaign, t
   assert.equal(lead.name, 'Asha Nair');
   assert.equal(lead.phone, '+919847012345');
   assert.equal(lead.email, 'asha@example.com');
-  assert.equal(lead.source, 'Paid Ads Leads');
+  assert.equal(lead.source, 'Meta Ad', 'one of the four lead sources (2026-12-08)');
   assert.equal(String(lead.campaignId), String(campaign._id));
   assert.equal(lead.creative, 'Reel 17');
   assert.equal(lead.location, 'Kozhikode');

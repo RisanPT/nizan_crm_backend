@@ -509,6 +509,14 @@ await check('the form gets the member\'s own activities grouped, their open task
   assert.equal(m.body.canLogForOthers, true);
   assert.equal(m.body.members.length, 2);
   assert.ok(m.body.groups.some((g) => g.name === 'Campaigns'), 'a manager sees every activity');
+  assert.equal(r.body.onTeam, true);
+  // a manager who is not on the team themself: the form opens on the first team member (no "Myself", no Access denied)
+  const notOnTeam = await api('GET', `/team/log-setup?date=${today}`, boss.token);
+  assert.equal(notOnTeam.status, 200, notOnTeam.text);
+  assert.equal(notOnTeam.body.self, false);
+  assert.equal(notOnTeam.body.onTeam, false);
+  assert.equal(notOnTeam.body.member.id, notOnTeam.body.members[0].id);
+  assert.equal((await api('GET', `/team/log-setup?date=${today}`, outsider.token)).status, 403, 'someone who is neither on the team nor a manager is still refused');
   const old = await api('GET', `/team/log-setup?date=${longAgo}`, P.token);
   assert.equal(old.body.canEdit, false);
   assert.match(old.body.notice, /ask the Marketing Manager/);

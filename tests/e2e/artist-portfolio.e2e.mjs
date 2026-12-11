@@ -35,9 +35,11 @@ const { sanitizeErrorResponses, errorHandler } = await import(new URL('middlewar
 await import(new URL('utils/asyncErrors.js', root));
 const { _setThumbCopier } = await import(new URL('services/portfolioThumbs.js', root));
 const { _setFrameGrabber, _setThumbUploader, _resetVideoThumbs } = await import(new URL('services/videoThumbs.js', root));
+const { _resetDirectLinks } = await import(new URL('services/mediaDirect.js', root));
 const { addIgMedia } = await import(new URL('services/metaIgSync.js', root));
 const { runPortfolioReminders } = await import(new URL('services/portfolioReminders.js', root));
 const { addDays, todayIst } = await import(new URL('utils/istDate.js', root));
+const { viewerStillIn, _forgetViewerChecks } = await import(new URL('controllers/marketingMediaController.js', root));
 await ensureDefaultRoles();
 await Promise.all(Object.values(mongoose.models).map((m) => m.syncIndexes()));
 assert.equal(process.env.CLOUDINARY_API_SECRET, '', 'SAFETY: config/cloudinary.js must not have been loaded');
@@ -59,7 +61,7 @@ _setFrameGrabber(async (sources) => {
 _setThumbUploader(async (jpg, name) => `https://res.cloudinary.com/test/${name}.jpg`);
 
 // ── a stand-in Dropbox ──────────────────────────────────────────────────────
-const dbx = { folders: new Set(), files: new Map(), uploads: 0 };
+const dbx = { folders: new Set(), files: new Map(), uploads: 0, ownLinks: false, folderFiles: new Map() };
 const dirOf = (p) => p.slice(0, p.lastIndexOf('/'));
 const dropbox = http.createServer((req, res) => {
   const chunks = [];
@@ -89,8 +91,24 @@ const dropbox = http.createServer((req, res) => {
       const entries = [...dbx.files.entries()].filter(([p]) => dirOf(p) === body.path).map(([p, f]) => ({ '.tag': 'file', name: p.split('/').pop(), path_display: p, size: f.size, client_modified: f.at }));
       return send(200, { entries, has_more: false });
     }
-    if (path === 'sharing/create_shared_link_with_settings') return send(200, { url: `https://www.dropbox.com/sh/shared${encodeURIComponent(body.path).length}` });
+    if (path === 'sharing/create_shared_link_with_settings') {
+      // a file of the company's own Dropbox gets a file link; a folder a folder link
+      const name = body.path.split('/').pop();
+      if (dbx.folderFiles.size && /\.[a-z0-9]+$/i.test(name)) return send(200, { url: `https://www.dropbox.com/scl/fi/own${encodeURIComponent(body.path).length}/${encodeURIComponent(name)}?rlkey=own&dl=0` });
+      return send(200, { url: `https://www.dropbox.com/sh/shared${encodeURIComponent(body.path).length}` });
+    }
+    // a file inside a shared folder: Dropbox says which file it is (its place, when it is in the company's Dropbox)
+    if (path === 'sharing/get_shared_link_metadata' && dbx.folderFiles.size) {
+      const key = body.path ? `${body.url}#${body.path}` : body.url;
+      const f = dbx.folderFiles.get(key);
+      return f ? send(200, { '.tag': 'file', name: f.name, ...(f.path ? { path_lower: f.path.toLowerCase() } : {}) }) : send(409, { error_summary: 'shared_link_not_found/..' });
+    }
     if (path === 'files/get_temporary_link') return send(200, { link: `https://dl.dropboxusercontent.com/temp${encodeURI(body.path)}` });
+    // whose file a share link is: the company's own (in its Dropbox) — only while a check switches it on
+    if (path === 'sharing/get_shared_link_metadata' && dbx.ownLinks) {
+      const file = decodeURIComponent(new URL(body.url).pathname.split('/').pop());
+      return send(200, { '.tag': 'file', name: file, path_lower: `/team n works/${file.toLowerCase()}` });
+    }
     return send(404, { error_summary: `unknown ${path}` });
   });
 });
@@ -107,6 +125,7 @@ app.use('/api/reviews', await imp('routes/reviewRoutes.js'));
 app.use('/api/content', await imp('routes/contentRoutes.js'));
 app.use('/api/marketing/socials', await imp('routes/marketingSocialsRoutes.js'));
 app.use('/api/artist-portfolio', await imp('routes/artistPortfolioRoutes.js'));
+app.use('/api/marketing/media', await imp('routes/marketingMediaRoutes.js'));
 app.use(errorHandler);
 const server = app.listen(0, '127.0.0.1');
 await new Promise((r) => server.once('listening', r));
@@ -311,10 +330,10 @@ await check('the filters offer the looks, districts and months that have posts �
   assert.equal((await call('GET', `/artist-portfolio/others?month=${r.body.months[0].value}`, nihala)).body.total >= 1, true);
   assert.equal((await call('GET', '/artist-portfolio/filters', sales)).status, 403);
 });
-await check('the artists list: name, photo, handle and posts — nothing else', async () => {
+await check('the artists list: name, photo, handle, skills and posts — nothing else', async () => {
   const r = await call('GET', '/artist-portfolio/artists', nihala);
   const f = r.body.artists.find((a) => a.id === fida.id);
-  assert.deepEqual(Object.keys(f).sort(), ['artistRole', 'id', 'instagram', 'name', 'photo', 'posts']);
+  assert.deepEqual(Object.keys(f).sort(), ['artistRole', 'id', 'instagram', 'name', 'photo', 'posts', 'skills']);
   assert.equal(f.posts, 2);
   assert.equal(r.body.artists.some((a) => a.id === ravi.id), false, 'no drivers');
 });
@@ -507,6 +526,36 @@ await check('Dropbox: admin pastes photo and video links of a work → its artis
   assert.equal(again.status, 200, again.text);
   assert.deepEqual([again.body.added.length, again.body.skipped[0]?.reason], [0, 'Already in this work\'s gallery.'], 'the Creative Director may add; the same file once');
 });
+await check('one photo / video inside a shared folder is taken: Dropbox gives the company\'s own file its own link; someone else\'s keeps its link in the folder; a whole folder is refused', async () => {
+  dropboxOn();
+  const OWN = 'https://www.dropbox.com/scl/fo/fold1/ACjw1/Amina%20mehndi.jpg?rlkey=r1&st=x&dl=0';
+  const FOREIGN = 'https://www.dropbox.com/scl/fo/fold2/AFxm2/haldi.mp4?rlkey=r2&dl=0';
+  const PREVIEW = 'https://www.dropbox.com/scl/fo/fold1/h?rlkey=r1&preview=Amina+reception.jpg&dl=0';
+  const LOST = 'https://www.dropbox.com/scl/fo/fold3/h?rlkey=r3&preview=gone.jpg';
+  dbx.folderFiles.set('https://www.dropbox.com/scl/fo/fold1/ACjw1/Amina%20mehndi.jpg?rlkey=r1&st=x', { name: 'Amina mehndi.jpg', path: '/Team N Works/Works/Amina mehndi.jpg' });
+  dbx.folderFiles.set('https://www.dropbox.com/scl/fo/fold2/AFxm2/haldi.mp4?rlkey=r2', { name: 'haldi.mp4' }); // not in the company's Dropbox
+  dbx.folderFiles.set('https://www.dropbox.com/scl/fo/fold1/h?rlkey=r1#/Amina reception.jpg', { name: 'Amina reception.jpg', path: '/Team N Works/Works/Amina reception.jpg' });
+  try {
+    const r = await call('POST', '/artist-portfolio/manage/dropbox', boss, { bookingId: String(B1), links: [OWN, FOREIGN, PREVIEW, LOST, 'https://www.dropbox.com/scl/fo/fold1/h?rlkey=r1'] });
+    assert.equal(r.status, 201, r.text);
+    const by = new Map(r.body.added.map((a) => [a.fileName, a]));
+    assert.deepEqual([...by.keys()].sort(), ['Amina mehndi.jpg', 'Amina reception.jpg', 'haldi.mp4']);
+    const own = await Item.findById(by.get('Amina mehndi.jpg').id).lean();
+    assert.match(own.link, /^https:\/\/www\.dropbox\.com\/scl\/fi\/own\d+\/amina%20mehndi\.jpg\?rlkey=own$/i, 'its own file link');
+    assert.ok(own.fileUrl.endsWith('raw=1'));
+    assert.match((await Item.findById(by.get('Amina reception.jpg').id).lean()).link, /\/scl\/fi\/own\d+\/amina%20reception\.jpg/i);
+    const foreign = await Item.findById(by.get('haldi.mp4').id).lean();
+    assert.equal(foreign.link, 'https://www.dropbox.com/scl/fo/fold2/AFxm2/haldi.mp4?rlkey=r2', 'kept in its folder');
+    assert.equal(foreign.fileUrl, 'https://www.dropbox.com/scl/fo/fold2/AFxm2/haldi.mp4?rlkey=r2&dl=1');
+    assert.deepEqual(r.body.skipped.map((x) => x.link), [LOST, 'https://www.dropbox.com/scl/fo/fold1/h?rlkey=r1']);
+    assert.match(r.body.skipped[0].reason, /inside a shared folder/);
+    assert.match(r.body.skipped[1].reason, /whole Dropbox folder/);
+    assert.ok(!JSON.stringify(r.body).includes('folderFile'));
+  } finally {
+    dbx.folderFiles.clear();
+    await Item.deleteMany({ fileName: { $in: ['Amina mehndi.jpg', 'Amina reception.jpg', 'haldi.mp4', 'amina mehndi.jpg', 'amina reception.jpg'] } });
+  }
+});
 await check('a video whose picture could not be made gets it when next opened (not again within the hour); every tile then shows it', async () => {
   await Item.updateOne({ _id: videoId }, { $set: { portfolioThumbUrl: '' } });
   frameFails = true;
@@ -553,13 +602,93 @@ await check('the Dropbox works show next to the Instagram posts: her posts, her 
   assert.equal(artists.status, 200, 'Marketing opens the gallery too');
   assert.ok(artists.body.artists.find((a) => a.id === anu.id).posts >= 2);
 });
-await check('a Dropbox work opens inside the app (a signed stream address, the Dropbox link) for anyone who may see the gallery', async () => {
+await check('a Dropbox work opens inside the app (a signed stream address) for anyone who may see the gallery — the Dropbox link only for Marketing, the CD, admin', async () => {
   const m = await call('GET', `/artist-portfolio/items/${videoId}/media`, fida);
   assert.equal(m.status, 200, m.text);
   assert.match(m.body.stream, /^\/marketing\/media\/stream\/.+/);
-  assert.equal(m.body.link, 'https://www.dropbox.com/scl/fi/v1/amina-reel.mp4?rlkey=k2');
-  assert.equal((await call('GET', `/artist-portfolio/items/${videoId}/media`, mkt)).status, 200);
+  assert.equal(m.body.link, '', 'an artist sees it only inside the app');
+  assert.ok(!m.text.includes('scl/fi/v1'), 'the Dropbox link nowhere in the answer');
+  for (const who of [mkt, cd, boss]) {
+    const r = await call('GET', `/artist-portfolio/items/${videoId}/media`, who);
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.body.link, 'https://www.dropbox.com/scl/fi/v1/amina-reel.mp4?rlkey=k2', who.user.role);
+  }
   assert.equal((await call('GET', `/artist-portfolio/items/${videoId}/media`, sales)).status, 403);
+});
+await check('Reels on a phone: the app gets an iPhone .MOV straight from Dropbox (the relay stays as its fallback); a browser, even on a phone, gets the relay', async () => {
+  const copy = { ...(await Item.findById(videoId).lean()) };
+  delete copy._id;
+  delete copy.__v;
+  const MOV = 'https://www.dropbox.com/scl/fi/v2/IMG_0355.MOV?rlkey=k3';
+  const mov = await Item.create({ ...copy, fileName: 'IMG_0355.MOV', link: MOV, fileUrl: `${MOV}&raw=1`, portfolioThumbUrl: 'https://res.cloudinary.com/test/mov.jpg' });
+  const media = async (id, query = '', ua = '') => {
+    const res = await fetch(`${base}/artist-portfolio/items/${id}/media${query}`, { headers: { authorization: `Bearer ${fida.token}`, ...(ua ? { 'user-agent': ua } : {}) } });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  dbx.ownLinks = true;
+  _resetDirectLinks();
+  try {
+    const browser = await media(mov.id, '', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1');
+    assert.equal(browser.direct, null, 'a browser plays a .mov through the relay');
+    assert.match(browser.stream, /^\/marketing\/media\/stream\/.+/);
+    const phone = await media(mov.id, '?player=app');
+    assert.equal(phone.direct?.url, 'https://dl.dropboxusercontent.com/temp/team%20n%20works/img_0355.mov');
+    assert.match(phone.stream, /^\/marketing\/media\/stream\/.+/, 'the relay stays, as the fallback');
+    assert.equal(phone.link, '', 'still no Dropbox share link for an artist');
+    assert.equal((await media(mov.id, '', 'Dart/3.9 (dart:io)')).direct?.url, phone.direct.url, 'an app installed before it said ?player=app');
+    assert.match((await media(videoId)).direct?.url ?? '', /amina-reel\.mp4$/, 'an .mp4 plays straight from Dropbox in a browser, as before');
+  } finally {
+    dbx.ownLinks = false;
+    _resetDirectLinks();
+    await Item.deleteOne({ _id: mov._id });
+  }
+});
+await check('protected: the artists and the Artist Head get no Dropbox link anywhere (her posts, her work, Other Artists, Reels, the gallery); Instagram\'s stay', async () => {
+  const dropboxLinks = (posts) => posts.filter((p) => p.source === 'dropbox').map((p) => p.permalink);
+  const answers = [
+    (await call('GET', '/artist-portfolio/posts', nihala)).body.posts,
+    (await call('GET', `/artist-portfolio/works/${B1}`, nihala)).body.posts,
+    (await call('GET', '/artist-portfolio/others?source=dropbox', fida)).body.posts,
+    (await call('GET', '/artist-portfolio/reels', fida)).body.posts,
+    (await call('GET', '/artist-portfolio/others?scope=gallery&source=dropbox', head)).body.posts,
+  ];
+  for (const [i, posts] of answers.entries()) {
+    assert.ok(dropboxLinks(posts).length >= 1, `answer ${i} has Dropbox works`);
+    assert.deepEqual([...new Set(dropboxLinks(posts))], [''], `answer ${i}`);
+  }
+  // Instagram's links are public: an artist gets the same ones as Marketing
+  const igLinks = async (who) => Object.fromEntries((await call('GET', '/artist-portfolio/others?scope=gallery&source=instagram', who)).body.posts.map((p) => [p.id, p.permalink]));
+  const [forHead, forMkt] = [await igLinks(head), await igLinks(mkt)];
+  assert.ok(Object.keys(forHead).length >= 1);
+  assert.deepEqual(forHead, Object.fromEntries(Object.keys(forHead).map((id) => [id, forMkt[id]])), 'Instagram\'s links kept');
+  for (const who of [cd, mkt]) {
+    const g = (await call('GET', '/artist-portfolio/others?scope=gallery&source=dropbox', who)).body.posts;
+    assert.ok(g.length && dropboxLinks(g).every((l) => l.startsWith('https://www.dropbox.com/')), who.user.role);
+  }
+});
+await check('a play address is bound to her login for 2 hours: it stops when the login is switched off or has ended', async () => {
+  const m = await call('GET', `/artist-portfolio/items/${videoId}/media`, fida);
+  const token = m.body.stream.split('/').pop();
+  const body = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString());
+  assert.equal(body.v, String(fida.user._id));
+  assert.ok(Math.abs(body.e - Date.now() - 2 * 3600 * 1000) < 60 * 1000, 'two hours');
+  _forgetViewerChecks();
+  assert.equal(await viewerStillIn(String(fida.user._id)), true);
+  try {
+    await User.updateOne({ _id: fida.user._id }, { $set: { active: false } });
+    assert.equal(await viewerStillIn(String(fida.user._id)), true, 'asked at most once a minute');
+    _forgetViewerChecks();
+    const s = await call('GET', `/marketing/media/stream/${token}`, null);
+    assert.deepEqual([s.status, s.body.code], [403, 'expired']);
+    await User.updateOne({ _id: fida.user._id }, { $set: { active: true, accessExpiresAt: new Date(Date.now() - 1000) } });
+    _forgetViewerChecks();
+    assert.equal(await viewerStillIn(String(fida.user._id)), false, 'a login past its end date');
+    assert.equal(await viewerStillIn(String(new mongoose.Types.ObjectId())), false, 'nobody');
+  } finally {
+    await User.updateOne({ _id: fida.user._id }, { $set: { active: true }, $unset: { accessExpiresAt: 1 } });
+    _forgetViewerChecks();
+  }
 });
 await check('Meta: the Creative Director / admin list the Instagram posts (only those, with their credit) and credit one to a work — its artists get it', async () => {
   assert.equal((await call('GET', '/artist-portfolio/manage/instagram', mkt)).status, 403, 'Marketing does not credit in the gallery');
@@ -736,6 +865,135 @@ await check('…and change nothing: no adding, crediting, removing, reviewing, n
     assert.equal((await call('GET', '/artist-portfolio/me', who)).status, 403);
   }
   assert.equal((await call('GET', `/artist-portfolio/items/${id}/media`)).status, 401, 'never without a login');
+});
+
+// ── Reels: the artist login's first screen (the user, 2026-12-09) ──
+console.log('Reels — every artist\'s videos, the last uploaded first');
+await check('Reels: Dropbox videos only, the LAST UPLOADED first (not the work\'s day), hers marked; never a photo, a rejected one, the bride or the title', async () => {
+  const at = (min) => new Date(Date.now() + min * 60e3); // newer than everything added above
+  const video = (min, o = {}) => ({
+    status: 'published', mediaType: 'video', origin: 'link', title: 'Amina full film', fileName: 'Amina K bride.mp4',
+    link: `https://www.dropbox.com/scl/fi/r${min}/v.mp4?rlkey=x`, fileUrl: `https://www.dropbox.com/scl/fi/r${min}/v.mp4?rlkey=x&raw=1`,
+    bookingId: B2, artistIds: [fida.emp._id], workTags: ['party'], publishedDate: new Date(`${addDays(today, -5)}T12:00:00+05:30`),
+    createdAt: at(min), updatedAt: at(min), ...o,
+  });
+  // 13 videos added one after another; the newest of them is Nihala's work of LONG ago (its day the oldest of all)
+  const added = [];
+  for (let i = 1; i <= 13; i += 1) {
+    const doc = i === 13 ? video(i, { bookingId: B1, artistIds: [nihala.emp._id, anu.emp._id], workTags: ['bridal'], publishedDate: new Date('2025-01-10T12:00:00+05:30') }) : video(i);
+    added.push(String((await Item.collection.insertOne(doc)).insertedId));
+  }
+  // newer still, and never shown: a photo, a video rejected for training, a video taken out, a video of a work under an open rejection
+  await Item.collection.insertOne(video(20, { mediaType: 'image' }));
+  await Item.collection.insertOne(video(21, { status: 'rejected' }));
+  await Item.collection.insertOne(video(22, { status: 'removed' }));
+  const BR = await raw({ bookingNumber: 'BK-R', customerName: 'Rejected Bride', service: 'Bridal Makeup', selectedDates: [addDays(today, -3)], assignedStaff: [staff(anu, 'assistant')] });
+  await Item.collection.insertOne(video(23, { bookingId: BR, artistIds: [anu.emp._id] }));
+  await M('PortfolioRejection').collection.insertOne({ bookingId: BR, artistId: anu.emp._id, state: 'rejected', action: 'rejected', createdAt: new Date() });
+
+  const p1 = await call('GET', '/artist-portfolio/reels', nihala);
+  assert.equal(p1.status, 200, p1.text);
+  assert.equal(p1.body.posts.length, 12);
+  assert.equal(p1.body.hasMore, true);
+  assert.deepEqual(p1.body.posts.map((p) => p.id), added.slice(1).reverse(), 'the last uploaded first — the long-ago work added last leads');
+  assert.ok(p1.body.posts.every((p) => p.source === 'dropbox' && p.mediaType === 'video'));
+  assert.deepEqual(p1.body.posts.map((p) => p.mine), [true, ...Array(11).fill(false)], 'hers marked');
+  assert.deepEqual(p1.body.posts[0].artists.map((a) => a.name), ['Nihala P T', 'Anu']);
+  assert.ok(!p1.text.includes('Amina') && !p1.text.includes('Rejected Bride'), 'never the bride (nor the file\'s or the title\'s name)');
+  for (const k of ['"client"', '"bookingId"', '"title"', '"fileName"', '"workDay"']) assert.ok(!p1.text.includes(k), k);
+  const p2 = await call('GET', '/artist-portfolio/reels?page=2', nihala);
+  assert.equal(p2.status, 200, p2.text);
+  assert.equal(p2.body.posts[0].id, added[0], 'page 2 goes on where page 1 stopped');
+  // a colleague sees the same list, with nothing marked hers
+  const f = await call('GET', '/artist-portfolio/reels', fida);
+  assert.deepEqual(f.body.posts.map((p) => p.mine), [false, ...Array(11).fill(true)]);
+});
+await check('Reels: the gallery\'s people may open it (artists, Marketing, the CEO); a driver or a salesperson may not; never without a login', async () => {
+  for (const who of [anu, mkt, chief, cd]) assert.equal((await call('GET', '/artist-portfolio/reels', who)).status, 200, who.user.name);
+  for (const who of [ravi, sales]) assert.equal((await call('GET', '/artist-portfolio/reels', who)).status, 403, who.user.name);
+  assert.equal((await call('GET', '/artist-portfolio/reels')).status, 401);
+});
+
+console.log('\nWho did which part (Makeup / Hair / Saree draping) — each artist\'s and assistant\'s own portfolio');
+const hr = await login('Hana HR', 'hr', { artistRole: 'staff' });
+const partsOf = (doc) => (doc.credits ?? []).map((c) => `${String(c.employeeId)}:${c.part}`).sort();
+await check('the finder offers each person\'s likely part: the lead → Makeup; an assistant with nothing said → none yet', async () => {
+  const wed = (await works(cd, '?q=ayana')).body.works.find((w) => w.day === d2);
+  assert.deepEqual(wed.artists.map((a) => [a.name, a.parts, a.skills]), [['Fida', ['makeup'], []], ['Anu', [], []]]);
+  // the videos added before any skill was set: the lead's part guessed, the assistant's not set
+  assert.deepEqual(partsOf(await Item.findById(filmId).lean()), [`${anu.id}:`, `${nihala.id}:makeup`].sort());
+});
+await check('skills: HR, the Artist Head and the Creative Director set them; an artist, Marketing or a salesperson may not; never a driver', async () => {
+  const put = (who, id, skills) => call('PUT', `/artist-portfolio/manage/people/${id}/skills`, who, { skills });
+  for (const who of [nihala, mkt, sales]) assert.equal((await put(who, anu.id, ['hair'])).status, 403, who.user.name);
+  assert.equal((await put(hr, anu.id, ['nails'])).status, 400);
+  assert.equal((await put(hr, ravi.id, ['hair'])).status, 404, 'a driver has no portfolio');
+  assert.equal((await put(head, fida.id, ['makeup', 'Hair'])).status, 200);
+  const r = await put(hr, anu.id, ['hair']);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.body.skills, ['hair']);
+  // her credits with no part yet took her one skill (a part set by hand is never changed)
+  assert.deepEqual(partsOf(await Item.findById(filmId).lean()), [`${anu.id}:hair`, `${nihala.id}:makeup`].sort());
+  assert.equal((await put(cd, nihala.id, ['makeup'])).status, 200);
+});
+const DRAPE = 'https://www.dropbox.com/scl/fi/w9/ayana-saree.mp4?rlkey=a9&dl=0';
+let drapeId;
+await check('adding a video, the Creative Director says who did which part — someone not on the booking too (an active artist), never a driver', async () => {
+  const add = (credits, link = DRAPE) => call('POST', '/artist-portfolio/manage/dropbox', cd, { bookingId: String(BW), day: d1, links: [{ link, title: 'Saree' }], credits });
+  assert.equal((await add([{ employeeId: ravi.id, part: 'hair' }])).status, 400, 'the driver is not an artist');
+  assert.equal((await add([{ employeeId: anu.id, part: 'nails' }])).status, 400);
+  assert.equal((await add([])).status, 400, 'credit at least one');
+  const r = await add([{ employeeId: nihala.id, part: 'makeup' }, { employeeId: anu.id, part: 'draping' }, { employeeId: fida.id, part: 'hair' }]);
+  assert.equal(r.status, 201, r.text);
+  drapeId = r.body.added[0].id;
+  assert.deepEqual(r.body.added[0].credits.map((c) => `${c.employeeId}:${c.part}`).sort(), [`${nihala.id}:makeup`, `${anu.id}:draping`, `${fida.id}:hair`].sort());
+  const doc = await Item.findById(drapeId).lean();
+  assert.deepEqual(ids(doc.artistIds), ids([nihala.id, anu.id, fida.id]), 'artistIds = the people credited');
+  assert.deepEqual(partsOf(doc), [`${nihala.id}:makeup`, `${anu.id}:draping`, `${fida.id}:hair`].sort());
+});
+await check('editing the credits later: one person on two parts; only the Creative Director / admin', async () => {
+  const put = (who, credits) => call('PUT', `/artist-portfolio/manage/items/${filmId}/credits`, who, { credits });
+  for (const who of [mkt, head, anu]) assert.equal((await put(who, [{ employeeId: anu.id, part: 'hair' }])).status, 403, who.user.name);
+  assert.equal((await put(cd, [{ employeeId: ravi.id, part: 'hair' }])).status, 400);
+  const r = await put(cd, [{ employeeId: nihala.id, part: 'makeup' }, { employeeId: anu.id, part: 'hair' }, { employeeId: anu.id, part: 'draping' }]);
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.body.credits.map((c) => [c.name, c.part]), [['Nihala P T', 'makeup'], ['Anu', 'hair'], ['Anu', 'draping']]);
+  assert.equal((await call('PUT', '/artist-portfolio/manage/items/nope/credits', cd, { credits: [] })).status, 404);
+});
+await check('each one\'s own portfolio says her part; the gallery names each person with her part; Reels too', async () => {
+  const mine = (await call('GET', '/artist-portfolio/posts', anu)).body.posts;
+  assert.deepEqual(mine.find((p) => p.id === filmId).myParts, ['hair', 'draping']);
+  assert.deepEqual(mine.find((p) => p.id === drapeId).myParts, ['draping']);
+  const g = await call('GET', `/artist-portfolio/others?scope=gallery&source=dropbox&work=${BW}`, cd);
+  assert.deepEqual(g.body.posts.find((p) => p.id === drapeId).credits.map((c) => [c.name, c.part]), [['Nihala P T', 'makeup'], ['Anu', 'draping'], ['Fida', 'hair']]);
+  const reels = await call('GET', '/artist-portfolio/reels', fida);
+  const film = reels.body.posts.find((p) => p.id === filmId);
+  if (film) assert.deepEqual(film.credits.map((c) => c.part), ['makeup', 'hair', 'draping']);
+});
+await check('the Skill filter: her hair works, anyone\'s draping works; the filters count the works per part', async () => {
+  const q = (who, qs) => call('GET', `/artist-portfolio/others?scope=gallery&source=dropbox&${qs}`, who);
+  const anuDraping = (await q(cd, `artist=${anu.id}&part=draping`)).body.posts.map((p) => p.id).sort();
+  assert.deepEqual(anuDraping, [filmId, drapeId].sort());
+  assert.deepEqual((await q(cd, `artist=${fida.id}&part=draping`)).body.posts, [], 'Fida did the hair, not the draping');
+  assert.ok((await q(head, 'part=hair')).body.posts.some((p) => p.id === drapeId), 'Fida\'s hair on it');
+  assert.equal((await q(cd, 'part=nails')).status, 400);
+  const f = await call('GET', '/artist-portfolio/filters', head);
+  const n = Object.fromEntries(f.body.skills.map((s) => [s.value, s.posts]));
+  assert.ok(n.makeup >= 2 && n.hair >= 2 && n.draping >= 2, JSON.stringify(f.body.skills));
+  assert.ok(f.body.months.length >= 1, 'the months are still the months');
+  const a = await call('GET', '/artist-portfolio/artists', nihala);
+  assert.deepEqual(a.body.artists.find((x) => x.id === anu.id).skills, ['hair']);
+});
+await check('an Instagram post credited to a work: who did which part, as the Creative Director says', async () => {
+  const igId = (await Content.collection.insertOne({ platform: 'instagram', status: 'published', igMediaId: 'ig-ayana-2', permalink: 'https://www.instagram.com/reel/AYANA2/', title: '', caption: 'Saree reveal', mediaType: 'video', contentType: 'reel', brand: 'main', publishedDate: new Date(), artistIds: [], hashtags: [], createdAt: new Date() })).insertedId;
+  const r = await call('POST', `/artist-portfolio/manage/instagram/${igId}/credit`, cd, { bookingId: String(BW), day: d2, credits: [{ employeeId: anu.id, part: 'draping' }] });
+  assert.equal(r.status, 200, r.text);
+  const p = await Content.findById(igId).lean();
+  assert.deepEqual([ids(p.artistIds), partsOf(p), p.creditSource], [ids([anu.id]), [`${anu.id}:draping`], 'manual']);
+  // no credits given: each one's likely part (Fida's skill → makeup, Anu's → hair)
+  const other = (await Content.collection.insertOne({ platform: 'instagram', status: 'published', igMediaId: 'ig-ayana-3', permalink: 'https://www.instagram.com/reel/AYANA3/', title: '', caption: 'x', mediaType: 'video', contentType: 'reel', brand: 'main', publishedDate: new Date(), artistIds: [], hashtags: [], createdAt: new Date() })).insertedId;
+  assert.equal((await call('POST', `/artist-portfolio/manage/instagram/${other}/credit`, cd, { bookingId: String(BW), day: d2 })).status, 200);
+  assert.deepEqual(partsOf(await Content.findById(other).lean()), [`${fida.id}:makeup`, `${anu.id}:hair`].sort());
 });
 
 console.log(`\n${pass} passed, ${failures.length} failed`);

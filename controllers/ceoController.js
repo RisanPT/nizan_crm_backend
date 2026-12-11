@@ -1,5 +1,5 @@
 import { loadCeoInbox, loadCeoSignals } from '../services/ceoInbox.js';
-import { loadCeoSalesOptions, loadCeoSalesOverview, loadCeoSalesReports } from '../services/ceoSales.js';
+import { loadCeoSalesOptions, loadCeoSalesOverview, loadCeoSalesReports, loadCeoSalesSummary } from '../services/ceoSales.js';
 import { overviewPeriod, parseSalesFilter, reportWindow } from '../utils/ceoSales.js';
 import { todayIst } from '../utils/istDate.js';
 import { LEADERSHIP_ROLES } from '../utils/leadership.js';
@@ -50,13 +50,32 @@ export const getCeoSales = async (req, res) => {
 // @desc    The CEO's sales dashboard, Reports: event days booked per month (this month + 6), the sales team, leads by source, how far
 //          ahead of the event leads come, and sales by region — over ?from&to (IST days; default the last six months).
 //          The same filters as the Overview.
-// @route   GET /api/ceo/sales/reports?from&to
+// @route   GET /api/ceo/sales/reports?from&to  (or ?period, as the Overview's)
 export const getCeoSalesReports = async (req, res) => {
   if (!canView(req.user)) return res.status(403).json({ message: 'The CEO screen is for the CEO.' });
-  const w = reportWindow(req.query, todayIst());
+  // ?period (as the Overview's) sets the dates, so the three tabs show one period; else ?from&to
+  const p = req.query.period ? overviewPeriod(req.query, todayIst()) : null;
+  if (p && !p.ok) return res.status(400).json({ message: p.message });
+  const w = p ? { ok: true, from: p.from, to: p.to } : reportWindow(req.query, todayIst());
   if (!w.ok) return res.status(400).json({ message: w.message });
   try {
     res.json(await loadCeoSalesReports({ from: w.from, to: w.to, filter: parseSalesFilter(req.query) }));
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    The CEO's sales dashboard, Overview (after the user's mockup, 2026-12-08): leads today and in the ?period (default this
+//          month) against the one before, conversions and the conversion rate, revenue (bookings made), the chart's columns (weeks of
+//          the month, days of the week…), revenue today / this week / this month, the four lead sources, the month's target and a few
+//          sentences. The same filters as the other tabs. Read-only.
+// @route   GET /api/ceo/sales/summary?period
+export const getCeoSalesSummary = async (req, res) => {
+  if (!canView(req.user)) return res.status(403).json({ message: 'The CEO screen is for the CEO.' });
+  const period = overviewPeriod({ period: 'month', ...req.query }, todayIst());
+  if (!period.ok) return res.status(400).json({ message: period.message });
+  try {
+    res.json(await loadCeoSalesSummary({ period, filter: parseSalesFilter(req.query) }));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

@@ -41,6 +41,11 @@ const employeeSchema = mongoose.Schema(
       type: String,
       default: '',
     },
+    // what she does on a work — the parts her portfolio is credited by (utils/workParts.js; 2026-12-09): makeup / hair / draping
+    skills: {
+      type: [{ type: String, enum: ['makeup', 'hair', 'draping'] }],
+      default: [],
+    },
     works: {
       type: [String],
       default: [],

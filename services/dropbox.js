@@ -241,6 +241,66 @@ export const uploadFile = async (path, bytes) => {
   throw new DropboxProblem(`Dropbox could not save the photo (${json.error_summary || `HTTP ${res.status}`}).`, { code: 'upload' });
 };
 
+// ── big files in pieces (upload sessions): an artist's raw videos, the Creative Director's edited films ─────────
+// The app sends a file in pieces (services/portfolioUploads.js); each piece goes on to Dropbox as it comes, so the server never holds
+// more than one piece. Sequential only: each piece starts where the last ended (Dropbox says where, when they disagree).
+
+const contentPost = async (endpoint, arg, body) => {
+  const t = await accessToken();
+  let res;
+  try {
+    res = await fetchImpl(`${contentBase()}/2/${endpoint}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${t}`, 'content-type': 'application/octet-stream', 'dropbox-api-arg': headerJson(arg) },
+      body,
+    });
+  } catch {
+    throw new DropboxProblem('Dropbox could not be reached just now. Try again in a minute.', { code: 'network' });
+  }
+  const text = await res.text();
+  let json = {};
+  try {
+    json = text ? JSON.parse(text) : {};
+  } catch {
+    json = { error_summary: text };
+  }
+  if (res.ok) return json;
+  if (res.status === 401) {
+    const scope = missingScopeOf(json);
+    if (scope) throw new DropboxProblem(missingScopeMessage(scope), { code: 'scope' });
+    token = null;
+    throw new DropboxProblem('Dropbox refused the CRM\'s key. Ask IT to reconnect Dropbox.', { code: 'auth' });
+  }
+  if (res.status === 429) throw new DropboxProblem('Dropbox asks to slow down. Try again in a minute.', { status: 429, code: 'rate' });
+  // the piece does not start where Dropbox's copy ends: say where it does
+  const correct = json?.error?.correct_offset ?? json?.error?.lookup_failed?.correct_offset;
+  if (correct !== undefined && /incorrect_offset/.test(json.error_summary ?? '')) {
+    const e = new DropboxProblem('That piece of the file does not follow the last one.', { status: 409, code: 'offset' });
+    e.correctOffset = Number(correct);
+    throw e;
+  }
+  if (/not_found|closed|not_closed/.test(json.error_summary ?? '')) throw new DropboxProblem('Dropbox lost this upload (it took too long?). Start the file again.', { status: 410, code: 'session' });
+  throw new DropboxProblem(`Dropbox could not take the file (${json.error_summary || `HTTP ${res.status}`}).`, { code: 'upload' });
+};
+
+/** A new upload session → its id. */
+export const startUploadSession = async () => {
+  const r = await contentPost('files/upload_session/start', { close: false }, Buffer.alloc(0));
+  if (!r.session_id) throw new DropboxProblem('Dropbox did not start the upload.', { code: 'upload' });
+  return String(r.session_id);
+};
+
+/** [bytes] onto the session, at [offset] (where the last piece ended). */
+export const appendUploadSession = async (sessionId, offset, bytes) => {
+  await contentPost('files/upload_session/append_v2', { cursor: { session_id: sessionId, offset }, close: false }, bytes);
+};
+
+/** The whole file is in ([size] bytes): save it at [path] (a name taken gets " (1)") → { name, path, size }. */
+export const finishUploadSession = async (sessionId, size, path) => {
+  const r = await contentPost('files/upload_session/finish', { cursor: { session_id: sessionId, offset: size }, commit: { path, mode: 'add', autorename: true, mute: true } }, Buffer.alloc(0));
+  return { name: String(r.name ?? ''), path: String(r.path_display ?? path), size: Number(r.size) || 0 };
+};
+
 /** A short-lived (4 hours) direct link to the file at [path] — handed out only for files the person may see. '' when Dropbox has none. */
 export const temporaryLink = async (path) => {
   const r = await dropboxRpc('files/get_temporary_link', { path });

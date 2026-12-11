@@ -1,7 +1,7 @@
 // Pure unit tests: node --test tests/portfolioAccess.test.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isPortfolioArtist, isWorkArtist, canHeadReview, canOpenPortfolio, isGalleryViewer, mayManageGallery } from '../utils/portfolioAccess.js';
+import { isPortfolioArtist, isWorkArtist, canHeadReview, canOpenPortfolio, isGalleryViewer, mayManageGallery, opensPortfolioOutside } from '../utils/portfolioAccess.js';
 
 test('a portfolio artist: the artist role (artists and assistants) with a linked employee', () => {
   assert.equal(isPortfolioArtist({ role: 'artist', employeeId: 'e1' }), true);
@@ -58,3 +58,13 @@ test('the CEO and the Executive Director see the Artist Gallery — and add, rev
   }
   for (const u of [{ role: 'sales' }, { role: 'artist', employeeId: 'e1' }, { role: 'admin' }, null]) assert.equal(isGalleryViewer(u), false);
 });
+
+test('who may open a work outside the app (its Dropbox link): the Creative Director, management, Marketing, leadership — not the artists or the reviewers', () => {
+  const yes = [{ role: 'admin' }, { role: 'manager' }, { role: 'artist', employeeId: 'e1', creativeDirector: true }, { role: 'ceo' }, { role: 'executive_director' }];
+  for (const u of yes) assert.equal(opensPortfolioOutside(u), true, JSON.stringify(u));
+  assert.equal(opensPortfolioOutside({ role: 'marketing_manager' }, { creative: true }), true, 'Marketing (canEnterCreative)');
+  const no = [{ role: 'artist', employeeId: 'e1' }, { role: 'artist_head' }, { role: 'artist', employeeId: 'e2', artistHead: true }, { role: 'hr' }, { role: 'sales' }, null];
+  for (const u of no) assert.equal(opensPortfolioOutside(u), false, JSON.stringify(u));
+  assert.equal(opensPortfolioOutside({ role: 'hr' }, { creative: 'yes' }), false, 'only a real yes');
+});
+

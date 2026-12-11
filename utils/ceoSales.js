@@ -5,7 +5,7 @@
 //  • a sale = a booking not cancelled / rejected / lost / draft / pending, entered by someone whose bookings count (salesRules.js);
 //  • a booking's event days = its selected dates (or its packages'), else its first day — crmCare.eventDaysOf;
 //  • first reply = speed to lead (utils/leadResponse.js): working minutes, leads that came in on their own (forms, website).
-import { isQualified, leadDay, sourceKeyOf, sourceLabelOf } from './marketingLeadStages.js';
+import { SOURCE_GROUPS, isQualified, leadDay, leadSourceGroup, sourceKeyOf, sourceLabelOf } from './marketingLeadStages.js';
 import { isDatedLead, istDay } from './bookingIntel.js';
 import { eventDaysOf } from './crmCare.js';
 import { addDays, istWeekStart } from './istDate.js';
@@ -302,7 +302,7 @@ export const usesLeadOnlyFilters = (f) => !!f && (f.sources.size > 0 || f.eventT
 const lastDayOfMonth = (ym) => new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate();
 
 /**
- * The Overview's period ([q.period]: today | week (default) | month | 7d | 30d | custom with [q.from]..[q.to]) and the one it is
+ * The Overview's period ([q.period]: today | week (default) | month | last_month | 7d | 30d | custom with [q.from]..[q.to]) and the one it is
  * compared with → { ok, key, from, to, prevFrom, prevTo, label, prevLabel } (IST days), or { ok: false, message }.
  */
 export const overviewPeriod = (q = {}, today) => {
@@ -323,6 +323,20 @@ export const overviewPeriod = (q = {}, today) => {
       const prevMonth = monthAfter(today, -1);
       const day = Math.min(Number(today.slice(8, 10)), lastDayOfMonth(prevMonth));
       return { ok: true, key, from, to: today, prevFrom: `${prevMonth}-01`, prevTo: `${prevMonth}-${String(day).padStart(2, '0')}`, label: 'This month', prevLabel: 'the same days last month' };
+    }
+    case 'last_month': {
+      const ym = monthAfter(today, -1);
+      const pm = monthAfter(today, -2);
+      return {
+        ok: true,
+        key,
+        from: `${ym}-01`,
+        to: `${ym}-${String(lastDayOfMonth(ym)).padStart(2, '0')}`,
+        prevFrom: `${pm}-01`,
+        prevTo: `${pm}-${String(lastDayOfMonth(pm)).padStart(2, '0')}`,
+        label: 'Last month',
+        prevLabel: 'the month before',
+      };
     }
     case '7d':
       return span(addDays(today, -6), today, 'Last 7 days', 'the 7 days before');
@@ -359,7 +373,7 @@ export const filterOptionsOf = (leads, names = new Map()) => {
   }
   return {
     places: named(countBy(leads, placeOfLead, { top: 80 })),
-    sources: named(countBy(leads, (l) => sourceLabelOf(sourceKeyOf(l?.source)), { top: 40 })),
+    sources: SOURCE_GROUPS.map((g) => g.label), // the four lead sources, always all four (2026-12-08)
     salespeople: [
       ...[...people.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)),
       ...(unassigned ? [{ id: NONE, name: 'Unassigned' }] : []),
@@ -368,3 +382,197 @@ export const filterOptionsOf = (leads, names = new Map()) => {
     priorities: LEAD_PRIORITY_NAMES,
   };
 };
+
+// ── The Overview after the user's mockup (2026-12-08): leads, conversions and revenue, week by week ──────────────────────────────
+//  • a conversion = a lead that came in the period (or week) and has been booked (isBookedLead) — the funnel's "Booked" and the
+//    sales team's "Conversion", so a recent week still has time to convert;
+//  • revenue = sales made in the period: the package + add-ons value of bookings on the day they were made (salesTotals);
+//  • sources = the four lead sources (utils/marketingLeadStages.js SOURCE_GROUPS), every older spelling counted in its group.
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const dayNum = (day) => Number(day.slice(8, 10));
+const monOf = (day) => MONTHS[Number(day.slice(5, 7)) - 1];
+const weekdayOf = (day) => WEEKDAYS[new Date(`${day}T12:00:00Z`).getUTCDay()];
+const ymLastDay = (ym) => new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate();
+const minDay = (a, b) => (a < b ? a : b);
+
+/** "9–15 Nov", "29 Nov – 5 Dec", "8 Dec" — a bucket's days. */
+export const spanLabel = (from, to) => {
+  if (from === to) return `${dayNum(from)} ${monOf(from)}`;
+  if (from.slice(0, 7) === to.slice(0, 7)) return `${dayNum(from)}–${dayNum(to)} ${monOf(to)}`;
+  return `${dayNum(from)} ${monOf(from)} – ${dayNum(to)} ${monOf(to)}`;
+};
+
+/**
+ * The chart's columns for the period [p] (overviewPeriod) on IST day [today] → [{ key, label, from, to, future }]:
+ *  today / this week → the 7 days of this week (Mon–Sun) · this month / last month → its weeks (1–7, 8–14, 15–21, 22–28, 29–end, "Week 1"…)
+ *  · last 7 days → each day · last 30 days → 7-day spans back from its last day · your dates → days (≤ 14), 7-day spans (≤ 92), else months.
+ * A column after today is `future` (the app leaves it empty).
+ */
+export const chartBuckets = (p, today) => {
+  const days = (from, to) => {
+    const out = [];
+    for (let d = from; d <= to; d = addDays(d, 1)) out.push({ key: d, label: `${weekdayOf(d)} ${dayNum(d)}`, from: d, to: d });
+    return out;
+  };
+  // n-day spans counted back from the last day, so the latest span is whole and only the first may be short
+  const spans = (from, to, n) => {
+    const out = [];
+    for (let end = to; end >= from; end = addDays(end, -n)) {
+      const start = [addDays(end, -(n - 1)), from].sort().pop();
+      out.unshift({ key: start, label: spanLabel(start, end), from: start, to: end });
+    }
+    return out;
+  };
+  let cols;
+  switch (p.key) {
+    case 'today':
+    case 'week': {
+      const from = istWeekStart(today);
+      cols = days(from, addDays(from, 6));
+      break;
+    }
+    case 'month':
+    case 'last_month': {
+      const ym = p.from.slice(0, 7);
+      const last = ymLastDay(ym);
+      cols = [];
+      for (let i = 0, start = 1; start <= last; i += 1, start += 7) {
+        const end = Math.min(start + 6, last);
+        cols.push({ key: `w${i + 1}`, label: `Week ${i + 1}`, from: `${ym}-${String(start).padStart(2, '0')}`, to: `${ym}-${String(end).padStart(2, '0')}` });
+      }
+      break;
+    }
+    case '7d':
+      cols = days(p.from, p.to);
+      break;
+    case '30d':
+      cols = spans(p.from, p.to, 7);
+      break;
+    default: {
+      const n = daysBetween(p.from, p.to) + 1;
+      if (n <= 14) cols = days(p.from, p.to);
+      else if (n <= 92) cols = spans(p.from, p.to, 7);
+      else {
+        cols = [];
+        for (let ym = p.from.slice(0, 7); ym <= p.to.slice(0, 7); ym = monthAfter(`${ym}-01`, 1)) {
+          const from = ym === p.from.slice(0, 7) ? p.from : `${ym}-01`;
+          const to = ym === p.to.slice(0, 7) ? p.to : `${ym}-${String(ymLastDay(ym)).padStart(2, '0')}`;
+          cols.push({ key: ym, label: `${MONTHS[Number(ym.slice(5, 7)) - 1]} ${ym.slice(2, 4)}`, from, to });
+        }
+      }
+    }
+  }
+  return cols.map((c) => ({ ...c, future: c.from > today }));
+};
+
+/** A change in per cent, one decimal (null when there was nothing before). */
+export const pctChange = (now, before) => (before > 0 ? Math.round(((now - before) / before) * 1000) / 10 : null);
+/** [part] of [whole] in per cent, one decimal (0 when the whole is 0). */
+export const pctOf = (part, whole) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0);
+
+/** The four lead sources of [leads], all four even at 0, in the user's order → [{ key, label, count, pct }]. */
+export const sourceShares = (leads) => {
+  const counts = new Map(SOURCE_GROUPS.map((g) => [g.key, 0]));
+  for (const l of leads) {
+    const k = leadSourceGroup(l?.source).key;
+    counts.set(k, counts.get(k) + 1);
+  }
+  return SOURCE_GROUPS.map((g) => ({ key: g.key, label: g.label, count: counts.get(g.key), pct: pctOf(counts.get(g.key), leads.length) }));
+};
+
+/**
+ * What the figures say, in plain sentences (at most four) → [{ tone: good | bad | info, text }]: the leads against the period before,
+ * the conversion rate, the revenue against the month's target (else against the period before), and the biggest source.
+ */
+export const insightsOf = ({ kpis, prevLabel, periodPhrase: phrase, target, sources }) => {
+  const out = [];
+  const change = (now, before) => pctChange(now, before);
+  const lc = pctChange(kpis.leads, kpis.leadsPrev);
+  if (kpis.leads === 0 && kpis.leadsPrev === 0) out.push({ tone: 'info', text: `No leads came in ${phrase}.` });
+  else if (lc == null) out.push({ tone: 'info', text: `${kpis.leads} lead${kpis.leads === 1 ? '' : 's'} came in ${phrase}.` });
+  else if (lc === 0) out.push({ tone: 'info', text: `Leads are level with ${prevLabel}.` });
+  else out.push({ tone: lc > 0 ? 'good' : 'bad', text: `Leads are ${lc > 0 ? 'up' : 'down'} by ${Math.abs(lc)}% compared to ${prevLabel}.` });
+  if (kpis.leads > 0) {
+    const before = kpis.leadsPrev > 0 ? kpis.conversionPctPrev : null;
+    const tone = before == null || kpis.conversionPct === before ? 'info' : kpis.conversionPct > before ? 'good' : 'bad';
+    out.push({ tone, text: `Conversion rate is ${kpis.conversionPct}% ${phrase}${before == null ? '' : ` (${before}% ${prevLabel})`}.` });
+  }
+  if (target?.amount > 0) {
+    const tone = target.achievedPct >= target.expectedPct ? 'good' : 'bad';
+    out.push({ tone, text: `Revenue achieved ${target.achievedPct}% of the ${target.monthLabel} target.` });
+  } else {
+    const rc = change(kpis.revenue, kpis.revenuePrev);
+    if (rc != null && rc !== 0) out.push({ tone: rc > 0 ? 'good' : 'bad', text: `Revenue is ${rc > 0 ? 'up' : 'down'} by ${Math.abs(rc)}% compared to ${prevLabel}.` });
+  }
+  const top = [...sources].sort((a, b) => b.count - a.count)[0];
+  if (top?.count > 0) out.push({ tone: 'info', text: `${top.label} brought the most leads (${top.pct}%).` });
+  return out.slice(0, 4);
+};
+
+/**
+ * The Overview (the mockup): [leads] (any days; cut here by leadDay), [bookings] (bookings made, any days; sales only counted), the
+ * period [p], its chart columns [buckets], IST day [today], [counts] (salesRules), the month's [target] (₹, or 0) →
+ * { kpis, buckets, revenue: { today, yesterday, week, weekBefore, month, monthBefore }, sources, target }.
+ */
+export const salesSummaryOf = ({ leads, bookings, p, buckets, today, counts = null, target = 0 }) => {
+  const leadsIn = (a, b) => leads.filter((l) => {
+    const d = leadDay(l);
+    return d >= a && d <= b;
+  });
+  const sales = bookings.filter((b) => isSaleBooking(b, counts)).map((b) => ({ day: istDay(b.createdAt), value: Math.max(0, Number(b.totalPrice) || 0) }));
+  const revenueIn = (a, b) => round2(sales.filter((x) => x.day >= a && x.day <= b).reduce((t, x) => t + x.value, 0));
+  const booked = (list) => list.filter(isBookedLead).length;
+
+  const now = leadsIn(p.from, p.to);
+  const before = leadsIn(p.prevFrom, p.prevTo);
+  const yesterday = addDays(today, -1);
+  const kpis = {
+    leadsToday: leadsIn(today, today).length,
+    leadsYesterday: leadsIn(yesterday, yesterday).length,
+    leads: now.length,
+    leadsPrev: before.length,
+    conversions: booked(now),
+    conversionsPrev: booked(before),
+    conversionPct: pctOf(booked(now), now.length),
+    conversionPctPrev: pctOf(booked(before), before.length),
+    revenue: revenueIn(p.from, p.to),
+    revenuePrev: revenueIn(p.prevFrom, p.prevTo),
+  };
+
+  const cols = buckets.map((c) => {
+    if (c.future) return { ...c, leads: 0, conversions: 0, conversionPct: 0, revenue: 0 };
+    const list = leadsIn(c.from, minDay(c.to, today));
+    return { ...c, leads: list.length, conversions: booked(list), conversionPct: pctOf(booked(list), list.length), revenue: revenueIn(c.from, minDay(c.to, today)) };
+  });
+
+  // Today · this week (Mon → today, against the same days last week) · this month (1st → today, against the same days last month)
+  const weekFrom = istWeekStart(today);
+  const monthFrom = `${today.slice(0, 7)}-01`;
+  const prevYm = monthAfter(today, -1);
+  const prevMonthTo = `${prevYm}-${String(Math.min(dayNum(today), ymLastDay(prevYm))).padStart(2, '0')}`;
+  const revenue = {
+    today: revenueIn(today, today),
+    yesterday: revenueIn(yesterday, yesterday),
+    week: revenueIn(weekFrom, today),
+    weekBefore: revenueIn(addDays(weekFrom, -7), addDays(today, -7)),
+    month: revenueIn(monthFrom, today),
+    monthBefore: revenueIn(`${prevYm}-01`, prevMonthTo),
+  };
+
+  // the month's target, against the month's sales so far (this month or last month only); expectedPct = how far through the month
+  let goal = null;
+  if (target > 0 && (p.key === 'month' || p.key === 'last_month')) {
+    const ym = p.from.slice(0, 7);
+    const sold = revenueIn(`${ym}-01`, `${ym}-${String(ymLastDay(ym)).padStart(2, '0')}`);
+    const through = p.key === 'month' ? Math.round((dayNum(today) / ymLastDay(ym)) * 1000) / 10 : 100;
+    goal = { amount: round2(target), sold, achievedPct: pctOf(sold, target), expectedPct: through, month: ym, monthLabel: `${MONTHS[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}` };
+  }
+
+  return { kpis, buckets: cols, revenue, sources: sourceShares(now), target: goal };
+};
+
+/** The period in a sentence: "this month", "in the last 7 days", "in these dates". */
+export const periodPhraseOf = (key) =>
+  ({ today: 'today', week: 'this week', month: 'this month', last_month: 'last month', '7d': 'in the last 7 days', '30d': 'in the last 30 days' })[key] ??
+  'in these dates';

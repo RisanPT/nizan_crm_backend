@@ -21,6 +21,8 @@ import * as P from '../utils/marketingPortfolioStats.js';
 import * as T from '../utils/marketingTeamStats.js';
 import { shootFromLogs, syncShootFromLogs } from '../services/marketingShootSync.js';
 import { creditQuietly } from '../services/postCredit.js';
+import { celebrityChip, checkShootPeople, contactsForSetup, peopleOfShoots, vendorLine } from './marketingContactsController.js';
+import { costState, costView, productionHold, shootCostTotal, syncPendingAsk } from '../utils/shootCost.js';
 
 // The Creative Portfolio — Shoot Planner, Production Calendar, Shoot Reports (the Gallery reads the shared asset library in the Socials
 // controller). Routes: routes/marketingPortfolioRoutes.js, /api/marketing/portfolio. Every number is defined in
@@ -88,8 +90,17 @@ const summary = (s, assets = []) => {
     rescheduleCount: s.rescheduleCount ?? 0,
     delayed: P.isDelayed(s, toDateStr()),
     bookingId: s.bookingId ? idOf(s.bookingId) : null,
+    // a celebrity shoot names one or more celebrities (Portfolio Management → Celebrities); names are added where the list is read
+    celebrity: (s.celebrityIds ?? []).length > 0,
+    vendorCount: (s.vendors ?? []).length,
+    // Cost & Approval (utils/shootCost.js): none · draft · pending · returned · approved · over
+    costState: costState(s).state,
+    costTotal: shootCostTotal(s),
   };
 };
+
+/** A shoot row with the names of its celebrities (people = peopleOfShoots(...)). */
+const withCelebrities = (row, s, people) => ({ ...row, celebrities: (s.celebrityIds ?? []).map((id) => people.celebs.get(idOf(id))).filter(Boolean).map(celebrityChip) });
 
 /** For each shoot: its assets and the posts linked to it, as the counts read them (utils/marketingPortfolioStats.js assetsByShoot). */
 const loadAssetsFor = async (shoots) => {
@@ -124,6 +135,10 @@ export const listShoots = asyncHandler(async (req, res) => {
 
   let list = P.shootsInRange(all, range);
   if (status && status !== 'all') list = list.filter((s) => (status === 'planned' ? ['planned', 'pre_production'].includes(s.status) : s.status === status));
+  // celebrity shoots only, a celebrity's or a vendor's shoots
+  if (req.query.celebrity === '1' || req.query.celebrity === 'true') list = list.filter((s) => (s.celebrityIds ?? []).length > 0);
+  if (mongoose.isValidObjectId(req.query.celebrityId)) list = list.filter((s) => (s.celebrityIds ?? []).some((c) => idOf(c) === String(req.query.celebrityId)));
+  if (mongoose.isValidObjectId(req.query.vendorId)) list = list.filter((s) => (s.vendors ?? []).some((v) => idOf(v.vendorId) === String(req.query.vendorId)));
   if (text) {
     const rx = new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     list = list.filter((s) => rx.test(s.title) || rx.test(s.category ?? '') || rx.test(s.pillar ?? '') || rx.test(s.location ?? ''));
@@ -131,8 +146,8 @@ export const listShoots = asyncHandler(async (req, res) => {
   list.sort((a, b) => (a.shootDate < b.shootDate ? -1 : a.shootDate > b.shootDate ? 1 : (a.startTime ?? '') < (b.startTime ?? '') ? -1 : 1));
   const total = list.length;
   const paged = list.slice((page - 1) * pageSize, page * pageSize);
-  const byShoot = await loadAssetsFor(paged);
-  res.json({ from: range.from, to: range.to, brand: range.brand, counts, total, page, pageSize, items: paged.map((s) => summary(s, byShoot.get(idOf(s)) ?? [])) });
+  const [byShoot, people] = await Promise.all([loadAssetsFor(paged), peopleOfShoots(paged)]);
+  res.json({ from: range.from, to: range.to, brand: range.brand, counts, total, page, pageSize, items: paged.map((s) => withCelebrities(summary(s, byShoot.get(idOf(s)) ?? []), s, people)) });
 });
 
 export const getShoot = asyncHandler(async (req, res) => {
@@ -145,14 +160,16 @@ export const getShoot = asyncHandler(async (req, res) => {
     await MarketingShoot.updateOne({ _id: s._id, storyboard: s.storyboard }, { $set: { storyboard: keyed.frames } });
     s.storyboard = keyed.frames;
   }
-  const [assets, posts, booking, logView, footage] = await Promise.all([
+  const [assets, posts, booking, logView, footage, people] = await Promise.all([
     MarketingAsset.find({ shootId: s._id }).sort({ createdAt: -1 }).limit(200).lean(),
     ContentItem.find({ shootId: s._id }).select(POST_FIELDS).sort({ scheduledDate: -1 }).limit(200).lean(),
     s.bookingId ? Booking.findById(s.bookingId).select(BOOKING_FIELDS).lean() : null,
     logScope(req.user),
     // the raw footage the artists handed in for the work this shoot covers (routes /api/work-footage)
     s.bookingId ? WorkFootage.find({ bookingId: s.bookingId }).sort({ day: 1 }).lean() : [],
+    peopleOfShoots([s]),
   ]);
+  const vendors = (s.vendors ?? []).map((line) => vendorLine(line, people.vendors.get(idOf(line.vendorId))));
   const outputs = P.mergeOutputs(assets, posts);
   // the work logged against the shoot: a member sees only their own entries
   const logs = logView.query ? await MarketingActivity.find({ shootId: s._id, ...logView.query }).sort({ loggedAt: -1 }).limit(12).lean() : [];
@@ -160,7 +177,10 @@ export const getShoot = asyncHandler(async (req, res) => {
   const nameOf = new Map(members.map((m) => [idOf(m), m.name]));
   const done = new Map((s.milestones ?? []).map((m) => [m.key, m]));
   res.json({
-    ...summary(s, outputs),
+    ...withCelebrities(summary(s, outputs), s, people),
+    vendors,
+    vendorTotal: vendors.reduce((t, v) => t + (v.amount ?? 0), 0),
+    cost: costView(s),
     pillar: s.pillar ?? '',
     brief: s.brief ?? {},
     crew: (s.crew ?? []).map((c) => ({ memberId: c.memberId ? idOf(c.memberId) : null, employeeId: c.employeeId ? idOf(c.employeeId) : null, name: c.name, role: c.role })),
@@ -219,6 +239,9 @@ export const createShoot = asyncHandler(async (req, res) => {
   if (!v.ok) bad(res, v.message);
   const { milestoneDates, ...fields } = v.value;
   await checkBooking(res, fields.bookingId);
+  const people = await checkShootPeople(req.body);
+  if (!people.ok) bad(res, people.message);
+  Object.assign(fields, people.value);
   const dates = { ...defaultMilestoneDates(fields.shootDate, T.addDays), ...Object.fromEntries((milestoneDates ?? []).filter((m) => m.date).map((m) => [m.key, m.date])) };
   const now = new Date();
   const shoot = await MarketingShoot.create({
@@ -240,6 +263,14 @@ export const updateShoot = asyncHandler(async (req, res) => {
   if (!v.ok) bad(res, v.message);
   const { milestoneDates, crew, ...fields } = v.value;
   await checkBooking(res, fields.bookingId);
+  const people = await checkShootPeople(req.body, shoot.toObject());
+  if (!people.ok) bad(res, people.message);
+  Object.assign(fields, people.value);
+  // a shoot with a cost goes into production only once the Finance Head approved it (the cost as this edit leaves it)
+  if (fields.status && fields.status !== shoot.status) {
+    const hold = productionHold({ ...shoot.toObject(), ...fields, status: shoot.status }, fields.status);
+    if (hold) bad(res, hold.message, 409);
+  }
   const oldBooking = shoot.bookingId ? String(shoot.bookingId) : '';
   const oldDay = shoot.shootDate;
   const moved = !!fields.shootDate && fields.shootDate !== oldDay;
@@ -258,6 +289,8 @@ export const updateShoot = asyncHandler(async (req, res) => {
   const logs = await MarketingActivity.find({ shootId: shoot._id, shootStage: { $ne: null } }).select('shootStage status loggedAt createdAt').lean();
   const next = shootFromLogs(shoot.toObject(), logs);
   shoot.milestones = next.milestones;
+  // the vendors' amounts are part of the cost: while it waits for the Finance Head, what is asked follows them
+  if (syncPendingAsk(shoot) === 'withdrawn') shoot.costHistory.push({ at: new Date(), byName: req.user?.name ?? '', action: 'withdrawn', amount: 0 });
   await shoot.save();
   // the shoot now covers another work: its posts are credited to that work's artists (the artists' portfolio)
   if ((shoot.bookingId ? String(shoot.bookingId) : '') !== oldBooking) await creditQuietly('a shoot change', { shootId: shoot._id });
@@ -462,8 +495,10 @@ export const getSetup = asyncHandler(async (_req, res) => {
   const roles = await MarketingMemberRole.find({ memberId: { $in: members.map((m) => m._id) }, fromMonth: { $lte: month } }).sort({ fromMonth: -1 }).populate('roleId').lean();
   const role = new Map();
   for (const r of roles) if (!role.has(idOf(r.memberId))) role.set(idOf(r.memberId), r.roleId?.name ?? '');
-  const [categories, pillars, types, artists] = await Promise.all([MarketingShoot.distinct('category'), MarketingShoot.distinct('pillar'), MarketingShoot.distinct('shootType'), makeupArtists()]);
+  const [categories, pillars, types, artists, contacts] = await Promise.all([MarketingShoot.distinct('category'), MarketingShoot.distinct('pillar'), MarketingShoot.distinct('shootType'), makeupArtists(), contactsForSetup()]);
   res.json({
+    // the celebrities and vendors a shoot can name (not archived)
+    ...contacts,
     members: members.map((m) => ({ id: idOf(m), name: m.name, role: role.get(idOf(m)) ?? '' })),
     // the makeup artists on the staff list, for a shoot's crew (their bookings and leave show in Crew & Resource Availability)
     artists: artists.map((a) => ({ id: idOf(a), name: a.name, role: a.artistRole === 'assistant' ? 'Makeup Assistant' : 'Makeup Artist' })),

@@ -7,11 +7,13 @@ import {
   bookingMatches,
   byRegionOf,
   bySourceOf,
+  chartBuckets,
   countBy,
   eventDayOfLead,
   eventDaysByMonth,
   filterOptionsOf,
   funnelOf,
+  insightsOf,
   isFiltered,
   isSaleBooking,
   leadMatches,
@@ -20,6 +22,10 @@ import {
   niceName,
   overviewPeriod,
   parseSalesFilter,
+  pctChange,
+  salesSummaryOf,
+  sourceShares,
+  spanLabel,
   placeOfLead,
   reportWindow,
   usesLeadOnlyFilters,
@@ -96,9 +102,9 @@ test('days from lead to event, in buckets; no date (or an event before the lead)
 test('leads by source: the Lead Report\'s names', () => {
   const rows = bySourceOf([{ source: 'Instagram' }, { source: 'IG Leads' }, { source: 'WhatsApp (Organic)' }, { source: '' }, { source: 'Instagram Paid Ads' }]);
   assert.deepEqual(rows, [
-    { name: 'Instagram (Main)', count: 2 },
+    { name: 'Instagram', count: 2 },
     { name: 'WhatsApp', count: 2 },
-    { name: 'Meta Ads', count: 1 },
+    { name: 'Meta Ad', count: 1 },
   ]);
 });
 
@@ -164,7 +170,7 @@ test('the waiting queue: still waiting only, the longest first, where / when / h
   ];
   const q = waitingQueue(rows, { today: '2026-12-04', targetMinutes: 15, names: new Map([['u1', 'Sana']]) });
   assert.deepEqual(q.map((x) => x.id), ['b', 'a']);
-  assert.deepEqual(q[1], { id: 'a', place: 'Kochi', eventType: '', eventInDays: 79, priority: 'Hot', source: 'Instagram (Main)', assignee: 'Sana', waitingMinutes: 12, late: false });
+  assert.deepEqual(q[1], { id: 'a', place: 'Kochi', eventType: '', eventInDays: 79, priority: 'Hot', source: 'Instagram', assignee: 'Sana', waitingMinutes: 12, late: false });
   assert.equal(q[0].late, true, 'past the target');
   assert.equal(q[0].eventInDays, null, 'no date given');
   assert.ok(!JSON.stringify(q).includes('Secret Bride') && !JSON.stringify(q).includes('999'));
@@ -209,9 +215,9 @@ test('a name typed in small letters gets capitals; the spelling with capitals wi
 });
 
 test('parseSalesFilter: comma lists, case and spaces ignored, at most 50 each; nothing asked = not filtered', () => {
-  const f = parseSalesFilter({ place: 'Kochi, kozhikode ,', source: 'Meta Ads', salesperson: `u1,${NONE}`, eventType: 'Wedding', priority: 'hot' });
+  const f = parseSalesFilter({ place: 'Kochi, kozhikode ,', source: 'Meta Ad', salesperson: `u1,${NONE}`, eventType: 'Wedding', priority: 'hot' });
   assert.deepEqual([...f.places], ['kochi', 'kozhikode']);
-  assert.deepEqual([...f.sources], ['meta ads']);
+  assert.deepEqual([...f.sources], ['meta ad']);
   assert.deepEqual([...f.salespeople], ['u1', NONE]);
   assert.deepEqual([...f.priorities], ['hot']);
   assert.equal(isFiltered(f), true);
@@ -229,7 +235,7 @@ test('leadMatches: every filter must pass; "not set" picks the leads with none',
   assert.equal(leadMatches(parseSalesFilter({}), lead), true);
   assert.equal(leadMatches(parseSalesFilter({ place: 'kochi' }), lead), true);
   assert.equal(leadMatches(parseSalesFilter({ place: 'Kochi', priority: 'Cold' }), lead), false);
-  assert.equal(leadMatches(parseSalesFilter({ source: 'meta ads', salesperson: 'u1,u2' }), lead), true);
+  assert.equal(leadMatches(parseSalesFilter({ source: 'meta ad', salesperson: 'u1,u2' }), lead), true);
   assert.equal(leadMatches(parseSalesFilter({ salesperson: NONE }), lead), false);
   assert.equal(leadMatches(parseSalesFilter({ salesperson: NONE }), { ...lead, assignedTo: null }), true);
   assert.equal(leadMatches(parseSalesFilter({ place: NONE }), { source: 'x' }), true);
@@ -245,8 +251,8 @@ test('bookingMatches: place = region, district or its lead\'s; salesperson = cre
   assert.equal(bookingMatches(parseSalesFilter({ salesperson: 'u2' }), b, lead), true, 'the lead\'s owner when none is credited');
   assert.equal(bookingMatches(parseSalesFilter({ salesperson: 'u2' }), { ...b, salesPersonId: 'u9' }, lead), false, 'the credited one first');
   assert.equal(bookingMatches(parseSalesFilter({ salesperson: NONE }), b, null), true);
-  assert.equal(bookingMatches(parseSalesFilter({ source: 'Meta Ads' }), b, lead), true);
-  assert.equal(bookingMatches(parseSalesFilter({ source: 'Meta Ads' }), b, null), false, 'no lead, no source');
+  assert.equal(bookingMatches(parseSalesFilter({ source: 'Meta Ad' }), b, lead), true);
+  assert.equal(bookingMatches(parseSalesFilter({ source: 'Meta Ad' }), b, null), false, 'no lead, no source');
   assert.equal(bookingMatches(parseSalesFilter({ priority: 'Hot', eventType: 'Wedding' }), b, lead), true);
   assert.equal(bookingMatches(parseSalesFilter({}), b, null), true);
 });
@@ -277,8 +283,103 @@ test('filterOptionsOf: places and event types most used first, sources, people b
   ];
   const o = filterOptionsOf(leads, new Map([['u1', 'Sana'], ['u2', 'Arjun']]));
   assert.deepEqual(o.places, ['Kochi', 'Kannur'], 'no "Not set" — it is offered by the app');
-  assert.deepEqual(o.sources, ['Instagram (Main)', 'Meta Ads', 'Website']);
+  assert.deepEqual(o.sources, ['Instagram', 'WhatsApp', 'Profile Awareness', 'Meta Ad'], 'the four lead sources, always');
   assert.deepEqual(o.salespeople, [{ id: 'u2', name: 'Arjun' }, { id: 'u3', name: 'Former staff' }, { id: 'u1', name: 'Sana' }, { id: NONE, name: 'Unassigned' }]);
   assert.deepEqual(o.eventTypes, ['Wedding']);
   assert.deepEqual(o.priorities, ['Hot', 'Warm', 'Nurture', 'Cold']);
+});
+
+// ── The Overview after the user's mockup (2026-12-08) ──────────────────────────────────────────────────────────────────────────
+
+test('last month: the whole month before, against the one before it', () => {
+  const p = overviewPeriod({ period: 'last_month' }, '2026-12-08');
+  assert.deepEqual([p.from, p.to, p.prevFrom, p.prevTo, p.label], ['2026-11-01', '2026-11-30', '2026-10-01', '2026-10-31', 'Last month']);
+  const jan = overviewPeriod({ period: 'last_month' }, '2027-01-15');
+  assert.deepEqual([jan.from, jan.to, jan.prevFrom, jan.prevTo], ['2026-12-01', '2026-12-31', '2026-11-01', '2026-11-30']);
+});
+
+test('chart columns: weeks of the month (1–7 … 29–end), days of the week, spans back from today; a column after today is future', () => {
+  const month = chartBuckets(overviewPeriod({ period: 'month' }, '2026-12-08'), '2026-12-08');
+  assert.deepEqual(month.map((c) => [c.label, c.from, c.to, c.future]), [
+    ['Week 1', '2026-12-01', '2026-12-07', false],
+    ['Week 2', '2026-12-08', '2026-12-14', false],
+    ['Week 3', '2026-12-15', '2026-12-21', true],
+    ['Week 4', '2026-12-22', '2026-12-28', true],
+    ['Week 5', '2026-12-29', '2026-12-31', true],
+  ]);
+  assert.equal(chartBuckets(overviewPeriod({ period: 'last_month' }, '2027-03-02'), '2027-03-02').length, 4, 'February 2027: four weeks, none future');
+  const week = chartBuckets(overviewPeriod({ period: 'week' }, '2026-12-08'), '2026-12-08');
+  assert.deepEqual(week.map((c) => `${c.label}${c.future ? '*' : ''}`), ['Mon 7', 'Tue 8', 'Wed 9*', 'Thu 10*', 'Fri 11*', 'Sat 12*', 'Sun 13*']);
+  assert.deepEqual(chartBuckets(overviewPeriod({ period: 'today' }, '2026-12-08'), '2026-12-08').length, 7, 'today: its week');
+  const d30 = chartBuckets(overviewPeriod({ period: '30d' }, '2026-12-08'), '2026-12-08');
+  assert.deepEqual(d30.map((c) => c.label), ['9–10 Nov', '11–17 Nov', '18–24 Nov', '25 Nov – 1 Dec', '2–8 Dec'], 'the latest span whole');
+  const long = chartBuckets(overviewPeriod({ period: 'custom', from: '2026-03-15', to: '2026-12-08' }, '2026-12-08'), '2026-12-08');
+  assert.equal(long.length, 10);
+  assert.deepEqual([long[0].label, long[0].from, long[9].label, long[9].to], ['Mar 26', '2026-03-15', 'Dec 26', '2026-12-08']);
+  assert.equal(spanLabel('2026-12-08', '2026-12-08'), '8 Dec');
+});
+
+test('the four lead sources: all four in the user\'s order, older spellings in their group', () => {
+  const s = sourceShares([{ source: 'IG Leads — Kerala Page' }, { source: 'Instagram' }, { source: 'Paid Ads Leads' }, { source: 'YouTube' }, { source: '' }]);
+  assert.deepEqual(s.map((x) => [x.label, x.count, x.pct]), [['Instagram', 2, 40], ['WhatsApp', 1, 20], ['Profile Awareness', 1, 20], ['Meta Ad', 1, 20]]);
+  assert.deepEqual(sourceShares([]).map((x) => x.count), [0, 0, 0, 0]);
+});
+
+test('the Overview: leads, conversions (leads booked) and revenue (sales made) in the period and before, per week, today / week / month', () => {
+  const today = '2026-12-08';
+  const p = overviewPeriod({ period: 'month' }, today);
+  const buckets = chartBuckets(p, today);
+  const leads = [
+    { leadDate: at('2026-12-02'), source: 'Instagram', status: 'Converted' },
+    { leadDate: at('2026-12-03'), source: 'Meta Ad' },
+    { leadDate: at('2026-12-05'), source: 'WhatsApp', bookingId: 'b9' },
+    { leadDate: at('2026-12-08'), source: 'Profile Awareness' },
+    { leadDate: at('2026-12-07'), source: 'WhatsApp' },
+    { leadDate: at('2026-11-04'), source: 'Instagram', status: 'Converted' },
+    { leadDate: at('2026-11-06'), source: 'Instagram' },
+    { leadDate: at('2026-11-20'), source: 'Instagram' }, // after the same days last month
+  ];
+  const bookings = [
+    { createdAt: at('2026-12-02'), totalPrice: 50000, status: 'confirmed' },
+    { createdAt: at('2026-12-08'), totalPrice: 20000, status: 'confirmed' },
+    { createdAt: at('2026-12-08'), totalPrice: 99999, status: 'cancelled' },
+    { createdAt: at('2026-12-01', '00:30'), totalPrice: 5000, status: 'confirmed' }, // 1 Dec in India
+    { createdAt: at('2026-11-05'), totalPrice: 40000, status: 'confirmed' },
+    { createdAt: at('2026-11-30'), totalPrice: 10000, status: 'confirmed' },
+  ];
+  const r = salesSummaryOf({ leads, bookings, p, buckets, today, target: 300000 });
+  assert.deepEqual(r.kpis, {
+    leadsToday: 1, leadsYesterday: 1, leads: 5, leadsPrev: 2, conversions: 2, conversionsPrev: 1,
+    conversionPct: 40, conversionPctPrev: 50, revenue: 75000, revenuePrev: 40000,
+  });
+  assert.deepEqual(r.buckets.map((c) => [c.label, c.leads, c.conversions, c.conversionPct, c.revenue, c.future]), [
+    ['Week 1', 4, 2, 50, 55000, false],
+    ['Week 2', 1, 0, 0, 20000, false],
+    ['Week 3', 0, 0, 0, 0, true],
+    ['Week 4', 0, 0, 0, 0, true],
+    ['Week 5', 0, 0, 0, 0, true],
+  ]);
+  assert.deepEqual(r.revenue, { today: 20000, yesterday: 0, week: 20000, weekBefore: 15000, month: 75000, monthBefore: 40000 }, 'last week = Mon 30 Nov – Tue 1 Dec');
+  assert.deepEqual(r.sources.map((s) => s.count), [1, 2, 1, 1]);
+  assert.deepEqual(r.target, { amount: 300000, sold: 75000, achievedPct: 25, expectedPct: 25.8, month: '2026-12', monthLabel: 'Dec 2026' });
+  assert.equal(salesSummaryOf({ leads, bookings, p: overviewPeriod({ period: 'week' }, today), buckets, today, target: 300000 }).target, null, 'a target only for a month');
+  assert.equal(salesSummaryOf({ leads, bookings, p, buckets, today, counts: () => false }).kpis.revenue, 0, 'only sales that count');
+});
+
+test('insights: leads against before, the conversion rate, revenue against the target (else before), the biggest source', () => {
+  const kpis = { leads: 486, leadsPrev: 450, conversionPct: 16.9, conversionPctPrev: 15, revenue: 1850000, revenuePrev: 1680000 };
+  const sources = [{ label: 'Instagram', count: 170, pct: 35 }, { label: 'WhatsApp', count: 146, pct: 30 }];
+  const target = { amount: 2500000, achievedPct: 74, expectedPct: 25.8, monthLabel: 'Dec 2026' };
+  assert.deepEqual(insightsOf({ kpis, prevLabel: 'the same days last month', periodPhrase: 'this month', target, sources }), [
+    { tone: 'good', text: 'Leads are up by 8% compared to the same days last month.' },
+    { tone: 'good', text: 'Conversion rate is 16.9% this month (15% the same days last month).' },
+    { tone: 'good', text: 'Revenue achieved 74% of the Dec 2026 target.' },
+    { tone: 'info', text: 'Instagram brought the most leads (35%).' },
+  ]);
+  const quiet = insightsOf({ kpis: { leads: 0, leadsPrev: 0, conversionPct: 0, revenue: 0, revenuePrev: 0 }, prevLabel: 'x', periodPhrase: 'today', target: null, sources: [] });
+  assert.deepEqual(quiet, [{ tone: 'info', text: 'No leads came in today.' }]);
+  const down = insightsOf({ kpis: { ...kpis, leads: 400, revenue: 1000000 }, prevLabel: 'last week', periodPhrase: 'this week', target: null, sources });
+  assert.equal(down[0].text, 'Leads are down by 11.1% compared to last week.');
+  assert.equal(down[2].text, 'Revenue is down by 40.5% compared to last week.');
+  assert.equal(pctChange(5, 0), null);
 });

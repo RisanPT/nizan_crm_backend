@@ -63,7 +63,7 @@ const canManageLeaveFor = async (req, _employeeId) => isLeaveDesk(req);
 /// Leave types / holidays are company master data — leave desk only.
 const canEditLeaveMaster = async (req) => isLeaveDesk(req);
 
-const parseDateMiddayUtc = (d) => {
+export const parseDateMiddayUtc = (d) => {
   if (!d) return null;
   if (typeof d === 'string') {
     const m = d.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -134,7 +134,7 @@ const holidaysBetween = (from, to) =>
     .lean();
 
 /// { weeklyOffs, holidays } for counting an employee's leave days in a range.
-async function leaveDayContext(employee, from, to) {
+export async function leaveDayContext(employee, from, to) {
   const [weeklyOffs, holidays] = await Promise.all([weeklyOffsFor(employee), holidaysBetween(from, to)]);
   return { weeklyOffs, holidays };
 }
@@ -155,7 +155,7 @@ export const yearOverlapFilter = (year) => {
 
 /// Per-type balances for `employee` in `year` (monthly credit, carry-forward,
 /// used, pending). `types` defaults to the active leave types.
-async function computeBalances(employee, year, { types, asOfKey } = {}) {
+export async function computeBalances(employee, year, { types, asOfKey } = {}) {
   const typeList =
     types || (await LeaveType.find({ active: true }).sort({ order: 1, name: 1 }).lean());
   const asOf = asOfKey || asOfForYear(year, todayKey());
@@ -562,6 +562,10 @@ export const cancelLeave = async (req, res) => {
   try {
     const lr = await LeaveRequest.findById(req.params.id);
     if (!lr) return res.status(404).json({ message: 'Leave request not found' });
+    // the loss-of-pay part of a split emergency leave goes with the leave it came from (HR changes the split in its pay review)
+    if (lr.splitOf) {
+      return res.status(400).json({ message: 'This is the loss-of-pay part of an emergency leave — cancel the emergency leave itself, or change its pay review.' });
+    }
     const isOwner = !!req.user.employeeId && String(lr.employeeId) === String(req.user.employeeId);
     const isAdmin = String(req.user.role || '') === 'admin';
     // Manager rights never apply to one's own leave (the admin account excepted).
@@ -602,6 +606,13 @@ export const cancelLeave = async (req, res) => {
     }
     // Its works no longer need another artist (the ones already covered stay as they are).
     if (wasApproved) await closeCasesForLeave(lr._id, { user: req.user });
+    // a split emergency leave: its loss-of-pay part is cancelled with it
+    if (lr.payReview?.splitLeaveId) {
+      await LeaveRequest.updateOne(
+        { _id: lr.payReview.splitLeaveId, splitOf: lr._id, status: 'approved' },
+        { $set: { status: 'cancelled', cancelledBy: req.user._id || null, cancelledAt: new Date(), cancelReason: lr.cancelReason || 'The emergency leave was cancelled' } }
+      );
+    }
     // A Timebox leave cancelled in the CRM: tell Timebox (status "cancelled").
     // Skipped quietly until TIMEBOX_SEND_CANCEL=true (see leaveCallbackService).
     let callback = null;
@@ -1358,6 +1369,7 @@ export const raiseEmergencyLeave = async (req, res) => {
       reportedByName: req.user?.name || '',
       decidedAt: new Date(),
       decisionNote: 'Emergency leave — approved at once; HR to review the pay',
+      payReview: { status: 'pending' },
       month: from.getUTCMonth() + 1,
       year: from.getUTCFullYear(),
       createdBy: req.user?._id || null,

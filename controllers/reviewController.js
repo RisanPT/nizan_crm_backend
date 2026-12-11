@@ -256,6 +256,7 @@ export const submitReview = async (req, res) => {
     review.testimonial = str(b.testimonial);
     review.marketingConsent = bool(b.marketingConsent);
     review.tagConsent = bool(b.tagConsent);
+    review.contactConsent = bool(b.contactConsent);
     review.instagram = str(b.instagram);
     review.nps = b.nps == null || b.nps === '' ? null : num(b.nps);
 
@@ -938,6 +939,7 @@ export function renderForm(review) {
       `<textarea name="testimonial" placeholder="Your testimonial (optional)"></textarea>
       <label class="chk"><input type="checkbox" name="marketingConsent"><span>You may use my review, photos or video for marketing.</span></label>
       <label class="chk"><input type="checkbox" name="tagConsent"><span>You may tag my social media when sharing.</span></label>
+      <label class="chk"><input type="checkbox" name="contactConsent"><span>You may contact me about offers and new looks.</span></label>
       <div class="field"><label for="ig">Instagram / social username (optional)</label><input id="ig" type="text" name="instagram" placeholder="@username" autocomplete="off"></div>`,
       { kind: 'manual', hint: 'Optional — but it truly makes our day.' },
     ),

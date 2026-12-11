@@ -176,6 +176,9 @@ const reviewSchema = mongoose.Schema(
     testimonial: { type: String, default: '' },
     marketingConsent: { type: Boolean, default: false },
     tagConsent: { type: Boolean, default: false },
+    // The client agreed we may contact her about offers and new looks (the form's third tick, 2026-12-08). Only then does the Marketing
+    // team's Clients list show her phone and email in full; without it they stay masked. Reviews sent before this tick existed are false.
+    contactConsent: { type: Boolean, default: false },
     instagram: { type: String, default: '' },
 
     // ── NPS (0-10) ──

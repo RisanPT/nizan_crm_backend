@@ -4,6 +4,7 @@ import ContentItem from '../models/ContentItem.js';
 import MarketingAsset, { ASSET_STAGES } from '../models/MarketingAsset.js';
 import SocialAccount from '../models/SocialAccount.js';
 import MarketingShoot from '../models/MarketingShoot.js';
+import MarketingCelebrity from '../models/MarketingCelebrity.js';
 import Booking from '../models/Booking.js';
 import SocialsTarget from '../models/SocialsTarget.js';
 import MarketingActivity from '../models/MarketingActivity.js';
@@ -213,7 +214,7 @@ export const getCalendar = asyncHandler(async (req, res) => {
 
 // ── Assets (shared with the Creative Portfolio gallery) ───────────────────────
 
-export const assetShape = (a, uploaderName = new Map(), work = null) => ({
+export const assetShape = (a, uploaderName = new Map(), work = null, celebrities = []) => ({
   id: idOf(a),
   title: a.title,
   brand: a.brand,
@@ -238,7 +239,33 @@ export const assetShape = (a, uploaderName = new Map(), work = null) => ({
   bookingId: a.bookingId ? idOf(a.bookingId) : null,
   workDay: a.workDay ?? '',
   work,
+  // the celebrities of its shoot (a celebrity shoot's items are their portfolio)
+  celebrities,
 });
+
+/**
+ * Celebrity work in the library: the shoots that name a celebrity. → { anyShootIds, clause } — clause = the filter asked
+ * (?celebrity=1 any celebrity, ?celebrityId= those), null when not asked. anyShootIds counts the toggle.
+ */
+const celebrityShoots = async (spec) => {
+  const anyShootIds = await MarketingShoot.distinct('_id', { 'celebrityIds.0': { $exists: true } });
+  let clause = null;
+  if (spec.celebrityIds?.length) clause = { shootId: { $in: await MarketingShoot.distinct('_id', { celebrityIds: { $in: spec.celebrityIds } }) } };
+  else if (spec.celebrity) clause = { shootId: { $in: anyShootIds } };
+  return { anyShootIds, clause };
+};
+
+/** The celebrities' names on the page's items (through their shoots). → Map(assetId → [name]) */
+const celebritiesOfAssets = async (items) => {
+  const shootIds = [...new Set(items.filter((a) => a.shootId).map((a) => idOf(a.shootId)))];
+  if (!shootIds.length) return new Map();
+  const shoots = await MarketingShoot.find({ _id: { $in: shootIds }, 'celebrityIds.0': { $exists: true } }).select('celebrityIds').lean();
+  if (!shoots.length) return new Map();
+  const celebs = await MarketingCelebrity.find({ _id: { $in: shoots.flatMap((s) => s.celebrityIds) } }).select('name').lean();
+  const name = new Map(celebs.map((c) => [idOf(c), c.name]));
+  const byShoot = new Map(shoots.map((s) => [idOf(s), s.celebrityIds.map((c) => name.get(idOf(c))).filter(Boolean)]));
+  return new Map(items.filter((a) => a.shootId && byShoot.has(idOf(a.shootId))).map((a) => [idOf(a), byShoot.get(idOf(a.shootId))]));
+};
 
 /** The names of the people who added the assets that name no owner. */
 const uploaderNames = async (assets) => {
@@ -299,7 +326,8 @@ export const listAssets = asyncHandler(async (req, res) => {
   const spec = parseAssetSearch(req.query);
   const [hits, ownerUsers] = await Promise.all([searchHits(spec.text.terms), ownerUsersOf(spec.owner)]);
   // the artist on the work and the client's review of it narrow the library like any other filter
-  const clauses = { ...assetClauses(spec, { hits, ownerUsers }), ...(await workClauses(spec)) };
+  const celeb = await celebrityShoots(spec);
+  const clauses = { ...assetClauses(spec, { hits, ownerUsers }), ...(await workClauses(spec)), celebrity: celeb.clause };
   const match = { ...base, ...combineClauses(clauses) };
   const workGroup = (except) => [{ $match: combineClauses(clauses, [except]) }, { $match: LINKED }, { $group: { _id: { b: '$bookingId', s: '$shootId' }, n: { $sum: 1 } } }, { $limit: 5000 }];
   const facetOf = (key) => [{ $match: combineClauses(clauses, [key]) }, { $group: { _id: `$${key}`, n: { $sum: 1 } } }];
@@ -322,6 +350,7 @@ export const listAssets = asyncHandler(async (req, res) => {
         // the keywords picked, counted even when they are not among the most used
         chosen: chosenKw.length ? [{ $match: combineClauses(clauses, [...kwExcept, 'notKeywords']) }, { $unwind: '$tags' }, { $match: { tags: { $in: chosenKw } } }, { $group: { _id: '$tags', n: { $sum: 1 } } }] : [{ $match: { _id: { $exists: false } } }],
         untagged: [{ $match: combineClauses(clauses, ['untagged']) }, { $match: { $or: [{ tags: { $exists: false } }, { tags: { $size: 0 } }] } }, { $count: 'n' }],
+        celebrity: [{ $match: combineClauses(clauses, ['celebrity']) }, { $match: { shootId: { $in: celeb.anyShootIds } } }, { $count: 'n' }],
         workArtist: workGroup('artist'),
         workReview: workGroup('review'),
       },
@@ -354,11 +383,11 @@ export const listAssets = asyncHandler(async (req, res) => {
   for (const r of agg.chosen) if (!keywordRows.some((x) => x._id === r._id)) keywordRows.push(r);
   for (const k of chosenKw) if (!keywordRows.some((x) => x._id === k)) keywordRows.push({ _id: k, n: 0 });
   const k = agg.kpis[0] ?? { total: 0, photos: 0, videos: 0, finals: 0, approved: 0, postProduced: 0 };
-  const [works, wf] = await Promise.all([workOfAssets(items), workFacets(agg.workArtist, agg.workReview)]);
+  const [works, wf, celebNames] = await Promise.all([workOfAssets(items), workFacets(agg.workArtist, agg.workReview), celebritiesOfAssets(items)]);
   // an artist asked for stays in the list even when nothing matches now
   for (const key of spec.artist) if (!wf.artists.some((a) => a.key === key)) wf.artists.push({ key, name: key.startsWith('n:') ? key.slice(2) : '', count: 0 });
   res.json({
-    items: items.map((a) => assetShape(a, names, works.get(idOf(a)) ?? null)),
+    items: items.map((a) => assetShape(a, names, works.get(idOf(a)) ?? null, celebNames.get(idOf(a)) ?? [])),
     total,
     pageNo: spec.pageNo,
     pages,
@@ -377,6 +406,8 @@ export const listAssets = asyncHandler(async (req, res) => {
       owners,
       // assets with no keyword yet (to find and fix)
       untagged: agg.untagged[0]?.n ?? 0,
+      // items of celebrity shoots (the "Celebrity work" toggle)
+      celebrity: agg.celebrity[0]?.n ?? 0,
       // the artists on the works behind the items, and the clients' reviews of those works
       artists: wf.artists,
       reviews: wf.reviews,

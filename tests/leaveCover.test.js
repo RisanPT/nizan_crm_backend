@@ -105,3 +105,70 @@ test('urgent = today or tomorrow; cases sorted by day then start; a notification
   assert.deepEqual(sorted.map((c) => c.bookingNumber), ['A', 'B', 'C']);
   assert.equal(C.workLine({ bookingNumber: 'BK-1', customerName: 'Asha', role: 'lead', days: [{ day: '2026-12-08', start: '09:30' }] }), '#BK-1 Asha · 8 Dec 9:30 AM · main artist');
 });
+
+// ── Phase 2: pay split, fleet, the report ────────────────────────────────────
+
+test('splitPay: paid days first while the balance lasts, the rest loss of pay', () => {
+  const days = ['2026-12-08', '2026-12-09', '2026-12-10'];
+  assert.deepEqual(C.splitPay({ workingDays: days, available: { 2026: 1 } }), { paid: ['2026-12-08'], lop: ['2026-12-09', '2026-12-10'], paidDays: 1, lopDays: 2 });
+  assert.equal(C.splitPay({ workingDays: days, available: { 2026: 5 } }).lopDays, 0);
+  assert.equal(C.splitPay({ workingDays: days, available: { 2026: 0 } }).paidDays, 0);
+  // no balance limit (an unlimited type) → all paid
+  assert.equal(C.splitPay({ workingDays: days, available: null }).paidDays, 3);
+  // a half day needs half a day left
+  assert.deepEqual(C.splitPay({ workingDays: ['2026-12-08'], per: 0.5, available: { 2026: 0.5 } }), { paid: ['2026-12-08'], lop: [], paidDays: 0.5, lopDays: 0 });
+  assert.equal(C.splitPay({ workingDays: ['2026-12-08'], per: 0.5, available: { 2026: 0.25 } }).lopDays, 0.5);
+  // across the year end: each year's own balance
+  const r = C.splitPay({ workingDays: ['2026-12-31', '2027-01-01', '2027-01-02'], available: { 2026: 1, 2027: 1 } });
+  assert.deepEqual([r.paidDays, r.lopDays], [2, 1]);
+  // the paid part is a PREFIX: once a day is unpaid, later days stay unpaid even if another year had balance
+  const r2 = C.splitPay({ workingDays: ['2026-12-31', '2027-01-01'], available: { 2026: 0, 2027: 5 } });
+  assert.deepEqual([r2.paidDays, r2.lopDays], [0, 2]);
+  assert.deepEqual(C.splitPay({ workingDays: [], available: { 2026: 1 } }), { paid: [], lop: [], paidDays: 0, lopDays: 0 });
+});
+
+test('fleetOfWork: the package driver, else the booking driver / vehicle', () => {
+  const s = (roleType, name) => ({ employeeId: name, artistName: name, roleType });
+  assert.deepEqual(C.fleetOfWork({ booking: {}, unitStaff: [s('lead', 'Nihala'), s('driver', 'Rafeek')] }), { involved: true, driverName: 'Rafeek', vehicleId: '' });
+  assert.deepEqual(C.fleetOfWork({ booking: { assignedStaff: [s('driver', 'Basheer')] }, unitStaff: [s('lead', 'Nihala')] }), { involved: true, driverName: 'Basheer', vehicleId: '' });
+  assert.deepEqual(C.fleetOfWork({ booking: { vehicleId: 'v1', driverName: 'Ali' }, unitStaff: [] }), { involved: true, driverName: 'Ali', vehicleId: 'v1' });
+  assert.equal(C.fleetOfWork({ booking: { driverId: 'd1' } }).involved, true);
+  assert.deepEqual(C.fleetOfWork({ booking: { assignedStaff: [s('lead', 'Nihala')] }, unitStaff: [s('lead', 'Nihala')] }), { involved: false, driverName: '', vehicleId: '' });
+});
+
+test('minutesToCover + caseResult', () => {
+  const t0 = new Date('2026-12-07T05:00:00Z');
+  const covered = { status: 'covered', createdAt: t0, closedAt: new Date(t0.getTime() + 95 * 60000) };
+  assert.equal(C.minutesToCover(covered), 95);
+  assert.equal(C.minutesToCover({ ...covered, status: 'closed' }), null);
+  assert.equal(C.minutesToCover({ status: 'covered', createdAt: t0 }), null);
+  assert.equal(C.caseResult(covered, '2026-12-07'), 'covered');
+  assert.equal(C.caseResult({ status: 'open', lastDay: '2026-12-08' }, '2026-12-07'), 'open');
+  assert.equal(C.caseResult({ status: 'open', lastDay: '2026-12-06' }, '2026-12-07'), 'missed');
+  assert.equal(C.caseResult({ status: 'closed', outcome: 'handled' }, '2026-12-07'), 'handled');
+  assert.equal(C.caseResult({ status: 'closed', outcome: 'booking_cancelled' }, '2026-12-07'), 'dropped');
+});
+
+test('coverReport: per artist — leaves, days, loss of pay, works and how they went', () => {
+  const t0 = new Date('2026-12-07T05:00:00Z');
+  const leaves = [
+    { employeeId: 'n', employeeName: 'Nihala', days: 1, fromDay: '2026-12-08', payReview: { status: 'done', lopDays: 1, originalDays: 2 } },
+    { employeeId: 'n', employeeName: 'Nihala', days: 1, fromDay: '2026-12-20', payReview: { status: 'pending' } },
+    { employeeId: 'i', employeeName: 'Irfana', days: 1, fromDay: '2026-12-10', payReview: { status: 'pending' } },
+  ];
+  const cases = [
+    { employeeId: 'n', employeeName: 'Nihala', status: 'covered', createdAt: t0, closedAt: new Date(t0.getTime() + 60 * 60000), clientToldAt: t0 },
+    { employeeId: 'n', employeeName: 'Nihala', status: 'covered', createdAt: t0, closedAt: new Date(t0.getTime() + 120 * 60000) },
+    { employeeId: 'n', employeeName: 'Nihala', status: 'closed', outcome: 'handled' },
+    { employeeId: 'n', employeeName: 'Nihala', status: 'open', lastDay: '2026-12-01' },
+    { employeeId: 'i', employeeName: 'Irfana', status: 'open', lastDay: '2026-12-10' },
+  ];
+  const r = C.coverReport({ leaves, cases, today: '2026-12-07' });
+  const [n, i] = r.artists;
+  assert.equal(n.name, 'Nihala');
+  assert.deepEqual({ leaves: n.leaves, days: n.days, lopDays: n.lopDays, payPending: n.payPending, works: n.works, covered: n.covered, handled: n.handled, missed: n.missed, open: n.open, clientTold: n.clientTold, avg: n.avgCoverMinutes, last: n.lastDay },
+    { leaves: 2, days: 3, lopDays: 1, payPending: 1, works: 4, covered: 2, handled: 1, missed: 1, open: 0, clientTold: 1, avg: 90, last: '2026-12-20' });
+  assert.deepEqual([i.name, i.leaves, i.works, i.open, i.avgCoverMinutes], ['Irfana', 1, 1, 1, null]);
+  assert.deepEqual([r.totals.artists, r.totals.leaves, r.totals.days, r.totals.works, r.totals.covered, r.totals.avgCoverMinutes], [2, 3, 4, 5, 2, 90]);
+  assert.deepEqual(C.coverReport({ leaves: [], cases: [] }).totals.artists, 0);
+});

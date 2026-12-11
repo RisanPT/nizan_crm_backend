@@ -53,6 +53,21 @@ const coverCaseSchema = new mongoose.Schema(
 
     openedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     openedByName: { type: String, default: '' },
+
+    // PHASE 2 (2026-12-07)
+    // the client: the booking's phone (for "Tell the client" — a WhatsApp message CRM sends by hand) and when they were told
+    clientPhone: { type: String, default: '' },
+    clientToldAt: { type: Date, default: null },
+    clientToldByName: { type: String, default: '' },
+    // a driver / vehicle is on the work that day: fleet is told when the artist changes and re-checks the trip (who is picked up)
+    fleet: {
+      involved: { type: Boolean, default: false },
+      driverName: { type: String, default: '' },
+      vehicle: { type: String, default: '' },
+      changedAt: { type: Date, default: null }, // the artist changed (covered) — fleet asked to re-check
+      checkedAt: { type: Date, default: null },
+      checkedByName: { type: String, default: '' },
+    },
   },
   { timestamps: true },
 );
@@ -61,5 +76,7 @@ const coverCaseSchema = new mongoose.Schema(
 coverCaseSchema.index({ leaveId: 1, bookingId: 1, unitKey: 1, employeeId: 1 }, { unique: true });
 coverCaseSchema.index({ status: 1, lastDay: 1 });
 coverCaseSchema.index({ employeeId: 1, status: 1 });
+coverCaseSchema.index({ 'fleet.involved': 1, lastDay: 1 });
+coverCaseSchema.index({ createdAt: 1 });
 
 export default mongoose.model('CoverCase', coverCaseSchema);

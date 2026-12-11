@@ -41,7 +41,7 @@ test('a work whose artists have no employee record falls back to the caption, ke
 });
 
 test('nobody: no work, no known handle', () => {
-  assert.deepEqual(creditOf(post({ caption: '@grand_hotel' }), { artistsByHandle: handles }), { bookingId: null, artistIds: [], creditSource: '', workTags: [] });
+  assert.deepEqual(creditOf(post({ caption: '@grand_hotel' }), { artistsByHandle: handles }), { bookingId: null, artistIds: [], credits: [], creditSource: '', workTags: [] });
   assert.deepEqual(creditOf(post(), {}).artistIds, []);
 });
 
@@ -54,7 +54,7 @@ test('Marketing picks a work → its artists; picks artists → exactly those', 
   assert.deepEqual(manualCredit(post(), { work }).artistIds, ['lead', 'asst']);
   const c = manualCredit(post(), { work, artistIds: ['asst', { _id: 'other' }, 'asst'] });
   assert.deepEqual([c.creditSource, c.bookingId, c.artistIds], ['manual', 'b1', ['asst', 'other']]);
-  assert.deepEqual(manualCredit(post(), { artistIds: [] }), { bookingId: null, artistIds: [], creditSource: 'manual', workTags: ['bridal', '2026-11', 'main'] }, '"credit nobody" is a choice too');
+  assert.deepEqual(manualCredit(post(), { artistIds: [] }), { bookingId: null, artistIds: [], credits: [], creditSource: 'manual', workTags: ['bridal', '2026-11', 'main'] }, '"credit nobody" is a choice too');
   assert.equal(manualCredit(post(), { artistIds: Array.from({ length: 20 }, (_, i) => `a${i}`) }).artistIds.length, MAX_CREDITED);
 });
 
@@ -85,4 +85,18 @@ test('Instagram\'s picture and kind: a video\'s cover, else the image; only http
   assert.equal(pictureOf({ media_type: 'IMAGE', media_url: 'http://cdn/y.jpg' }), '');
   assert.equal(pictureOf({}), '');
   assert.deepEqual(['IMAGE', 'VIDEO', 'CAROUSEL_ALBUM', 'X', undefined].map((t) => mediaTypeOf({ media_type: t })), ['image', 'video', 'carousel', '', '']);
+});
+
+test('who did which part: the work team\'s guessed parts; a tagged artist "" until her skill says; picked credits decide the artists', () => {
+  const A = 'a'.repeat(24);
+  const B = 'b'.repeat(24);
+  const work = { _id: 'w'.repeat(24), assignedStaff: [{ employeeId: A, artistName: 'Nihala', roleType: 'lead' }, { employeeId: B, artistName: 'Sana', roleType: 'assistant', role: 'Hair' }] };
+  assert.deepEqual(creditOf(post(), { work }).credits, [{ employeeId: A, part: 'makeup' }, { employeeId: B, part: 'hair' }]);
+  const tagged = creditOf(post({ caption: 'Bride by @sana' }), { artistsByHandle: new Map([['sana', B]]), skillsById: new Map([[B, ['draping']]]) });
+  assert.deepEqual(tagged.credits, [{ employeeId: B, part: 'draping' }]);
+  const picked = manualCredit(post(), { work, credits: [{ employeeId: B, part: 'draping' }] });
+  assert.deepEqual([picked.artistIds, picked.credits], [[B], [{ employeeId: B, part: 'draping' }]]);
+  assert.deepEqual(manualCredit(post(), { work, artistIds: [B] }).credits, [{ employeeId: B, part: 'hair' }], 'artists picked: their guessed parts');
+  // a part changing is a change to write
+  assert.equal(creditChanged({ artistIds: [A], creditSource: 'work', workTags: [], credits: [{ employeeId: A, part: '' }] }, { bookingId: null, artistIds: [A], creditSource: 'work', workTags: [], credits: [{ employeeId: A, part: 'makeup' }] }), true);
 });

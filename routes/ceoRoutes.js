@@ -1,5 +1,5 @@
 import express from 'express';
-import { getCeoInbox, getCeoSignals, getCeoSales, getCeoSalesReports, getCeoSalesOptions } from '../controllers/ceoController.js';
+import { getCeoInbox, getCeoSignals, getCeoSales, getCeoSalesReports, getCeoSalesOptions, getCeoSalesSummary } from '../controllers/ceoController.js';
 import {
   getDecisions,
   createDecision,
@@ -15,6 +15,7 @@ router.get('/inbox', getCeoInbox);
 router.get('/signals', getCeoSignals);
 // the CEO's sales dashboard (read-only)
 router.get('/sales', getCeoSales);
+router.get('/sales/summary', getCeoSalesSummary);
 router.get('/sales/reports', getCeoSalesReports);
 router.get('/sales/options', getCeoSalesOptions);
 
