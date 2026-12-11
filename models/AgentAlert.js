@@ -8,7 +8,21 @@ const timelineSchema = new mongoose.Schema(
   {
     at: { type: Date, default: Date.now },
     by: { type: String, default: '' }, // a person's name, or the bot client's
-    action: { type: String, required: true }, // raised, acknowledged, resolved
+    action: { type: String, required: true }, // raised, acknowledged, resolved, escalated, refund_requested, refund_approved, refund_rejected
+    note: { type: String, default: '' },
+  },
+  { _id: false },
+);
+
+const refundSchema = new mongoose.Schema(
+  {
+    status: { type: String, enum: ['', 'requested', 'approved', 'rejected'], default: '' },
+    requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    requestedByName: { type: String, default: '' },
+    requestedAt: { type: Date, default: null },
+    decidedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    decidedByName: { type: String, default: '' },
+    decidedAt: { type: Date, default: null },
     note: { type: String, default: '' },
   },
   { _id: false },
@@ -29,6 +43,11 @@ const agentAlertSchema = new mongoose.Schema(
     acknowledgedAt: { type: Date, default: null },
     resolvedAt: { type: Date, default: null },
     resolution: { type: String, enum: ['', ...RESOLUTIONS], default: '' },
+    // Escalation (services/agentAlertEscalation.js): once, to the backup, managers or admins.
+    escalatedAt: { type: Date, default: null },
+    escalationLevel: { type: Number, default: 0 },
+    // A refund is only REQUESTED here and decided by a person; no money moves in step 3.
+    refundRequest: { type: refundSchema, default: undefined },
     timeline: { type: [timelineSchema], default: [] },
   },
   { timestamps: true },

@@ -4,9 +4,24 @@
 //    acting at once cannot both win. Resolving only records the note and the resolution: no booking, payment or lead is touched.
 import mongoose from 'mongoose';
 import AgentAlert from '../models/AgentAlert.js';
-import { ALERT_KINDS, ALERT_STATUSES, cleanNote, countsFrom, sortAlerts, toAlertView, validateNewAlert, validateResolve } from '../utils/agentAlerts.js';
+import { ALERT_KINDS, ALERT_STATUSES, NOTE_MIN, cleanNote, countsFrom, sortAlerts, toAlertView, validateNewAlert, validateResolve } from '../utils/agentAlerts.js';
+import { paymentAlertRecipients } from '../utils/agentAlertEscalation.js';
+import { NOTIFICATION_TYPES, getUserIdsByRoles, notify } from '../utils/notify.js';
+import { loadAgentSettings } from './agentSettings.js';
 
 const notFound = { ok: false, status: 404, errors: ['Alert not found.'] };
+
+/** A payment alert goes to the person in charge, or to the admins while nobody holds the duty. Best-effort: never blocks raising the alert. */
+const tellPaymentOwners = async (alert) => {
+  try {
+    const { settings } = await loadAgentSettings();
+    const admins = await getUserIdsByRoles(['admin']);
+    const { ids } = paymentAlertRecipients({ duties: settings.alertDuties, adminIds: admins });
+    await notify({ recipients: ids, type: NOTIFICATION_TYPES.AGENT_ALERT, title: 'Payment alert', body: alert.title, leadId: alert.leadId ?? null, bookingId: alert.bookingId ?? null, link: '/agent/alerts' });
+  } catch (err) {
+    console.error('[agent-alerts] could not notify:', err?.message || err);
+  }
+};
 
 export const raiseAlert = async (body, byName, clientId = '') => {
   const check = validateNewAlert(body);
@@ -16,6 +31,7 @@ export const raiseAlert = async (body, byName, clientId = '') => {
     raisedByClientId: String(clientId),
     timeline: [{ at: new Date(), by: byName, action: 'raised', note: check.value.detail.slice(0, 200) }],
   });
+  if (alert.kind === 'payment_conflict') await tellPaymentOwners(alert);
   return { ok: true, alert: toAlertView(alert) };
 };
 
@@ -68,12 +84,56 @@ export const resolveAlert = async (id, user, body) => {
   const row = await AgentAlert.findOneAndUpdate(
     { _id: id, status: { $in: ['open', 'acknowledged'] } },
     {
-      $set: { status: 'resolved', resolvedAt: now, resolution: check.resolution },
-      $push: { timeline: { at: now, by: user?.name ?? '', action: 'resolved', note: `${check.resolution}: ${check.note}` } },
+      $set: {
+        status: 'resolved',
+        resolvedAt: now,
+        resolution: check.resolution,
+        // A refund is only REQUESTED here; a person decides it elsewhere (refund/approve, refund/reject). No money moves.
+        ...(check.resolution === 'refund_requested'
+          ? { refundRequest: { status: 'requested', requestedBy: user?._id ?? null, requestedByName: user?.name ?? '', requestedAt: now, decidedBy: null, decidedByName: '', decidedAt: null, note: check.note } }
+          : {}),
+      },
+      $push: {
+        timeline: {
+          $each: [
+            { at: now, by: user?.name ?? '', action: 'resolved', note: `${check.resolution}: ${check.note}` },
+            ...(check.resolution === 'refund_requested' ? [{ at: now, by: user?.name ?? '', action: 'refund_requested', note: check.note }] : []),
+          ],
+        },
+      },
     },
     { new: true },
   ).lean();
   if (row) return { ok: true, alert: toAlertView(row), resolution: check.resolution };
   const existing = await AgentAlert.findById(id).lean();
   return existing ? conflict(existing) : notFound;
+};
+
+/**
+ * A person decides a refund request: 'approved' or 'rejected'. Records the decision ONLY: no money moves, no booking changes (the real refund
+ * is step 6). The requester cannot approve their own request (403); a request that is not open or already decided gets 409.
+ * The caller has already checked that the user may decide refunds (utils/agentAccess.js: mayDecideRefund).
+ */
+export const decideRefund = async (id, user, decision, note) => {
+  const n = cleanNote(note);
+  if (n.length < NOTE_MIN) return { ok: false, status: 400, errors: ['Write a note for the decision.'] };
+  if (!mongoose.isValidObjectId(id)) return notFound;
+  const existing = await AgentAlert.findById(id).lean();
+  if (!existing) return notFound;
+  if (existing.refundRequest?.status !== 'requested') return { ok: false, status: 409, errors: ['There is no open refund request on this alert.'] };
+  if (decision === 'approved' && String(existing.refundRequest.requestedBy ?? '') === String(user._id)) {
+    return { ok: false, status: 403, errors: ['You cannot approve your own refund request.'] };
+  }
+  const now = new Date();
+  const row = await AgentAlert.findOneAndUpdate(
+    { _id: id, 'refundRequest.status': 'requested' },
+    {
+      $set: { 'refundRequest.status': decision, 'refundRequest.decidedBy': user._id, 'refundRequest.decidedByName': user.name ?? '', 'refundRequest.decidedAt': now, 'refundRequest.note': n },
+      $push: { timeline: { at: now, by: user.name ?? '', action: decision === 'approved' ? 'refund_approved' : 'refund_rejected', note: n } },
+    },
+    { new: true },
+  ).lean();
+  if (row) return { ok: true, alert: toAlertView(row) };
+  const again = await AgentAlert.findById(id).lean();
+  return again ? { ok: false, status: 409, errors: ['This refund request was already decided.'] } : notFound;
 };

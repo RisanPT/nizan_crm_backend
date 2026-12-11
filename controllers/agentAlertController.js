@@ -1,4 +1,6 @@
-import { acknowledgeAlert, getAlert, listAlerts, resolveAlert } from '../services/agentAlerts.js';
+import { acknowledgeAlert, decideRefund, getAlert, listAlerts, resolveAlert } from '../services/agentAlerts.js';
+import { loadAgentSettings } from '../services/agentSettings.js';
+import { mayDecideRefund } from '../utils/agentAccess.js';
 import { recordAudit } from '../services/agentAudit.js';
 import { ipOf, staffActor } from '../utils/agentAudit.js';
 
@@ -37,5 +39,21 @@ export const acknowledge = async (req, res) => {
 export const resolve = async (req, res) => {
   const r = await resolveAlert(req.params.id, req.user, req.body);
   await audit(req, 'alert.resolve', r, `Resolved alert "${r.alert?.title ?? ''}" as ${r.resolution}`);
+  if (r.ok && r.resolution === 'refund_requested') await audit(req, 'alert.refund_request', r, `Requested a refund on alert "${r.alert?.title ?? ''}" (no money moves)`);
   return r.ok ? res.json(r.alert) : refuse(res, r);
 };
+
+const refundDecision = (decision, action, word) => async (req, res) => {
+  const { settings } = await loadAgentSettings();
+  const r = mayDecideRefund(req.user, settings)
+    ? await decideRefund(req.params.id, req.user, decision, req.body?.note)
+    : { ok: false, status: 403, errors: ['Only a refund approver, a manager or an admin can decide a refund request.'] };
+  await audit(req, action, r, `${word} the refund request on alert "${r.alert?.title ?? ''}" (decision only, no money moves)`);
+  return r.ok ? res.json(r.alert) : refuse(res, r);
+};
+
+// @route POST /api/agent-alerts/:id/refund/approve — body { note }. Records the decision only; the requester cannot approve their own request.
+export const approveRefund = refundDecision('approved', 'alert.refund_approve', 'Approved');
+
+// @route POST /api/agent-alerts/:id/refund/reject — body { note }. Records the decision only.
+export const rejectRefund = refundDecision('rejected', 'alert.refund_reject', 'Rejected');

@@ -146,7 +146,11 @@ export const LEADERSHIP_DENIED_MOUNTS = [
 // Some of these have sub-routes on the deny list above: /api/accounting (journal, ledger), /api/employees (increments, and pay
 // fields on every record), /api/offboarding (settlement), /api/recruitment (offers), /api/timebox (payroll).
 export const LEADERSHIP_READ_OK_MOUNTS = [
-  '/api/agent-alerts', '/api/agent-settings', '/api/bot', // /api/bot is the bot's own login, never a staff session
+  '/api/agent-alerts', '/api/agent-settings', '/api/bot',
+  // Step 3: handovers, conversations (customer messages), drafts and the not-booked reasons. Read-only for leadership (the guard refuses every
+  // write; approving a draft is a POST, so a CEO cannot decide one). Customer chat is no more sensitive than /api/leads and /api/whatsapp,
+  // which leadership already reads; pay and bank data are not here.
+  '/api/agent-handovers', '/api/agent-conversations', '/api/agent-messages', '/api/agent-leads', // /api/bot is the bot's own login, never a staff session
   '/api', '/api/account-reports', '/api/accounting', '/api/addon-services', '/api/admin-expenses', '/api/app-clients',
   '/api/allocation', '/api/approvals', '/api/artist-payouts', '/api/artist-teams', '/api/assets', '/api/associate-works', '/api/attendances', '/api/auth', '/api/blocked-dates',
   '/api/booking-advances', '/api/bookings', '/api/budgets', '/api/cash-transactions', '/api/ceo', '/api/chat', '/api/client',

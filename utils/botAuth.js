@@ -8,7 +8,7 @@ export const BOT_TOKEN_TYPE = 'bot';
 export const BOT_TOKEN_TTL_DEFAULT = 900; // 15 minutes
 
 /** What a client may do. Raising an alert is the one thing that still works while a function is stopped. */
-export const BOT_SCOPES = ['leads:write', 'availability:read', 'alerts:write'];
+export const BOT_SCOPES = ['leads:write', 'availability:read', 'alerts:write', 'route:decide', 'leads:read', 'handovers:write', 'messages:write'];
 
 /** Whole seconds a token lives (BOT_TOKEN_TTL_SECONDS, 60 to 3600). */
 export const tokenTtlSeconds = (env = process.env) => {

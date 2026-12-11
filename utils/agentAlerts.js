@@ -3,6 +3,7 @@
 // money and never touches a booking. A refund is only requested here; a manager approves it elsewhere.
 import { MARKETS } from './agentSettings.js';
 
+export const REFUND_STATUSES = ['requested', 'approved', 'rejected'];
 export const ALERT_KINDS = ['payment_conflict', 'number_quality', 'template_rejected', 'ad_rejected', 'system'];
 export const ALERT_SEVERITIES = ['urgent', 'high', 'normal'];
 export const ALERT_STATUSES = ['open', 'acknowledged', 'resolved'];
@@ -71,6 +72,21 @@ export const countsFrom = (groups = []) => {
   return counts;
 };
 
+/** The refund request as the console reads it, or null when there is none. */
+export const toRefundView = (r) =>
+  r && r.status
+    ? {
+        status: r.status,
+        requestedBy: r.requestedBy ? String(r.requestedBy) : null,
+        requestedByName: r.requestedByName ?? '',
+        requestedAt: r.requestedAt ?? null,
+        decidedBy: r.decidedBy ? String(r.decidedBy) : null,
+        decidedByName: r.decidedByName ?? '',
+        decidedAt: r.decidedAt ?? null,
+        note: r.note ?? '',
+      }
+    : null;
+
 /** The shape the console reads (the contract's, plus the resolution once there is one). */
 export const toAlertView = (a) => ({
   id: String(a._id),
@@ -87,5 +103,8 @@ export const toAlertView = (a) => ({
   acknowledgedAt: a.acknowledgedAt ?? null,
   resolvedAt: a.resolvedAt ?? null,
   resolution: a.resolution ?? '',
+  escalatedAt: a.escalatedAt ?? null,
+  escalationLevel: a.escalationLevel ?? 0,
+  refundRequest: toRefundView(a.refundRequest),
   timeline: (a.timeline ?? []).map((t) => ({ at: t.at, by: t.by ?? '', action: t.action, note: t.note ?? '' })),
 });

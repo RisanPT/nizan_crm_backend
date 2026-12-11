@@ -279,14 +279,15 @@ test('the bot raises an alert; staff list it with counts, open it, acknowledge i
   assert.equal((await api('POST', `/api/agent-alerts/${id}/resolve`, { token: users.managerToken, body: { note: 'again', resolution: 'no_action' } })).status, 409);
 
   const one = await api('GET', `/api/agent-alerts/${id}`, { token: users.adminToken });
-  assert.deepEqual(one.body.timeline.map((t) => t.action), ['raised', 'acknowledged', 'resolved']);
+  // step 3: resolving with refund_requested also adds the 'refund_requested' entry (contract section f)
+  assert.deepEqual(one.body.timeline.map((t) => t.action), ['raised', 'acknowledged', 'resolved', 'refund_requested']);
   assert.equal((await api('GET', '/api/agent-alerts/64b0000000000000000000cc', { token: users.adminToken })).status, 404);
   assert.deepEqual((await api('GET', '/api/agent-alerts', { token: users.adminToken })).body.counts, { open: 1, acknowledged: 0, resolved: 1 });
 
   const actions = (await auditRows()).map((r) => `${r.action}:${r.result}`).filter((a) => a.startsWith('alert.') || a.startsWith('bot.alerts'));
   assert.deepEqual(actions, [
     'bot.alerts.raise:ok', 'bot.alerts.raise:refused', 'bot.alerts.raise:ok',
-    'alert.acknowledge:ok', 'alert.acknowledge:refused', 'alert.resolve:refused', 'alert.resolve:refused', 'alert.resolve:ok', 'alert.resolve:refused',
+    'alert.acknowledge:ok', 'alert.acknowledge:refused', 'alert.resolve:refused', 'alert.resolve:refused', 'alert.resolve:ok', 'alert.refund_request:ok', 'alert.resolve:refused',
   ]);
 });
 

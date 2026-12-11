@@ -1,4 +1,4 @@
-import { listAgentSettingsChanges, loadAgentSettings, saveAgentSettings, setStopped } from '../services/agentSettings.js';
+import { listAgentSettingsChanges, listAssignableUsers, loadAgentSettings, readinessOf, saveAgentSettings, setStopped } from '../services/agentSettings.js';
 import { recordAudit } from '../services/agentAudit.js';
 import { ipOf, staffActor } from '../utils/agentAudit.js';
 
@@ -21,7 +21,13 @@ const audit = (req, action, r, reason) =>
 
 // @route GET /api/agent-settings — any signed-in staff may read the settings.
 export const getSettings = async (req, res) => {
-  res.json(await loadAgentSettings());
+  const r = await loadAgentSettings();
+  res.json({ ...r, readiness: readinessOf(r.settings) });
+};
+
+// @route GET /api/agent-settings/assignable-users (admin, manager, sales manager, regional manager; others 403) — { items: [{ id, name, role }] }: the staff a duty may be given to.
+export const getAssignableUsers = async (req, res) => {
+  res.json(await listAssignableUsers());
 };
 
 // @route GET /api/agent-settings/history?limit=100 — who changed what, from, to, why.

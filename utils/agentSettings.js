@@ -22,7 +22,17 @@ export const DEFAULT_AGENT_SETTINGS = {
   modes: Object.fromEntries(FUNCTIONS.map((f) => [f, perMarket('manual')])),
   // The admin stop: while true the function acts as manual in every market.
   stopped: { marketing: false, sales: false },
+  // Minutes an open payment_conflict alert waits for the person in charge before it goes to the backup. null = not set (no default decided).
+  paymentAlertEscalationMinutes: null,
+  // Who holds each duty: lists of staff user ids (a duty is an assignment, not a login role). Until set, the admin handles payment alerts.
+  alertDuties: { payment_alert_owner: [], payment_alert_backup: [], refund_approver: [] },
+  // When true, marking a lead Lost needs a reason code (the Flutter CRM sends one only after it is updated: keep false until then).
+  requireNotBookedReason: false,
 };
+
+export const DUTY_KEYS = ['payment_alert_owner', 'payment_alert_backup', 'refund_approver'];
+export const DUTY_MAX_PEOPLE = 5;
+export const ESCALATION_LIMITS = [2, 240];
 
 // [min, max] of each whole-number setting.
 export const LIMITS = {
@@ -74,6 +84,9 @@ const ruleOf = (path) => {
   if (a === 'bookingWindowDays' && MARKETS.includes(b) && !c) return { kind: 'int', limits: LIMITS.bookingWindowDays };
   if (a === 'modes' && FUNCTIONS.includes(b) && MARKETS.includes(c)) return { kind: 'mode' };
   if (a === 'stopped' && FUNCTIONS.includes(b) && !c) return { kind: 'bool' };
+  if (path === 'requireNotBookedReason') return { kind: 'bool' };
+  if (path === 'paymentAlertEscalationMinutes') return { kind: 'nullint', limits: ESCALATION_LIMITS };
+  if (a === 'alertDuties' && DUTY_KEYS.includes(b) && !c) return { kind: 'userlist' };
   if (LIMITS[path]) return { kind: 'int', limits: LIMITS[path] };
   return null;
 };
@@ -96,6 +109,17 @@ export const validatePatch = (patch) => {
       const [min, max] = rule.limits;
       if (!Number.isInteger(n) || n < min || n > max) errors.push(`"${path}" must be a whole number from ${min} to ${max}.`);
       else changes[path] = n;
+    } else if (rule.kind === 'nullint') {
+      const n = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : raw;
+      const [min, max] = rule.limits;
+      if (raw === null || raw === '') changes[path] = null;
+      else if (!Number.isInteger(n) || n < min || n > max) errors.push(`"${path}" must be a whole number from ${min} to ${max}, or null to clear it.`);
+      else changes[path] = n;
+    } else if (rule.kind === 'userlist') {
+      const ids = Array.isArray(raw) ? raw.map((x) => String(x ?? '').trim()) : null;
+      if (!ids || ids.length > DUTY_MAX_PEOPLE || ids.some((x) => !/^[0-9a-f]{24}$/i.test(x)) || new Set(ids).size !== ids.length) {
+        errors.push(`"${path}" must be a list of 0 to ${DUTY_MAX_PEOPLE} different staff user ids.`);
+      } else changes[path] = ids;
     } else if (rule.kind === 'mode') {
       if (!MODES.includes(raw)) errors.push(`"${path}" must be one of ${MODES.join(', ')}.`);
       else changes[path] = raw;
@@ -108,11 +132,13 @@ export const validatePatch = (patch) => {
   return { ok: errors.length === 0, changes, errors };
 };
 
+const sameValue = (a, b) => (Array.isArray(a) || Array.isArray(b) ? JSON.stringify([...(a ?? [])].map(String).sort()) === JSON.stringify([...(b ?? [])].map(String).sort()) : a === b);
+
 /** The changes that actually differ from the current settings: [{ field, from, to }]. */
 export const diffChanges = (current, changes) =>
   Object.entries(changes)
     .map(([field, to]) => ({ field, from: getPath(current, field), to }))
-    .filter((c) => c.from !== c.to);
+    .filter((c) => !sameValue(c.from, c.to));
 
 export const applyChanges = (current, changes) => {
   const next = clone(current);
@@ -133,3 +159,15 @@ export const windowDaysFor = (settings, market) => getPath(settings, `bookingWin
 /** A change needs its reason written down (the history shows who, when, from, to and why). */
 export const cleanReason = (reason) => String(reason ?? '').trim().slice(0, 300);
 export const REASON_MIN = 3;
+
+/**
+ * Can the payment tests (step 6) start? Only when the escalation minutes are set and each duty has at least one person.
+ * Returns { ready, missing: [keys not set] }. The admin handles payment alerts meanwhile.
+ */
+export const paymentReadiness = (settings) => {
+  const missing = [];
+  const mins = settings?.paymentAlertEscalationMinutes;
+  if (!Number.isInteger(mins)) missing.push('paymentAlertEscalationMinutes');
+  for (const d of DUTY_KEYS) if (!(settings?.alertDuties?.[d] ?? []).length) missing.push(`alertDuties.${d}`);
+  return { ready: missing.length === 0, missing };
+};

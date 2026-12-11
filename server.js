@@ -116,6 +116,10 @@ import agentAuditRoutes from './routes/agentAuditRoutes.js';
 import agentAlertRoutes from './routes/agentAlertRoutes.js';
 import agentBotClientRoutes from './routes/agentBotClientRoutes.js';
 import botRoutes from './routes/botRoutes.js';
+import agentHandoverRoutes from './routes/agentHandoverRoutes.js';
+import agentConversationRoutes from './routes/agentConversationRoutes.js';
+import agentMessageRoutes from './routes/agentMessageRoutes.js';
+import agentLeadRoutes from './routes/agentLeadRoutes.js';
 import ceoRoutes from './routes/ceoRoutes.js';
 import decisionRoutes, { policyRouter as decisionPolicyRoutes } from './routes/decisionRoutes.js';
 import monthlyObjectiveRoutes from './routes/monthlyObjectiveRoutes.js';
@@ -366,6 +370,10 @@ app.use('/api/agent-settings', agentSettingsRoutes); // AI agents: booking windo
 app.use('/api/agent-audit', agentAuditRoutes); // AI agents: append-only audit log (admin, manager; read only)
 app.use('/api/agent-alerts', agentAlertRoutes); // AI agents: alerts for staff (acknowledge, resolve with a note)
 app.use('/api/agent-bot-clients', agentBotClientRoutes); // AI agents: bot service logins (admin; secret shown once)
+app.use('/api/agent-handovers', agentHandoverRoutes); // AI agents: leads handed to a person (assign, take over, return to AI, resolve)
+app.use('/api/agent-conversations', agentConversationRoutes); // AI agents: conversations and staff notes (names masked per role)
+app.use('/api/agent-messages', agentMessageRoutes); // AI agents: approve / edit / reject a draft (status only; nothing is ever sent)
+app.use('/api/agent-leads', agentLeadRoutes); // AI agents: reason for not booking (set, report)
 app.use('/api/bot', botRoutes); // AI bot API: login, leads/upsert, availability (read only), alerts; own token type, rate limited
 app.use('/api/monthly-objectives', monthlyObjectiveRoutes); // Company Projects → Monthly objectives per department
 app.use('/api/ceo', ceoRoutes);                  // CEO home: decisions inbox + watch list

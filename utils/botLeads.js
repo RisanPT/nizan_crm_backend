@@ -1,8 +1,11 @@
 // What the AI bot may do to a lead: find it by its phone number, fill in what is missing, and never lower its status. Rules only; the
 // database side is services/botLeads.js.
+// THE ONE EXCEPTION to "never lower a status" (step 3): a Lost lead that writes again is reopened to Contacted (reopenLostLead in
+// services/botLeads.js; plans/router-spec-ads-number.md section 7). Pending Lost Approval and Converted leads are never reopened.
 import { MARKETS } from './agentSettings.js';
 import { normalizePhone } from './phone.js';
 import { sourceKeyOf } from './marketingLeadStages.js';
+import { validateNotBooked } from './notBookedReason.js';
 
 /** The pipeline from the bottom. The bot may only move a lead up it, and only as far as Qualified. */
 export const STATUS_RANK = { New: 0, Contacted: 1, Qualified: 2, 'Follow-up': 3, 'Pending Lost Approval': 4, Lost: 5, Converted: 6 };
@@ -45,6 +48,13 @@ export const validateUpsert = (body = {}) => {
   const eventDate = body.eventDate == null || body.eventDate === '' ? '' : String(body.eventDate);
   if (eventDate && !isRealDay(eventDate)) errors.push('"eventDate" must be a real date as YYYY-MM-DD.');
   if (body.status != null && body.status !== '' && !BOT_MAY_SET.includes(body.status)) errors.push(`"status" may only be ${BOT_MAY_SET.join(', ')}.`);
+  // The customer's one-tap answer to "why not booked": { code, text? } (the source is forced to customer_tap by the service).
+  let notBookedReason = null;
+  if (body.notBookedReason != null) {
+    const nb = validateNotBooked(body.notBookedReason);
+    if (!nb.ok) errors.push(...nb.errors.map((e) => `notBookedReason: ${e}`));
+    else notBookedReason = nb.value;
+  }
   if (errors.length) return { ok: false, value: null, errors };
   return {
     ok: true,
@@ -60,6 +70,10 @@ export const validateUpsert = (body = {}) => {
       remarks: text(body.remarks, 1000),
       externalId: text(body.externalId, 80),
       status: body.status || '',
+      // A malformed pincode is dropped, not refused: the bot may be halfway through asking for it.
+      pincode: /^[1-8][0-9]{5}$/.test(String(body.pincode ?? '').trim()) ? String(body.pincode).trim() : '',
+      district: text(body.district, 120),
+      notBookedReason,
     },
   };
 };
@@ -76,6 +90,8 @@ export const newLeadFields = (v, botName, now = new Date()) => ({
   language: v.language,
   remarks: v.remarks,
   probableDate: v.eventDate ? istMidnight(v.eventDate) : null,
+  pincode: v.pincode ?? '',
+  district: v.district ?? '',
   enquiryDate: now,
   status: nextStatus('New', v.status),
   createdByName: botName,
@@ -96,6 +112,8 @@ export const leadUpdates = (lead, v) => {
   if (v.location && !lead.location) set.location = v.location;
   if (v.language && !lead.language) set.language = v.language;
   if (v.eventDate && !lead.probableDate) set.probableDate = istMidnight(v.eventDate);
+  if (v.pincode && !lead.pincode) set.pincode = v.pincode;
+  if (v.district && !lead.district) set.district = v.district;
   if (v.remarks && !hasText(lead.remarks, v.remarks)) set.remarks = lead.remarks ? `${lead.remarks}\n${v.remarks}` : v.remarks;
   const status = nextStatus(lead.status, v.status);
   if (status !== (lead.status ?? 'New')) set.status = status;
