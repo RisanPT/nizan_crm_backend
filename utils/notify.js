@@ -140,6 +140,9 @@ export const NOTIFICATION_TYPES = {
   CRM_OVERDUE: 'crm_overdue',
   // Internal staff mail (controllers/mailController.js): sent WITHOUT the admin copy, mail is private.
   MAIL_RECEIVED: 'mail_received',
+  // The AI agent (step 3): a lead was handed to a person / an agent alert needs someone (payment alert, escalation, refund request).
+  AGENT_HANDOVER: 'agent_handover',
+  AGENT_ALERT: 'agent_alert',
 };
 
 // Admins see EVERY notification (2026-11-26, replacing the old "month-end

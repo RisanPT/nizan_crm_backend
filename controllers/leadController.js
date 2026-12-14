@@ -13,6 +13,7 @@ import { worksBetween } from '../utils/crmCare.js';
 import { applyLeadGeography } from '../services/leadGeography.js';
 import { applyLeadMarkets } from '../services/leadMarkets.js';
 import { DERIVED_KEYS } from '../utils/leadGeography.js';
+import { applyNotBookedReason, checkLostReason } from '../services/notBookedReason.js';
 import {
   notify,
   getUserIdsByRoles,
@@ -937,6 +938,13 @@ export const requestLostApproval = async (req, res) => {
       return res.status(400).json({ message: 'Remarks are required.' });
     }
 
+    // The reason CODE (AI agent step 3): accepted and stored; REQUIRED only while the agent setting requireNotBookedReason is true
+    // (default false, so the existing CRM app keeps working). A code that is sent must be a known one.
+    const lostReason = await checkLostReason(req.body);
+    if (!lostReason.ok) {
+      return res.status(400).json({ message: lostReason.errors[0] ?? 'A reason code is required.', errors: lostReason.errors });
+    }
+
     const lead = await Lead.findById(req.params.id);
     if (!lead) {
       return res.status(404).json({ message: 'Lead not found' });
@@ -945,7 +953,7 @@ export const requestLostApproval = async (req, res) => {
       return res.status(400).json({ message: 'Lead is already Lost.' });
     }
 
-    await applyLostRequest(lead, req, { reason, remarks, competitorName, lostAttachment });
+    await applyLostRequest(lead, req, { reason, remarks, competitorName, lostAttachment, reasonCode: lostReason.value });
     res.json(lead);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -959,7 +967,7 @@ export const requestLostApproval = async (req, res) => {
 export const applyLostRequest = async (
   lead,
   req,
-  { reason, remarks, competitorName = '', lostAttachment = '' },
+  { reason, remarks, competitorName = '', lostAttachment = '', reasonCode = null },
 ) => {
   // Remember where the lead was so a rejection can restore it. Don't overwrite
   // it if a request is already pending (keeps the original stage).
@@ -976,6 +984,10 @@ export const applyLostRequest = async (
   lead.lostReviewNote = '';
   lead.lostReviewedBy = null;
   lead.lostReviewedAt = null;
+  // reasonCode: { code, text } already checked by checkLostReason (null when the caller sent none); the free text stays in `reason`.
+  if (reasonCode?.code) {
+    applyNotBookedReason(lead, { code: reasonCode.code, text: reasonCode.text || lead.reason }, 'sales', req.user?._id ?? '', req.user?.name ?? '');
+  }
 
   const reviewer = isLostReviewer(req.user?.role);
   if (reviewer) {

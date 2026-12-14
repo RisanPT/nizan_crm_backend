@@ -3,6 +3,28 @@ import geoSnapshotSchema from './geoSnapshotSchema.js';
 
 export const LEAD_PRIORITIES = ['Hot', 'Warm', 'Nurture', 'Cold'];
 
+const agentRouteSchema = new mongoose.Schema(
+  {
+    route: { type: String, default: '' },
+    reason: { type: String, default: '' },
+    windowDays: { type: Number, default: null },
+    daysAhead: { type: Number, default: null },
+    decidedAt: { type: Date, default: null },
+  },
+  { _id: false },
+);
+
+const notBookedReasonSchema = new mongoose.Schema(
+  {
+    code: { type: String, default: '' },
+    text: { type: String, default: '' },
+    source: { type: String, enum: ['', 'customer_tap', 'sales'], default: '' },
+    capturedAt: { type: Date, default: null },
+    capturedBy: { type: String, default: '' },
+  },
+  { _id: false },
+);
+
 const leadSchema = mongoose.Schema(
   {
     name: {
@@ -264,6 +286,15 @@ const leadSchema = mongoose.Schema(
     firstContactVia: { type: String, default: '' },
     // The "a new lead is waiting" alert went out (once per lead).
     responseAlertAt: { type: Date, default: null },
+    // ── AI agent router (step 3; rules: utils/botRouter.js, utils/notBookedReason.js) ──
+    // The market the router resolved, and its last decision.
+    agentMarket: { type: String, enum: ['', 'kerala', 'bangalore', 'chennai'], default: '' },
+    agentRoute: { type: agentRouteSchema, default: undefined },
+    // A Lost lead that wrote again was reopened (history is kept).
+    reopenedAt: { type: Date, default: null },
+    reopenCount: { type: Number, default: 0 },
+    // Why the lead did not book: a code plus free text. An older one is kept in auditLog ('not_booked_reason_set').
+    notBookedReason: { type: notBookedReasonSchema, default: undefined },
     auditLog: [
       {
         action: { type: String, default: '' },
