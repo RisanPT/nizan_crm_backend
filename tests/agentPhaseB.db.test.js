@@ -447,4 +447,14 @@ test('outbound_sent from a draft: the draft must be this lead\'s; its text is us
   // inbound messages and drafts behave as before (inbound stored while stopped)
   const inbound = await api('POST', '/api/bot/messages', { token: bot.token, body: { leadId: String(lead._id), direction: 'inbound', text: 'Sample customer words' } });
   assert.equal(inbound.status, 201);
+
+  // A PENDING draft the agent sent itself leaves the staff queue: marked approved by the AI agent, still never "delivered".
+  await must(api('POST', '/api/agent-settings/resume', { token: users.adminToken, body: { functions: ['sales'], reason: 'sample drill over' } }));
+  const pending = await api('POST', '/api/bot/messages', { token: bot.token, body: { leadId: String(lead._id), direction: 'outbound_draft', text: 'Sample auto-sent draft' } });
+  assert.equal(pending.status, 201);
+  const auto = await api('POST', '/api/bot/messages', { token: bot.token, body: { leadId: String(lead._id), direction: 'outbound_sent', providerMessageId: 'wamid.SAMPLE-3', draftId: pending.body.message.id } });
+  assert.equal(auto.status, 201, JSON.stringify(auto.body));
+  const p = await M.AgentMessage.findById(pending.body.message.id).lean();
+  assert.deepEqual([p.direction, p.decidedByName, p.decidedBy, p.deliveredAt], ['outbound_approved', 'AI agent (sent automatically)', null, null]);
+  assert.ok(p.decidedAt instanceof Date);
 });

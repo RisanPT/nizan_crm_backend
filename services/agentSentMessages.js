@@ -59,6 +59,14 @@ export const postSentMessage = async (body, client) => {
   const details = { market, stopped: settings?.stopped?.sales === true, draftDirection: draft?.direction ?? null };
   try {
     const row = await AgentMessage.create(fields);
+    // A draft the agent sent itself (AI mode) leaves the staff queue: it is marked approved by the AI agent, once.
+    // A draft staff already approved or rejected keeps their decision. `deliveredAt` is never set here.
+    if (draft?.direction === 'outbound_draft') {
+      await AgentMessage.updateOne(
+        { _id: draft._id, direction: 'outbound_draft' },
+        { $set: { direction: 'outbound_approved', decidedAt: new Date(), decidedBy: null, decidedByName: 'AI agent (sent automatically)' } },
+      );
+    }
     return { ok: true, message: toMessageView(row), created: true, direction: 'outbound_sent', details };
   } catch (err) {
     if (err?.code !== 11000) throw err;
