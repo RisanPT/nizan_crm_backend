@@ -5,7 +5,8 @@ import { isObjectId } from './agentHandovers.js';
 import { UNKNOWN_NAME } from './botLeads.js';
 import { effectiveMode, getPath } from './agentSettings.js';
 
-export const DIRECTIONS = ['inbound', 'outbound_draft', 'outbound_approved', 'outbound_rejected', 'staff_note'];
+// outbound_sent (Phase B): a message the agent service really sent; stored only while the market's sendEnabled is on (services/agentSentMessages.js).
+export const DIRECTIONS = ['inbound', 'outbound_draft', 'outbound_approved', 'outbound_rejected', 'staff_note', 'outbound_sent'];
 export const BOT_DIRECTIONS = ['inbound', 'outbound_draft'];
 export const TEXT_MIN = 1;
 export const TEXT_MAX = 4000;
@@ -95,6 +96,10 @@ export const toMessageView = (m) => ({
   decidedByName: m.decidedByName ?? '',
   rejectReason: m.rejectReason ?? '',
   deliveredAt: m.deliveredAt ?? null,
+  // Phase B: set only on an 'outbound_sent' record.
+  providerMessageId: m.providerMessageId ?? '',
+  draftId: m.draftId ? String(m.draftId) : null,
+  sentAt: m.sentAt ?? null,
 });
 
 export const CONVERSATION_LIMIT_DEFAULT = 50;

@@ -11,7 +11,8 @@ export const ROUTES = ['ask_location', 'ask_date', 'ai', 'ai_on_existing_quote',
 export const FLAGS = ['asked_for_person', 'complaint'];
 export const TRIGGERS = ['inbound_message', 'recheck'];
 export const LANGUAGES = ['en', 'ml', 'ta', 'kn', 'te', 'hi'];
-export const HANDOVER_REASONS = ['short_notice', 'outside_area', 'asked_for_person', 'complaint', 'returning_lead', 'other'];
+// no_price (Phase B): the CRM holds no price for the package at the venue, so the quote engine hands the lead to sales.
+export const HANDOVER_REASONS = ['short_notice', 'outside_area', 'asked_for_person', 'complaint', 'returning_lead', 'other', 'no_price'];
 export const ROUTE_REASONS = [
   'missing_location', 'missing_date', 'past_date_check', 'inside_ai_window', 'quote_made_inside_window', 'short_notice',
   'short_notice_quote_expired_or_changed', 'past_date', 'outside_area', 'kerala_team', 'returning_converted', 'asked_for_person',

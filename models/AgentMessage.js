@@ -18,6 +18,10 @@ const agentMessageSchema = new mongoose.Schema(
     decidedByName: { type: String, default: '' },
     rejectReason: { type: String, default: '' },
     deliveredAt: { type: Date, default: null },
+    // Phase B, direction 'outbound_sent' only (services/agentSentMessages.js): the record of a message the agent service really sent.
+    providerMessageId: { type: String, default: '' }, // the provider's id of the sent message: makes the post idempotent
+    draftId: { type: mongoose.Schema.Types.ObjectId, ref: 'AgentMessage', default: null }, // the draft it was sent from, if any
+    sentAt: { type: Date, default: null },
   },
   { timestamps: true },
 );
@@ -25,5 +29,7 @@ const agentMessageSchema = new mongoose.Schema(
 agentMessageSchema.index({ leadId: 1, createdAt: 1 });
 // one inbound message per lead and external id (messages without an external id are not constrained)
 agentMessageSchema.index({ leadId: 1, externalId: 1 }, { unique: true, partialFilterExpression: { externalId: { $gt: '' } }, name: 'one_per_external_id' });
+// one sent-message record per provider message id (rows without one, i.e. every other direction, are not constrained)
+agentMessageSchema.index({ providerMessageId: 1 }, { unique: true, partialFilterExpression: { providerMessageId: { $gt: '' } }, name: 'one_per_provider_message_id' });
 
 export default mongoose.model('AgentMessage', agentMessageSchema);

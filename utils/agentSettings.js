@@ -1,6 +1,7 @@
 // Settings of the AI sales and marketing agents: the booking window, quote validity, the payment lock, follow-up limits, and the mode
 // (manual, hybrid, automatic) of marketing and of sales in each market, with the admin stop. The rules are here; the database side is
 // services/agentSettings.js. Everything starts on the safe side: manual mode, nothing stopped.
+import { checkEffort, checkLanguages, checkModel, checkPackageIds } from './agentModelConfig.js';
 
 export const MARKETS = ['kerala', 'bangalore', 'chennai'];
 export const FUNCTIONS = ['marketing', 'sales'];
@@ -28,6 +29,14 @@ export const DEFAULT_AGENT_SETTINGS = {
   alertDuties: { payment_alert_owner: [], payment_alert_backup: [], refund_approver: [] },
   // When true, marking a lead Lost needs a reason code (the Flutter CRM sends one only after it is updated: keep false until then).
   requireNotBookedReason: false,
+  // Phase B (utils/agentModelConfig.js), per market. null = the agent service's own default. The two switches start OFF.
+  model: perMarket(null),
+  effort: perMarket(null),
+  enabledLanguages: perMarket(null),
+  quotesEnabled: perMarket(false),
+  sendEnabled: perMarket(false),
+  // The CRM packages the AI may quote (ids). Empty = none: the AI quotes nothing until an admin lists the current packages.
+  quotePackageIds: [],
 };
 
 export const DUTY_KEYS = ['payment_alert_owner', 'payment_alert_backup', 'refund_approver'];
@@ -87,6 +96,11 @@ const ruleOf = (path) => {
   if (path === 'requireNotBookedReason') return { kind: 'bool' };
   if (path === 'paymentAlertEscalationMinutes') return { kind: 'nullint', limits: ESCALATION_LIMITS };
   if (a === 'alertDuties' && DUTY_KEYS.includes(b) && !c) return { kind: 'userlist' };
+  if (['quotesEnabled', 'sendEnabled'].includes(a) && MARKETS.includes(b) && !c) return { kind: 'bool' };
+  if (a === 'model' && MARKETS.includes(b) && !c) return { kind: 'check', check: checkModel, says: 'a model id such as claude-sonnet-5-5 (lower case, ^claude-[a-z0-9-]+$), or null for the service default' };
+  if (a === 'effort' && MARKETS.includes(b) && !c) return { kind: 'check', check: checkEffort, says: 'one of low, medium, high, xhigh, max, or null for the service default' };
+  if (a === 'enabledLanguages' && MARKETS.includes(b) && !c) return { kind: 'check', check: checkLanguages, says: 'null (the service default) or a non-empty list of different codes from en, ml, ta, kn, hi, te' };
+  if (path === 'quotePackageIds') return { kind: 'check', check: checkPackageIds, says: 'a list of 0 to 20 different package ids' };
   if (LIMITS[path]) return { kind: 'int', limits: LIMITS[path] };
   return null;
 };
@@ -120,6 +134,10 @@ export const validatePatch = (patch) => {
       if (!ids || ids.length > DUTY_MAX_PEOPLE || ids.some((x) => !/^[0-9a-f]{24}$/i.test(x)) || new Set(ids).size !== ids.length) {
         errors.push(`"${path}" must be a list of 0 to ${DUTY_MAX_PEOPLE} different staff user ids.`);
       } else changes[path] = ids;
+    } else if (rule.kind === 'check') {
+      const r = rule.check(raw);
+      if (!r.ok) errors.push(`"${path}" must be ${rule.says}.`);
+      else changes[path] = r.value;
     } else if (rule.kind === 'mode') {
       if (!MODES.includes(raw)) errors.push(`"${path}" must be one of ${MODES.join(', ')}.`);
       else changes[path] = raw;
