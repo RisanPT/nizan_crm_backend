@@ -28,6 +28,8 @@ const inventoryProductSchema = mongoose.Schema(
       default: null,
     },
     notes: { type: String, default: '', trim: true },
+    // Timestamp recorded whenever studio stock drops to 0 (for out-of-stock period tracking).
+    lastOutOfStockAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

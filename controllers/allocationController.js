@@ -1,7 +1,7 @@
 import asyncHandler from 'express-async-handler';
 import mongoose from 'mongoose';
 import Booking from '../models/Booking.js';
-import { AllocationRefusal, allocationMetrics, bookingAllocationStatus, previewAllocation, confirmAllocation, confirmMany, dayBoard, decideExtra, loadAllocationState, releaseUnit, suggestForBooking } from '../services/artistAllocation.js';
+import { AllocationRefusal, allocationMetrics, bookingAllocationStatus, previewAllocation, confirmAllocation, confirmMany, dayBoard, decideExtra, dayView, draftCandidates, leaveForCrm, loadAllocationState, pickOptionsFor, releaseUnit, suggestForBooking } from '../services/artistAllocation.js';
 import { autoOn, cleanSettingsInput, getAllocationSettings, guardOn, modeOf, saveAllocationSettings } from '../services/allocationSettings.js';
 import { mayAllocate, mayChangeAllocationMode, mayEditAllocationSettings, mayViewBookingAllocation } from '../utils/allocationAccess.js';
 import * as A from '../utils/artistAllocation.js';
@@ -66,6 +66,38 @@ export const getBookingStatus = run(async (req, res) => {
 export const previewBooking = run(async (req, res) => {
   if (!mayViewBookingAllocation(req.user)) return res.status(403).json({ message: 'The allocation is for the CRM team, the Artist Head, managers and sales.' });
   res.json(await previewAllocation(req.body ?? {}, req.user));
+});
+
+// @route POST /api/allocation/draft-candidates — the Add Booking "Artist" step: every team ranked for each package of the booking being
+// made (not saved yet), the ERP's clean pick preselected. Sales use it (they choose the artist at booking time).
+export const draftCandidatesForBooking = run(async (req, res) => {
+  if (!mayViewBookingAllocation(req.user)) return res.status(403).json({ message: 'The allocation is for the CRM team, the Artist Head, managers and sales.' });
+  res.json(await draftCandidates(req.body ?? {}, req.user));
+});
+
+// @route GET /api/allocation/day-view?date=YYYY-MM-DD&districtId=&pincode= — the Add Booking "Artist" step: that day's slots of every
+// team and where each booked work is (time, place, package — never the client); the venue's region first. Sales use it.
+export const getDayView = run(async (req, res) => {
+  if (!mayViewBookingAllocation(req.user)) return res.status(403).json({ message: 'The allocation is for the CRM team, the Artist Head, managers and sales.' });
+  if (!isDay(req.query.date)) return res.status(400).json({ message: 'Choose the day.' });
+  res.json(await dayView(String(req.query.date), { districtId: req.query.districtId, pincode: req.query.pincode }));
+});
+
+// @route GET /api/allocation/booking/:id/pick — a just-made booking's teams, for its maker choosing again (a slot taken while saving)
+export const getPickOptions = run(async (req, res) => {
+  res.json(await pickOptionsFor(req.params.id, req.user));
+});
+
+// @route POST /api/allocation/booking/:id/pick { picks, bookingUpdatedAt } — its maker's choice (sales: own booking, just made)
+export const pickAtBooking = run(async (req, res) => {
+  const b = req.body ?? {};
+  const r = await confirmAllocation({ user: req.user, bookingId: req.params.id, bookingUpdatedAt: b.bookingUpdatedAt ?? null, picks: b.picks ?? [], source: 'create', creatorPick: true, confirmConflicts: mayAllocate(req.user) && req.get('X-Confirm-Artist-Conflict') === '1' });
+  res.json(r);
+});
+
+// @route POST /api/allocation/booking/:id/leave { unitKeys } — leave packages of a just-made booking for CRM (CRM is told)
+export const leaveAtBooking = run(async (req, res) => {
+  res.json(await leaveForCrm({ bookingId: req.params.id, unitKeys: req.body?.unitKeys ?? [], user: req.user }));
 });
 
 // @route POST /api/allocation/plan { bookingIds } — suggestions for several bookings at once (bulk confirm), nothing written

@@ -1,7 +1,10 @@
 import mongoose from 'mongoose';
+import { SEASON_KEYS } from '../utils/campaignTargeting.js';
 
 export const CAMPAIGN_BRANDS = ['main', 'kerala'];
-export const CAMPAIGN_PLATFORMS = ['meta', 'instagram', 'facebook', 'google', 'youtube', 'whatsapp', 'other'];
+// 'offline' = print, hoardings, flyers, radio…; 'events' = bridal expos, exhibitions, stalls — no ad account, so their spend is typed
+// as costs and their leads are tagged with the campaign.
+export const CAMPAIGN_PLATFORMS = ['meta', 'instagram', 'facebook', 'google', 'youtube', 'whatsapp', 'offline', 'events', 'other'];
 export const CAMPAIGN_OBJECTIVES = ['lead_generation', 'messages', 'engagement', 'reach', 'traffic', 'conversions', 'other'];
 
 // A marketing campaign with its costs (ad spend + production) and the revenue it
@@ -45,6 +48,12 @@ const campaignSchema = new mongoose.Schema(
     // read. A linked campaign's `status` follows it; '' = never read from Meta (the status is the team's own).
     metaStatus: { type: String, default: '', trim: true },
     metaStatusAt: { type: Date, default: null },
+    // WHO it is aimed at (the user's list #6, 2026-12-08 — utils/campaignTargeting.js): districts of our District list (the name kept as
+    // chosen), pincodes, cultures (the Manage Booking list) and one festival / season. All optional; empty = not targeted.
+    targetDistricts: [{ _id: false, districtId: { type: mongoose.Schema.Types.ObjectId, ref: 'District' }, name: { type: String, default: '' } }],
+    targetPincodes: { type: [String], default: [] },
+    targetCultures: { type: [String], default: [] },
+    targetSeason: { type: String, enum: [...SEASON_KEYS, ''], default: '' },
   },
   { timestamps: true }
 );

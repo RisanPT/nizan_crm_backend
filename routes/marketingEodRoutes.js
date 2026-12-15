@@ -29,6 +29,15 @@ import {
   getMyAccess,
   getLinkableUsers,
 } from '../controllers/marketingEodController.js';
+import {
+  getDailyReport,
+  saveDailyReport,
+  deleteDailyReport,
+  getTeamDailyReports,
+  getReportSetup,
+  saveReportSetup,
+  listCompetitorWatches,
+} from '../controllers/marketingDailyReportController.js';
 import { protect } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
@@ -54,6 +63,15 @@ router.post('/targets/copy', copyTargets);
 // Daily EOD
 router.get('/entry', getEodEntry);
 router.post('/entry', saveEodEntry);
+
+// Daily EOD — the Social Media / Production template and its Competitor watch (controllers/marketingDailyReportController.js)
+router.get('/daily-report', getDailyReport);
+router.put('/daily-report', saveDailyReport);
+router.delete('/daily-report', deleteDailyReport);
+router.get('/daily-reports', getTeamDailyReports);
+router.get('/report-setup', getReportSetup);
+router.post('/report-setup', saveReportSetup);
+router.get('/competitor-watches', listCompetitorWatches);
 
 // Dashboards & Summary
 router.get('/dashboard', getIndividualDashboard);

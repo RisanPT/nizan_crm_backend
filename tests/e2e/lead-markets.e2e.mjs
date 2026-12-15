@@ -336,11 +336,11 @@ await check('the lead counts per country and city are real', async () => {
 });
 
 console.log('\nThe new lead fields the Marketing screens read');
-await check('a lead can be Nurture (a quality of its own) and come from the Website; an unknown priority is refused', async () => {
+await check('a lead can be Nurture (a quality of its own); "Website" from an older app is filed as Profile Awareness; an unknown priority is refused', async () => {
   const r = await call('POST', '/leads', sales, newLead({ priority: 'Nurture', source: 'Website' }));
   assert.equal(r.status, 201, r.text);
   const saved = await Lead.findById(r.body._id).lean();
-  assert.deepEqual([saved.priority, saved.source], ['Nurture', 'Website']);
+  assert.deepEqual([saved.priority, saved.source], ['Nurture', 'Profile Awareness'], 'one of the four sources (2026-12-08)');
   assert.notEqual((await call('POST', '/leads', sales, newLead({ priority: 'Lukewarm' }))).status, 201);
 });
 await check('a follow-up says how it is done — call, WhatsApp, visit, meeting or other; anything else is refused in plain words', async () => {

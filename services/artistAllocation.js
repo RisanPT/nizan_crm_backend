@@ -3,18 +3,16 @@ import ArtistAllocation from '../models/ArtistAllocation.js';
 import Booking from '../models/Booking.js';
 import District from '../models/District.js';
 import Employee from '../models/Employee.js';
-import GeoCache from '../models/GeoCache.js';
-import Pincode from '../models/Pincode.js';
 import { leavesOf } from './fleetAvailability.js';
+import { placesForPincodes } from './placeOfPincode.js';
 import { slotAvailability } from '../controllers/slotController.js';
 import { loadTeams } from './artistTeams.js';
 import { autoOn, getAllocationSettings, isNewBooking, modeOf, moveRotation } from './allocationSettings.js';
 import * as A from '../utils/artistAllocation.js';
-import { leadOf, staffByUnit, summarizeAssignedStaff, withTeamStaff } from '../utils/bookingStaff.js';
-import { mayAllocate, mayApproveExtra } from '../utils/allocationAccess.js';
-import { cachedCoordsForPincodes, coordsForPincodes } from '../utils/geocode.js';
+import { leadOf, packageStaffOf, staffByUnit, summarizeAssignedStaff, withTeamStaff } from '../utils/bookingStaff.js';
+import { isSalesRole, mayAllocate, mayApproveExtra, mayPickAtBooking } from '../utils/allocationAccess.js';
 import { addDays, istEnd, istStart, istWeekStart } from '../utils/istDate.js';
-import { isValidPincode, matchDistrict, normalizePincode } from '../utils/pincodeLookup.js';
+import { districtKey, isValidPincode, normalizePincode } from '../utils/pincodeLookup.js';
 import { getUserIdsByEmployeeIds, getUserIdsByRoles, notify, NOTIFICATION_TYPES } from '../utils/notify.js';
 
 // SMART BOOKING ALLOCATION — the database half (the rules: utils/artistAllocation.js).
@@ -27,7 +25,7 @@ import { getUserIdsByEmployeeIds, getUserIdsByRoles, notify, NOTIFICATION_TYPES 
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const BOOKING_FIELDS =
-  'bookingNumber customerName status selectedDates bookingDate serviceStart serviceEnd eventSlot service pincode address district region districtId mapUrl dateMaps bookingItems assignedStaff statusHistory salesPersonId updatedAt createdAt';
+  'bookingNumber customerName status selectedDates bookingDate serviceStart serviceEnd eventSlot service pincode address district region districtId mapUrl dateMaps bookingItems assignedStaff statusHistory salesPersonId createdBy updatedAt createdAt';
 
 // tests only: runs just before the team is written on the booking (to change the booking at that moment — a race made exact)
 let beforeStaffWrite = null;
@@ -49,27 +47,35 @@ export class AllocationRefusal extends Error {
 /** Coordinates and district names for [bookings]' pincodes and districts. [hot] — cache only (never queue a lookup). */
 const contextFor = async (bookings, { hot = false } = {}) => {
   const pins = [...new Set(bookings.map(A.pinOf).filter(Boolean))];
-  const coords = hot ? await cachedCoordsForPincodes(pins) : (await coordsForPincodes(pins)).coords;
-  const pinRows = pins.length ? await Pincode.find({ code: { $in: pins } }).select('code district').lean() : [];
-  const districtOfPin = new Map(pinRows.filter((p) => p.district).map((p) => [String(p.code), idOf(p.district)]));
-  // a pincode not in our list: the district the place lookup filed it under (cached when the pincode field looked it up), matched to ours
-  const unlisted = pins.filter((p) => !districtOfPin.has(p));
-  if (unlisted.length) {
-    const geo = (await GeoCache.find({ key: { $in: unlisted.map((p) => `pin:${p}`) }, status: 'ok' }).select('key district').lean()).filter((r) => r.district);
-    if (geo.length) {
-      const ours = await District.find({ status: { $ne: 'inactive' } }).select('name').lean();
-      for (const r of geo) {
-        const d = matchDistrict(r.district, ours);
-        if (d) districtOfPin.set(r.key.slice('pin:'.length), idOf(d));
-      }
-    }
-  }
+  // positions: the map's cache, then the India Post directory; districts: our list, then the map's / directory's name matched to ours
+  const places = await placesForPincodes(pins, { hot });
   const districtIds = [
-    ...new Set([...bookings.flatMap((b) => [idOf(b.districtId), ...(b.bookingItems ?? []).map((i) => idOf(i.districtId))]), ...districtOfPin.values()].filter((x) => mongoose.isValidObjectId(x))),
+    ...new Set([...bookings.flatMap((b) => [idOf(b.districtId), ...(b.bookingItems ?? []).map((i) => idOf(i.districtId))]), ...places.districtIds].filter((x) => mongoose.isValidObjectId(x))),
   ];
-  const dists = districtIds.length ? await District.find({ _id: { $in: districtIds } }).select('name').lean() : [];
+  const dists = districtIds.length ? await District.find({ _id: { $in: districtIds } }).select('name region').lean() : [];
   const names = new Map(dists.map((d) => [idOf(d), d.name]));
-  return { coordsOfPin: (p) => coords.get(p) ?? null, districtOfPin: (p) => districtOfPin.get(String(p)) ?? '', districtName: (id) => names.get(idOf(id)) ?? '' };
+  const regionOf = new Map(dists.map((d) => [idOf(d), idOf(d.region)]));
+  // the region a venue's district is under — automatic allocation stays inside it (2026-12-02)
+  // a pincode in our Geography list is fixed to its district: that decides the venue's district and region (utils placeOf)
+  return {
+    coordsOfPin: places.coordsOf,
+    districtOfPin: places.districtOf,
+    geographyDistrictOfPin: (p) => (places.masterOf(p) ? places.districtOf(p) : ''),
+    districtName: (id) => names.get(idOf(id)) ?? '',
+    regionOfDistrict: (id) => regionOf.get(idOf(id)) ?? '',
+  };
+};
+
+/**
+ * [bookings]' work units with their places (district and region from the venue pincode fixed in Geography) — for the booking
+ * intelligence (services/capacity.js, services/bookingIntel.js). Cache-only places; nothing is written. → [{ booking, units }]
+ */
+export const placedUnitsOf = async (bookings) => {
+  const list = (bookings ?? []).filter(Boolean);
+  if (!list.length) return [];
+  const settings = await getAllocationSettings();
+  const ctx = await contextFor(list, { hot: true });
+  return list.map((b) => ({ booking: b, units: A.workUnits(b, ctx, settings) }));
 };
 
 const daysOfUnits = (units) => [...new Set(units.flatMap((u) => u.days.map((d) => d.day)))].sort();
@@ -147,7 +153,8 @@ export const suggestForBooking = async (bookingId, user) => {
   const mine = rows.filter((r) => idOf(r.bookingId) === idOf(booking._id));
   return {
     ...base,
-    canConfirm: mode === 'suggest' && mayAllocate(user),
+    // CRM / the Artist Head / managers; and a salesperson for the booking she has just made (choosing again at booking time)
+    canConfirm: mode === 'suggest' && (mayAllocate(user) || mayPickAtBooking(user, booking)),
     canApproveExtra: mayApproveExtra(user),
     units: units.map((u) => {
       const lead = leadOf(u.staff);
@@ -223,8 +230,9 @@ const staffSetFor = async (booking, byUnit) => {
   const newItems = items.map((it, i) => {
     const t = byUnit.get(`i:${i}`);
     if (!t) return it;
-    // a package with no team of its own used the booking's: its drivers / associates come with it
-    const existing = (it.assignedStaff ?? []).length ? it.assignedStaff : booking.assignedStaff ?? [];
+    // a package with no team of its own used the booking's (only on a booking from before per-package staff): its drivers /
+    // associates come with it
+    const existing = packageStaffOf(booking, it);
     return { ...it, assignedStaff: withTeamStaff(existing, t, { associateIds: assoc }) };
   });
   for (const [i] of items.entries()) if (byUnit.has(`i:${i}`)) set[`bookingItems.${i}.assignedStaff`] = newItems[i].assignedStaff;
@@ -274,7 +282,7 @@ const tellSalesperson = async ({ booking, teamName, actor, auto = false }) => {
 };
 
 /** CRM learns of a new work the ERP could not give on its own — one notification per booking, with the reasons. */
-const tellCrmToAllocate = async ({ booking, waiting, actor }) => {
+export const tellCrmToAllocate = async ({ booking, waiting, actor }) => {
   try {
     if (!waiting.length) return;
     const ids = await getUserIdsByRoles(['crm', 'crm_manager']);
@@ -293,12 +301,13 @@ const tellCrmToAllocate = async ({ booking, waiting, actor }) => {
  * blocking problems need [confirmConflicts]; an EXTRA from someone who can't approve waits (staff not written) for the Artist Head.
  * → { results: [{ unitKey, teamId, teamName, tier, slotKeys, extra, approval }], updatedAt }
  */
-export const confirmAllocation = async ({ user, bookingId, bookingUpdatedAt = null, picks = [], source = 'requests', confirmConflicts = false, auto = false }) => {
+export const confirmAllocation = async ({ user, bookingId, bookingUpdatedAt = null, picks = [], source = 'requests', confirmConflicts = false, auto = false, creatorPick = false }) => {
   const settings0 = await getAllocationSettings();
   if (modeOf(settings0) !== 'suggest') throw new AllocationRefusal('The allocation is not switched on — assign the artists on Manage Booking.', { code: 'ALLOCATION_OFF' });
   if (auto && !autoOn(settings0)) throw new AllocationRefusal('Automatic allocation is switched off.', { code: 'AUTO_OFF' });
   // [auto]: the ERP's own pick (autoAllocateBooking) — on behalf of whoever confirmed the booking, so no allocate permission is asked
-  if (!auto && !mayAllocate(user)) throw new AllocationRefusal('Only the CRM team, the Artist Head or a manager can allocate artists.', { status: 403 });
+  // [creatorPick]: a salesperson choosing the artist of the booking she is making (the Artist step) — checked once the booking is read
+  if (!auto && !mayAllocate(user) && !creatorPick) throw new AllocationRefusal('Only the CRM team, the Artist Head or a manager can allocate artists.', { status: 403 });
   if (!mongoose.isValidObjectId(bookingId)) throw new AllocationRefusal('That booking was not found.', { status: 404 });
   const booking = await Booking.findById(bookingId).select(BOOKING_FIELDS).lean();
   if (!booking) throw new AllocationRefusal('That booking was not found.', { status: 404 });
@@ -308,6 +317,16 @@ export const confirmAllocation = async ({ user, bookingId, bookingUpdatedAt = nu
     throw new AllocationRefusal('Someone changed this booking a moment ago — the suggestions have been refreshed.', { code: 'BOOKING_CHANGED' });
   }
   if (!Array.isArray(picks) || picks.length === 0) throw new AllocationRefusal('Choose a team.', { status: 400 });
+  // a salesperson: only at booking time (her own booking, just made), only packages with no artist yet, and never past a clash
+  const asCreator = !auto && !mayAllocate(user);
+  if (asCreator) {
+    if (!mayPickAtBooking(user, booking)) throw new AllocationRefusal('The artist can be chosen only while making the booking — ask CRM to change it.', { status: 403, code: 'ARTIST_LOCKED' });
+    const keys = picks.map((p) => String(p?.unitKey ?? ''));
+    const held = await ArtistAllocation.exists({ bookingId: booking._id, kind: 'allocation', active: true, unitKey: { $in: keys } });
+    const staffed = A.workUnits(booking, {}, settings0).some((u) => keys.includes(u.unitKey) && leadOf(u.staff));
+    if (held || staffed) throw new AllocationRefusal('This package already has its artist — ask CRM to change it.', { status: 403, code: 'ARTIST_LOCKED' });
+    confirmConflicts = false;
+  }
 
   const ctx0 = await contextFor([booking]);
   const units = A.workUnits(booking, ctx0, settings0);
@@ -387,7 +406,7 @@ export const confirmAllocation = async ({ user, bookingId, bookingUpdatedAt = nu
           bookingNumber: booking.bookingNumber ?? '',
           customerName: booking.customerName ?? '',
           unitKey: unit.unitKey,
-          fingerprint: `${unit.label}|${unit.days.map((d) => d.day).join(',')}|${unit.days[0]?.start ?? ''}`,
+          fingerprint: A.fingerprintOf(unit),
           day: nj.day,
           start: nj.start,
           end: nj.end,
@@ -566,7 +585,7 @@ export const syncAllocationsForBooking = async (booking, { before = null, user =
       const fromIntent = intent && String(intent.unitKey) === u.unitKey && String(intent.teamId) === team.id;
       const doc = {
         kind: 'allocation', bookingId: booking._id, bookingNumber: booking.bookingNumber ?? '', customerName: booking.customerName ?? '', unitKey: u.unitKey,
-        fingerprint: `${u.label}|${u.days.map((d) => d.day).join(',')}|${u.days[0]?.start ?? ''}`, day: nj.day, start: nj.start, end: nj.end, half: nj.half,
+        fingerprint: A.fingerprintOf(u), day: nj.day, start: nj.start, end: nj.end, half: nj.half,
         teamId: team.id, leadEmployeeId: team.lead.id, assistantEmployeeIds: u.staff.filter((s) => s.roleType === 'assistant').map((s) => idOf(s.employeeId)),
         active: true, holdsSlot: !!slotKey, slotKey, extra, extraNo, overPlan: !slotKey,
         // a hand-made assignment past her slots: the extra is OK'd by whoever made it only if they may approve
@@ -796,19 +815,15 @@ const draftDay = (v) => {
 };
 const draftTime = (v) => (/^\d{1,2}:\d{2}$/.test(String(v ?? '').trim()) ? String(v).trim().padStart(5, '0') : '');
 
+const oidOf = (v) => (mongoose.isValidObjectId(v) ? String(v) : '');
+
 /**
- * As the booking form is filled in (not saved): the teams that prefer the venue's area, and — once the event days and times are there —
- * who the ERP would give each package to (A.autoPick, the same rule as on confirm) or why CRM would decide. Nothing is written; no
- * place lookup is made (cached places only). [draft]: { pincode, districtId, mapUrl, selectedDates, bookingItems: [{ service, eventSlot,
- * selectedDates, startTime, endTime, districtId, mapUrl }] }.
- * → { on, mode, auto, area: { pincode, districtName, preferredTeams: [{ teamName, lead, assistants, match }] }, units: [...] }
+ * A booking not saved yet (the Add Booking form) as the allocation reads one. [draft]: { pincode, districtId, mapUrl, dateMaps,
+ * eventSlot, selectedDates, bookingItems: [{ service, eventSlot, selectedDates, startTime, endTime, districtId, mapUrl }] }.
+ * The booking's own district is the FIRST package's when none is sent — the save does the same (Add Booking) — so the draft places and
+ * ranks each package exactly like the saved booking (utils/artistAllocation.js placeOf).
  */
-export const previewAllocation = async (draft = {}, user = null) => {
-  const settings0 = await getAllocationSettings();
-  const mode = modeOf(settings0);
-  const auto = autoOn(settings0);
-  if (mode !== 'suggest') return { on: false, mode, auto: false, area: null, units: [] };
-  const oid = (v) => (mongoose.isValidObjectId(v) ? String(v) : '');
+export const draftBookingOf = (draft = {}) => {
   const pin = normalizePincode(draft.pincode);
   const pincode = isValidPincode(pin) ? pin : '';
   const items = (Array.isArray(draft.bookingItems) ? draft.bookingItems : []).slice(0, 30).map((i) => ({
@@ -817,28 +832,90 @@ export const previewAllocation = async (draft = {}, user = null) => {
     selectedDates: (Array.isArray(i?.selectedDates) ? i.selectedDates : []).map(draftDay).filter(Boolean).slice(0, 10),
     startTime: draftTime(i?.startTime),
     endTime: draftTime(i?.endTime),
-    districtId: oid(i?.districtId),
+    timeNotFixed: i?.timeNotFixed === true,
+    districtId: oidOf(i?.districtId),
     mapUrl: String(i?.mapUrl ?? '').slice(0, 500),
     assignedStaff: [],
   }));
   const selectedDates = [...new Set([...(Array.isArray(draft.selectedDates) ? draft.selectedDates : []).map(draftDay), ...items.flatMap((i) => i.selectedDates)].filter(Boolean))].sort().slice(0, 10);
-  const booking = {
+  const dateMaps = {};
+  if (draft.dateMaps && typeof draft.dateMaps === 'object') {
+    for (const [k, v] of Object.entries(draft.dateMaps).slice(0, 10)) if (draftDay(k) === k && v) dateMaps[k] = String(v).slice(0, 500);
+  }
+  return {
     _id: new mongoose.Types.ObjectId(),
     bookingNumber: '',
     customerName: '',
     status: 'confirmed',
     pincode,
-    districtId: oid(draft.districtId),
+    // the FIRST package's district, as the save takes it (even when empty) — so a package is placed the same on screen and once saved
+    // (audit B4)
+    districtId: oidOf(draft.districtId) || items[0]?.districtId || '',
     mapUrl: String(draft.mapUrl ?? '').slice(0, 500),
+    dateMaps,
     eventSlot: String(draft.eventSlot ?? '').slice(0, 80),
     selectedDates,
     bookingItems: items,
     assignedStaff: [],
   };
+};
+
+/**
+ * Ranks every package of a draft [booking], earliest first. Each package counts the teams chosen on the form for ALL the other packages
+ * ([assume]: [{ unitKey, teamId }] — a later package's choice too, audit C14) and the ERP's clean picks for the earlier ones not chosen.
+ * Nothing is written. → { loaded, list: [{ unit, candidates, ap }] }
+ */
+const rankDraft = async (booking, { assume = [] } = {}) => {
+  const settings0 = await getAllocationSettings();
+  const days = daysOfUnits(A.workUnits(booking, {}, settings0));
+  const loaded = await loadAllocationState({ days, targets: [booking], hot: true });
+  const chosen = new Map((Array.isArray(assume) ? assume : []).slice(0, 30).map((a) => [String(a?.unitKey ?? ''), String(a?.teamId ?? '')]));
+  const teamOf = (id) => loaded.teams.find((t) => t.id === id) ?? null;
+  const list = A.workUnits(booking, loaded.ctx, loaded.settings)
+    .filter((u) => u.days.length)
+    .sort((x, y) => `${x.days[0].day}${x.days[0].start}`.localeCompare(`${y.days[0].day}${y.days[0].start}`));
+  const out = [];
+  const autoSoFar = [];
+  for (const u of list) {
+    let state = loaded.state;
+    for (const o of list) {
+      const team = o !== u && chosen.has(o.unitKey) ? teamOf(chosen.get(o.unitKey)) : null;
+      if (team) state = A.withAllocation(state, o, team, { tier: 'continue' });
+    }
+    for (const p of autoSoFar) state = A.withAllocation(state, p.unit, p.team, p.cand);
+    const candidates = A.rankCandidates({ unit: u, state, settings: loaded.settings });
+    const ap = A.autoPick({ unit: u, candidates });
+    out.push({ unit: u, candidates, ap });
+    const team = !chosen.has(u.unitKey) && ap.ok ? teamOf(ap.cand.teamId) : null;
+    if (team) autoSoFar.push({ unit: u, team, cand: ap.cand });
+  }
+  return { loaded, list: out };
+};
+
+/** The full-date check of a draft, as the form shows it. */
+const draftDayCheck = async (booking, user) => {
+  const dayCheck = await fourthWorkCheck(booking);
+  return dayCheck ? { ...dayCheck, canBook: mayAllocate(user), message: dayCheck.full ? dayFullMessage(dayCheck, { canBook: mayAllocate(user) }) : '' } : null;
+};
+
+/**
+ * As the booking form is filled in (not saved): the teams that prefer the venue's area, and — once the event days and times are there —
+ * who the ERP would give each package to (A.autoPick, the same rule as on confirm) or why CRM would decide. Nothing is written; no
+ * place lookup is made (cached places only). [draft]: see draftBookingOf.
+ * → { on, mode, auto, area: { pincode, districtName, preferredTeams: [{ teamName, lead, assistants, match }] }, units: [...] }
+ */
+export const previewAllocation = async (draft = {}, user = null) => {
+  const settings0 = await getAllocationSettings();
+  const mode = modeOf(settings0);
+  const auto = autoOn(settings0);
+  if (mode !== 'suggest') return { on: false, mode, auto: false, area: null, units: [] };
+  const booking = draftBookingOf(draft);
+  const { pincode, selectedDates } = booking;
 
   // the area: the teams that prefer it (pincode area first, then district; rotation order)
   const ctx0 = await contextFor([booking], { hot: true });
-  const districtId = booking.districtId || items.find((i) => i.districtId)?.districtId || (pincode ? ctx0.districtOfPin(pincode) : '');
+  // the pincode's district as fixed in Geography first — over the pricing district (2026-12-02)
+  const districtId = (pincode ? ctx0.geographyDistrictOfPin(pincode) : '') || booking.districtId || (pincode ? ctx0.districtOfPin(pincode) : '');
   const teams = await loadTeams();
   const preferredTeams = teams
     .map((t) => ({ t, match: pincode && (t.preferredPincodes ?? []).map(String).includes(pincode) ? 'pincode' : districtId && (t.preferredDistrictIds ?? []).map(idOf).includes(districtId) ? 'district' : '' }))
@@ -850,28 +927,153 @@ export const previewAllocation = async (draft = {}, user = null) => {
   // the days: who would take each package, the same way as on confirm
   const units = [];
   if (selectedDates.length && teams.length) {
-    const days = daysOfUnits(A.workUnits(booking, {}, settings0));
-    const loaded = await loadAllocationState({ days, targets: [booking], hot: true });
-    let state = loaded.state;
-    const list = A.workUnits(booking, loaded.ctx, loaded.settings)
-      .filter((u) => u.days.length)
-      .sort((x, y) => `${x.days[0].day}${x.days[0].start}`.localeCompare(`${y.days[0].day}${y.days[0].start}`));
-    for (const u of list) {
-      const candidates = A.rankCandidates({ unit: u, state, settings: loaded.settings });
-      const ap = A.autoPick({ unit: u, candidates });
+    const { list } = await rankDraft(booking);
+    for (const { unit: u, candidates, ap } of list) {
       const top = ap.ok ? ap.cand : candidates.find((c) => c.recommended) ?? null;
       units.push({
         ...unitBrief(u),
         ok: ap.ok,
         reason: ap.ok ? ap.cand.reason : ap.reason,
-        top: top && top.tier !== 'blocked' ? { teamName: top.teamName, lead: top.lead?.name ?? '', assistants: (top.assistants ?? []).map((x) => x.name), tier: top.tier, reason: top.reason } : null,
+        top: top && top.tier !== 'blocked' ? { teamId: top.teamId, teamName: top.teamName, lead: top.lead?.name ?? '', assistants: (top.assistants ?? []).map((x) => x.name), tier: top.tier, reason: top.reason } : null,
       });
-      if (ap.ok) state = A.withAllocation(state, u, loaded.teams.find((t) => t.id === ap.cand.teamId), ap.cand);
     }
   }
   // a FULL date: where a 4th work could still go (Add Booking says so; CRM books it)
-  const dayCheck = selectedDates.length && teams.length ? await fourthWorkCheck(booking) : null;
-  return { on: true, mode, auto, area, units, day: dayCheck ? { ...dayCheck, canBook: mayAllocate(user), message: dayCheck.full ? dayFullMessage(dayCheck, { canBook: mayAllocate(user) }) : '' } : null };
+  const day = selectedDates.length && teams.length ? await draftDayCheck(booking, user) : null;
+  return { on: true, mode, auto, area, units, day };
+};
+
+/**
+ * THE ARTIST STEP of Add Booking (not saved yet): every team ranked for each package — the same ranking as confirming — with the ERP's
+ * clean pick (preselected on the form) or why there is none. [draft]: see draftBookingOf, plus assume: [{ unitKey, teamId }] (the teams
+ * already chosen on the form, so a later package counts them). Nothing is written.
+ * → { on, mode, auto, canPick, canForce, canApproveExtra, message, units: [{ unitKey, fingerprint, label, days, auto: { ok, teamId,
+ *     reason }, candidates }], day }  — on: false → the form saves straight away, as before.
+ */
+export const draftCandidates = async (draft = {}, user = null) => {
+  const settings0 = await getAllocationSettings();
+  const mode = modeOf(settings0);
+  const canPick = mayAllocate(user) || isSalesRole(user);
+  const base = { mode, auto: autoOn(settings0), canPick, canForce: mayAllocate(user), canApproveExtra: mayApproveExtra(user) };
+  if (mode !== 'suggest') return { ...base, on: false, message: 'The artist allocation is switched off.', units: [], day: null };
+  const teams = await loadTeams();
+  if (!teams.length) return { ...base, on: false, message: 'No artist teams are set up yet.', units: [], day: null };
+  const booking = draftBookingOf(draft);
+  if (!booking.selectedDates.length) return { ...base, on: true, message: 'Add the event days first.', units: [], day: null };
+  const { list } = await rankDraft(booking, { assume: draft.assume });
+  const units = list.map(({ unit, candidates, ap }) => ({
+    ...unitView(unit),
+    fingerprint: A.fingerprintOf(unit),
+    auto: ap.ok ? { ok: true, teamId: ap.cand.teamId, reason: ap.cand.reason } : { ok: false, teamId: null, reason: ap.reason },
+    candidates,
+  }));
+  return { ...base, on: true, message: '', units, day: await draftDayCheck(booking, user) };
+};
+
+// ── the choice made on the Artist step, put on the saved booking ─────────────
+
+/** "Bridal|2026-12-12|09:00" and "Bridal Makeup|2026-12-12|09:00" are the same work (the name can be filled in on save). */
+const sameWork = (a, b) => String(a).split('|').slice(1).join('|') === String(b).split('|').slice(1).join('|');
+
+/**
+ * After Add Booking saved a booking, the artists chosen on its Artist step ([choice]: { picks: [{ unitKey, fingerprint, teamId,
+ * assistantIds?, overrideReason? }], leave: [unitKey], confirmConflicts }) go on it — through confirmAllocation, so the slots, the
+ * staff and the artists' notifications are the usual ones, re-checked against the moment of saving. A pick that no longer fits (a slot
+ * taken while the form was open) is not forced: the booking stays saved and its maker chooses again ([repick]). Packages left for CRM
+ * (or not chosen) wait on the Allocation Board and CRM is told. Never throws an AllocationRefusal.
+ * → null (allocation off / not a new confirmed booking) | { units: [{ unitKey, label, status: assigned | waiting_approval | failed | left,
+ *     teamName, reason, code }], repick }
+ */
+export const applyBookingTimeChoice = async (bookingIn, choice = {}, user = null) => {
+  const settings0 = await getAllocationSettings();
+  if (modeOf(settings0) !== 'suggest' || !bookingIn?._id) return null;
+  const booking = await Booking.findById(bookingIn._id).select(BOOKING_FIELDS).lean();
+  if (!booking || !A.isAllocatable(booking) || !isNewBooking(booking, settings0.liveSince)) return null;
+  const units = A.workUnits(booking, {}, settings0).filter((u) => u.days.length);
+  const leave = new Set((Array.isArray(choice?.leave) ? choice.leave : []).map(String));
+  const matched = [];
+  const failed = new Map(); // unitKey → { code, reason }
+  const used = new Set();
+  for (const p of (Array.isArray(choice?.picks) ? choice.picks : []).slice(0, 30)) {
+    const fp = String(p?.fingerprint ?? '');
+    let u = units.find((x) => x.unitKey === String(p?.unitKey ?? '')) ?? null;
+    if (u && fp && !sameWork(A.fingerprintOf(u), fp)) u = null;
+    if (!u && fp) {
+      const hits = units.filter((x) => A.fingerprintOf(x) === fp);
+      u = hits.length === 1 ? hits[0] : null;
+    }
+    if (!u || used.has(u.unitKey)) {
+      if (u?.unitKey ?? p?.unitKey) failed.set(String(u?.unitKey ?? p.unitKey), { code: 'BOOKING_CHANGED', reason: 'The package changed while saving — choose its artist again' });
+      continue;
+    }
+    used.add(u.unitKey);
+    matched.push({ unit: u, pick: { unitKey: u.unitKey, teamId: String(p?.teamId ?? ''), ...(Array.isArray(p?.assistantIds) ? { assistantIds: p.assistantIds } : {}), overrideReason: String(p?.overrideReason ?? '').slice(0, 200) } });
+  }
+  const results = new Map();
+  const confirmConflicts = !!choice?.confirmConflicts && mayAllocate(user);
+  const confirmSome = async (list) => {
+    const r = await confirmAllocation({ user, bookingId: booking._id, picks: list.map((m) => m.pick), source: 'create', confirmConflicts, creatorPick: true });
+    for (const x of r.results) results.set(x.unitKey, x);
+  };
+  if (matched.length) {
+    try {
+      await confirmSome(matched);
+    } catch (e) {
+      if (!(e instanceof AllocationRefusal)) throw e;
+      if (matched.length === 1) failed.set(matched[0].unit.unitKey, { code: e.code, reason: e.message });
+      else {
+        // one at a time: the picks that still fit land, the others are chosen again
+        for (const m of matched) {
+          try {
+            await confirmSome([m]);
+          } catch (e2) {
+            if (!(e2 instanceof AllocationRefusal)) throw e2;
+            failed.set(m.unit.unitKey, { code: e2.code, reason: e2.message });
+          }
+        }
+      }
+    }
+  }
+  const canRepick = mayAllocate(user) || mayPickAtBooking(user, booking);
+  const waiting = [];
+  const out = units.map((u) => {
+    const brief = { unitKey: u.unitKey, label: u.label, days: u.days.map((d) => d.day) };
+    const r = results.get(u.unitKey);
+    if (r) return { ...brief, status: r.pending ? 'waiting_approval' : 'assigned', teamName: r.teamName, reason: r.pending ? "An EXTRA slot — waiting for the Artist Head's OK" : '', code: '' };
+    const f = failed.get(u.unitKey);
+    if (f) {
+      // its maker chooses again right away; CRM hears of it only when nobody here can
+      if (!canRepick) waiting.push({ unit: u, reason: `The artist chosen at booking could not be given — ${f.reason}` });
+      return { ...brief, status: 'failed', teamName: '', reason: f.reason, code: f.code ?? '' };
+    }
+    if (leadOf(u.staff)) return { ...brief, status: 'assigned', teamName: '', reason: '', code: '' };
+    waiting.push({ unit: u, reason: leave.has(u.unitKey) ? `Left for CRM by ${user?.name || 'the booking executive'}` : 'No artist was chosen at booking' });
+    return { ...brief, status: 'left', teamName: '', reason: leave.has(u.unitKey) ? 'Left for CRM' : 'No artist chosen — CRM decides', code: '' };
+  });
+  await tellCrmToAllocate({ booking, waiting, actor: user });
+  return { units: out, repick: canRepick && out.some((x) => x.status === 'failed') };
+};
+
+/** Its maker (or CRM) leaves packages of a just-made booking for CRM — CRM is told. */
+export const leaveForCrm = async ({ bookingId, unitKeys = [], user }) => {
+  if (!mongoose.isValidObjectId(bookingId)) throw new AllocationRefusal('That booking was not found.', { status: 404 });
+  const booking = await Booking.findById(bookingId).select(BOOKING_FIELDS).lean();
+  if (!booking) throw new AllocationRefusal('That booking was not found.', { status: 404 });
+  if (!mayAllocate(user) && !mayPickAtBooking(user, booking)) throw new AllocationRefusal("Only CRM can change this booking's artist now.", { status: 403, code: 'ARTIST_LOCKED' });
+  const settings0 = await getAllocationSettings();
+  const keys = new Set((Array.isArray(unitKeys) ? unitKeys : []).map(String));
+  const units = A.workUnits(booking, {}, settings0).filter((u) => u.days.length && !leadOf(u.staff) && (!keys.size || keys.has(u.unitKey)));
+  await tellCrmToAllocate({ booking, waiting: units.map((u) => ({ unit: u, reason: `Left for CRM by ${user?.name || 'the booking executive'}` })), actor: user });
+  return { left: units.map((u) => u.unitKey) };
+};
+
+/** The teams for a just-made booking, for its maker choosing again (or CRM). */
+export const pickOptionsFor = async (bookingId, user) => {
+  if (!mongoose.isValidObjectId(bookingId)) throw new AllocationRefusal('That booking was not found.', { status: 404 });
+  const booking = await Booking.findById(bookingId).select('createdBy').lean();
+  if (!booking) throw new AllocationRefusal('That booking was not found.', { status: 404 });
+  if (!mayAllocate(user) && !mayPickAtBooking(user, booking)) throw new AllocationRefusal('The artist can be chosen only while making the booking — ask CRM to change it.', { status: 403, code: 'ARTIST_LOCKED' });
+  return { ...(await suggestForBooking(bookingId, user)), canForce: mayAllocate(user) };
 };
 
 // ── shadow mode: what the ERP would have suggested ───────────────────────────
@@ -915,19 +1117,16 @@ const syncShadow = async (booking, settings) => {
 // ── the Allocation Board ─────────────────────────────────────────────────────
 
 /** The day for the Board: each team's slots and jobs, the new works with no artist yet (with their top suggestion), pending extras. */
-export const dayBoard = async (day, user) => {
-  const settings0 = await getAllocationSettings();
-  const mode = modeOf(settings0);
-  const since = sinceFor(settings0);
-  const { settings, teams, state, ctx, bookings, rows } = await loadAllocationState({ days: [day] });
-  const st = A.normalizeSettings(settings);
+/**
+ * Each team's day: her works (time, place, package), her slots M1… E1… (+ an EXTRA) with what holds each, leave, status. Shared by the
+ * Allocation Board (dayBoard) and the Add Booking day view (dayView). [rows]: the active allocation rows of [day].
+ */
+const teamCardsOf = ({ day, teams, state, rows }) => {
   const rowsBy = new Map(rows.map((r) => [`${idOf(r.bookingId)}|${r.unitKey}|${r.day}`, r]));
-  const teamLeadIds = new Set(teams.map((t) => t.lead.id));
-
-  const teamCards = teams.map((t) => {
+  return teams.map((t) => {
     const jobs = (state.jobs.get(t.lead.id)?.get(day) ?? []).map((j) => {
       const row = rowsBy.get(`${j.bookingId}|${j.unitKey}|${day}`);
-      return { bookingId: j.bookingId, bookingNumber: j.bookingNumber, customerName: j.customerName, unitKey: j.unitKey, start: j.start, end: j.end, half: j.half, place: { label: j.place?.label ?? '', districtId: j.place?.districtId ?? '' }, holdsSlot: j.holdsSlot, slotKey: row?.slotKey ?? '', extra: !!row?.extra, approval: row?.approval?.status ?? 'not_needed', overPlan: !!row?.overPlan };
+      return { bookingId: j.bookingId, bookingNumber: j.bookingNumber, customerName: j.customerName, unitKey: j.unitKey, package: j.service ?? '', start: j.start, end: j.end, half: j.half, place: { label: j.place?.label ?? '', districtId: j.place?.districtId ?? '', pincode: j.place?.pincode ?? '' }, holdsSlot: j.holdsSlot, slotKey: row?.slotKey ?? '', extra: !!row?.extra, approval: row?.approval?.status ?? 'not_needed', overPlan: !!row?.overPlan };
     });
     // the slots: M1.., E1.. (+ any X), each with the job holding it — rows by their key, works without a row fill the rest in time order
     const slots = [];
@@ -940,22 +1139,33 @@ export const dayBoard = async (day, user) => {
       for (let i = 1; i <= Math.max(cap, own.length); i += 1) {
         const key = `${prefix}${i}`;
         const job = keyed.get(key) ?? loose.shift() ?? null;
-        slots.push({ key, half, over: i > cap, job: job ? { bookingId: job.bookingId, bookingNumber: job.bookingNumber, customerName: job.customerName ?? '', start: job.start, end: job.end, label: job.place.label } : null });
+        slots.push({ key, half, over: i > cap, job: job ? { bookingId: job.bookingId, bookingNumber: job.bookingNumber, customerName: job.customerName ?? '', package: job.package ?? '', start: job.start, end: job.end, label: job.place.label, pincode: job.place.pincode } : null });
       }
     }
-    for (const j of jobs.filter((x) => x.extra)) slots.push({ key: j.slotKey || 'X', half: j.half, extra: true, approval: j.approval, job: { bookingId: j.bookingId, bookingNumber: j.bookingNumber, customerName: j.customerName ?? '', start: j.start, end: j.end, label: j.place.label } });
+    for (const j of jobs.filter((x) => x.extra)) slots.push({ key: j.slotKey || 'X', half: j.half, extra: true, approval: j.approval, job: { bookingId: j.bookingId, bookingNumber: j.bookingNumber, customerName: j.customerName ?? '', package: j.package ?? '', start: j.start, end: j.end, label: j.place.label, pincode: j.place.pincode } });
     const leave = (state.leaves.get(t.lead.id) ?? []).find((l) => l.fromDay <= day && day <= l.toDay) ?? null;
     const last = jobs.reduce((a, j) => (a && A.toMin(a.end) >= A.toMin(j.end) ? a : j), null); // the one that ends last
     const capTotal = Number(t.slots?.morning ?? 0) + Number(t.slots?.evening ?? 0);
     const used = jobs.filter((j) => j.holdsSlot).length;
     const status = leave && (!leave.halfDay || leave.halfDay === 'none') ? 'on_leave' : leave ? 'half_leave' : used === 0 ? 'free' : used >= capTotal ? 'full' : 'has_room';
     return {
-      id: t.id, name: t.name, order: t.rotationOrder, lead: { id: t.lead.id, name: t.lead.name }, assistants: t.assistants.map((a) => ({ id: a.id, name: a.name })),
+      id: t.id, name: t.name, order: t.rotationOrder, regionId: t.regionId ?? '', regionName: t.regionName ?? '', lead: { id: t.lead.id, name: t.lead.name }, assistants: t.assistants.map((a) => ({ id: a.id, name: a.name })),
       slotsPlan: t.slots, status, used, of: capTotal, jobs, slots, leave: leave ? { halfDay: leave.halfDay ?? 'none' } : null,
       freeFrom: last ? last.end : '',
       freeFromText: last ? `free from ${A.fmtTime(last.end)}${last.place.label ? `, after the ${last.place.label} job` : ''}` : 'free all day',
     };
   });
+};
+
+export const dayBoard = async (day, user) => {
+  const settings0 = await getAllocationSettings();
+  const mode = modeOf(settings0);
+  const since = sinceFor(settings0);
+  const { settings, teams, state, ctx, bookings, rows } = await loadAllocationState({ days: [day] });
+  const st = A.normalizeSettings(settings);
+  const teamLeadIds = new Set(teams.map((t) => t.lead.id));
+
+  const teamCards = teamCardsOf({ day, teams, state, rows });
 
   // the queue: new works on the day whose package has no lead yet (confirmed — a pending request is the CRM's first)
   const queueUnits = [];
@@ -1000,6 +1210,47 @@ export const dayBoard = async (day, user) => {
     teams: teamCards, queue, pendingExtras, otherWorks,
     week: await weekTrend(day, since),
   };
+};
+
+/**
+ * ONE DAY'S ARTISTS for the person making a booking — the Add Booking "Artist" step, sales too (2026-12-02): every team's slots that day
+ * and where each booked work is — its time, place and package, NEVER the client — her status and her region; the teams of the venue's
+ * region first. Cache-only places; nothing is written. [venue]: { districtId, pincode } of the booking being made.
+ * → { day, on, region: { id, name }, summary: { planned, booked, free }, teams: [{ id, name, regionId, regionName, sameRegion, lead,
+ *     assistants, status, used, of, freeFromText, leave, slots: [{ key, half, over, extra, approval, job: { start, end, place, package } }] }] }
+ */
+export const dayView = async (day, venue = {}) => {
+  const settings0 = await getAllocationSettings();
+  if (modeOf(settings0) !== 'suggest') return { day, on: false, region: null, summary: null, teams: [] };
+  const loaded = await loadAllocationState({ days: [day], hot: true });
+  const pin = normalizePincode(venue.pincode);
+  // the venue's district: its pincode's as fixed in Geography, else the pricing district, else the pincode's worked out (2026-12-02)
+  const venuePlace = isValidPincode(pin) ? await placesForPincodes([pin], { hot: true }) : null;
+  const districtId = (venuePlace?.masterOf(pin) ? venuePlace.districtOf(pin) : '') || oidOf(venue.districtId) || (venuePlace?.districtOf(pin) ?? '');
+  const district = districtId ? await District.findById(districtId).select('name region').populate({ path: 'region', select: 'name' }).lean() : null;
+  const region = district?.region ? { id: idOf(district.region), name: district.region.name ?? '' } : null;
+  const cards = teamCardsOf({ day, teams: loaded.teams, state: loaded.state, rows: loaded.rows });
+  // where each work is: its area (the post office / map place of its pincode) with the district — "Feroke, Kozhikkode"
+  const pins = [...new Set(cards.flatMap((t) => t.slots.map((sl) => sl.job?.pincode)).filter(Boolean))];
+  const places = await placesForPincodes(pins, { hot: true });
+  const placeText = (j) => {
+    const area = j.pincode ? places.infoOf(j.pincode)?.area ?? '' : '';
+    const label = j.label ?? '';
+    if (!area) return label;
+    return !label || districtKey(area) === districtKey(label) ? area : `${area}, ${label}`;
+  };
+  const jobOf = (j) => (j ? { start: j.start, end: j.end, place: placeText(j), package: j.package ?? '' } : null);
+  const teams = cards
+    .map((t) => ({
+      id: t.id, name: t.name, order: t.order, regionId: t.regionId, regionName: t.regionName, sameRegion: !!region && t.regionId === region.id,
+      lead: { name: t.lead.name }, assistants: t.assistants.map((a) => ({ name: a.name })), status: t.status, used: t.used, of: t.of,
+      freeFromText: t.freeFromText, leave: t.leave,
+      slots: t.slots.map((sl) => ({ key: sl.key, half: sl.half, over: !!sl.over, extra: !!sl.extra, approval: sl.approval ?? '', job: jobOf(sl.job) })),
+    }))
+    .sort((a, b) => Number(b.sameRegion) - Number(a.sameRegion) || (a.order ?? 0) - (b.order ?? 0));
+  const planned = teams.reduce((n, t) => n + t.of, 0);
+  const booked = teams.reduce((n, t) => n + t.used, 0);
+  return { day, on: true, region, summary: { planned, booked, free: Math.max(0, planned - booked) }, teams };
 };
 
 /** Monday to Sunday of [day]'s week ('YYYY-MM-DD'). */

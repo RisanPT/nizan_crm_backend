@@ -61,7 +61,10 @@ for (const f of toCheck) {
 // ── 3. the same API path mounted twice ─────────────────────────────────────
 try {
   const server = readFileSync(path.join(root, 'server.js'), 'utf8');
-  const mounts = [...server.matchAll(/app\.use\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
+  // A body parser on a path (app.use('/api/x', express.json(...))) passes every request on, so it is not a mount.
+  const mounts = [...server.matchAll(/app\.use\(\s*['"]([^'"]+)['"]\s*,\s*([^\s,)]*)/g)]
+    .filter((m) => !/^express\.(json|urlencoded|raw|text)\(/.test(m[2]))
+    .map((m) => m[1]);
   const twice = [...new Set(mounts.filter((m, i) => mounts.indexOf(m) !== i))];
   for (const m of twice) problems.push(`MOUNT    server.js mounts ${m} more than once (the second is never reached)`);
 } catch (e) {

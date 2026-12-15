@@ -93,7 +93,8 @@ export const kpis = ({ shoots, items, assets }, range) => {
 
   return {
     activeProjects,
-    concepts: flowKpi(conceptsNow.length, concepts(prev).length, days.map((d) => conceptsByDay.get(d) ?? 0)),
+    // no change %: a concept is one by its status TODAY, so last period's (mostly published since) would always look like a jump
+    concepts: { ...flowKpi(conceptsNow.length, 0, days.map((d) => conceptsByDay.get(d) ?? 0)), change: null },
     approved: flowKpi(approvedNow.length, approvedIn(prev).length, days.map((d) => approvedByDay.get(d) ?? 0)),
     published: flowKpi(posted.length, postedBefore.length, days.map((d) => (byDay.get(d) ?? []).length)),
     reach: flowKpi(sumNow.reach, sumBefore.reach, days.map((d) => S.sumMetrics(byDay.get(d) ?? []).reach)),

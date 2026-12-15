@@ -78,6 +78,8 @@ export const PLATFORMS = [
   { key: 'google', label: 'Google' },
   { key: 'youtube', label: 'YouTube' },
   { key: 'whatsapp', label: 'WhatsApp' },
+  { key: 'offline', label: 'Offline' },
+  { key: 'events', label: 'Events' },
   { key: 'other', label: 'Other' },
 ];
 export const AD_FORMATS = [
@@ -133,6 +135,8 @@ export const platformOfCampaign = (c) => {
   if (/google|adwords/.test(ch)) return 'google';
   if (/youtube/.test(ch)) return 'youtube';
   if (/whatsapp/.test(ch)) return 'whatsapp';
+  if (/\b(events?|expo|exhibitions?|fairs?|stalls?)\b/.test(ch)) return 'events';
+  if (/offline|\bprint\b|newspaper|hoarding|flyers?|brochures?|banners?|radio|\bfm\b/.test(ch)) return 'offline';
   return 'other';
 };
 export const objectiveOfCampaign = (c) => (OBJECTIVES.some((o) => o.key === c?.objective) ? c.objective : '');

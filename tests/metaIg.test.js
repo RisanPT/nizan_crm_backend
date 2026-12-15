@@ -107,3 +107,18 @@ test('matching: Instagram id first, then the link, then THE one planned post tha
   assert.equal(matchMedia([{ ...media[2], brand: 'kerala' }], [p('x', {})]).size, 0);
   assert.equal(matchMedia([{ ...media[2], at: new Date('2026-11-19T05:00:00Z') }], [p('x', {})]).size, 0);
 });
+
+test('one post, many links: the shortcode matches /p/ to /reel/, the account name in front, a query — never another site', async () => {
+  const { igShortcode, matchMedia, knownMetricKeys } = await import('../utils/metaIg.js');
+  assert.equal(igShortcode('https://www.instagram.com/reel/Cx12abc/'), 'Cx12abc');
+  assert.equal(igShortcode('https://instagram.com/teamn.makeovers/p/Cx12abc?igsh=1'), 'Cx12abc');
+  assert.equal(igShortcode('https://www.instagram.com/reels/Cx12abc'), 'Cx12abc');
+  assert.equal(igShortcode('https://evil.example/p/Cx12abc'), '');
+  assert.equal(igShortcode('not a link'), '');
+  const media = [{ id: '1', permalink: 'https://www.instagram.com/reel/Cx12abc/', at: new Date('2026-11-20T10:00:00Z'), brand: 'main', media_type: 'VIDEO', media_product_type: 'REELS' }];
+  const typed = { _id: 'p1', brand: 'main', platform: 'instagram', contentType: 'reel', status: 'planned', permalink: 'https://instagram.com/p/Cx12abc?igsh=x', igMediaId: '', scheduledDate: new Date('2026-11-25T10:00:00Z') };
+  assert.equal(matchMedia(media, [typed]).get('1')?._id, 'p1', 'the link the team typed, another way');
+  // a gap: only the figures Meta did give are written over a linked post
+  assert.deepEqual(knownMetricKeys({ like_count: 4 }, { reach: 10, saves: 2 }), ['reach', 'saves', 'likes']);
+  assert.deepEqual(knownMetricKeys({}, {}), []);
+});

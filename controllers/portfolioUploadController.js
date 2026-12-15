@@ -1,0 +1,269 @@
+// Files sent from the app into the company Dropbox IN PIECES (rules: utils/portfolioUpload.js; record: models/PortfolioUpload.js):
+//   - an ARTIST's raw videos of her work day → that day's footage folder (as her photos), then the folder is read again so Marketing
+//     sees the new files (workFootageController.syncWorkFolder);
+//   - the CREATIVE DIRECTOR's (admin's) finished photo or video of a work → the work's "Edited" folder, shared, and put in the gallery —
+//     or, marked Rejected, kept out of it for training (artistGalleryController.addItemsToWork);
+//   - an ARTIST's EDITED video for the Creative Director to review → the day's "Edited" folder, shared; it goes on the work when she
+//     submits it with its raw clips (controllers/portfolioSubmissionController.js).
+// Start (the file's name and size) → send the pieces, each where the last ended (PUT, raw bytes) → finish. Only the one who started an
+// upload sends its pieces; the server holds one piece at a time and passes it straight on to Dropbox.
+import asyncHandler from 'express-async-handler';
+import mongoose from 'mongoose';
+import Booking from '../models/Booking.js';
+import Employee from '../models/Employee.js';
+import PortfolioUpload from '../models/PortfolioUpload.js';
+import { isPortfolioArtist, isWorkArtist, mayManageGallery } from '../utils/portfolioAccess.js';
+import { isPortfolioWork, myWorkDays } from '../utils/artistPortfolio.js';
+import { cleanOutcome } from '../utils/portfolioRejection.js';
+import { parseDropboxMedia } from '../utils/portfolioLinks.js';
+import { footageFolderPath } from '../utils/workFootage.js';
+import { workDaysOf } from '../utils/galleryWorks.js';
+import { todayIst } from '../utils/istDate.js';
+import {
+  CHUNK_BYTES, MAX_OPEN_UPLOADS, UPLOAD_TTL_MS, cleanUploadFile, finishRefusal, pieceRefusal, rawVideoName, uploadView,
+} from '../utils/portfolioUpload.js';
+import {
+  DropboxProblem, appendUploadSession, dropboxEnabled, dropboxRoot, ensureFolder, finishUploadSession, sharedLinkFor, startUploadSession,
+} from '../services/dropbox.js';
+import { PORTFOLIO_BOOKING_FIELDS } from '../services/artistPortfolio.js';
+import { footageRecordFor, syncWorkFolder } from './workFootageController.js';
+import { addItemsToWork, creditsFor, itemView, workDayFor, workFor } from './artistGalleryController.js';
+import { finishStoryUpload } from './artistStoryController.js';
+
+const idOf = (v) => (v == null ? '' : String(v._id ?? v));
+const bad = (res, message, status = 400) => {
+  res.status(status);
+  throw new Error(message);
+};
+const expiry = () => new Date(Date.now() + UPLOAD_TTL_MS);
+const hhmmss = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(11, 19).replace(/:/g, '');
+const firstName = (s) => String(s ?? '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').trim().split(/\s+/)[0]?.slice(0, 40) || 'Artist';
+const NO_DROPBOX = 'Dropbox is not connected on this server yet — put the files in Dropbox yourself and paste the link on the work.';
+
+/** Dropbox's trouble, said plainly with its own status (a refusal the app can show). */
+const dropboxFailed = (res, e) => {
+  if (e instanceof DropboxProblem) bad(res, e.message, e.status === 429 ? 429 : e.status === 410 ? 410 : 502);
+  throw e;
+};
+
+/** Not too many at once (one that was left half-way stops counting after a few hours; the TTL drops it later). */
+const roomForAnother = async (res, user) => {
+  const open = await PortfolioUpload.countDocuments({ userId: user._id, state: 'open', updatedAt: { $gt: new Date(Date.now() - 6 * 3600e3) } });
+  if (open >= MAX_OPEN_UPLOADS) bad(res, `You have ${open} files going already. Let them finish (or cancel one) first.`, 429);
+};
+
+/** A Dropbox session for [file] going to [path] → the record, saved. */
+const openUpload = async (res, { user, kind, bookingId, day, file, path, extra = {} }) => {
+  let sessionId;
+  try {
+    sessionId = await startUploadSession();
+  } catch (e) {
+    dropboxFailed(res, e);
+  }
+  return PortfolioUpload.create({
+    userId: user._id, kind, bookingId, day, fileName: file.name, mediaType: file.mediaType, size: file.size, sessionId, path, expiresAt: expiry(), ...extra,
+  });
+};
+
+/**
+ * The work day an ARTIST sends a file of ([kind] 'raw' | 'submission'): one of her works, a day of it that has come, a file that kind
+ * takes, Dropbox on → { booking, day, file, folder (the day's footage folder, made), who (her first name) }.
+ */
+const artistUploadDay = async (req, res, kind, notArtist) => {
+  if (!isPortfolioArtist(req.user)) bad(res, notArtist, 403);
+  const me = idOf(req.user.employeeId);
+  if (!mongoose.isValidObjectId(req.params.bookingId)) bad(res, 'That work was not found.', 404);
+  const booking = await Booking.findById(req.params.bookingId).select(PORTFOLIO_BOOKING_FIELDS).lean();
+  if (!booking) bad(res, 'That work was not found.', 404);
+  if (!isWorkArtist(booking, me) || !isPortfolioWork(booking)) bad(res, 'That is not one of your works.', 403);
+  const days = myWorkDays(booking, me, { today: todayIst() });
+  const day = String(req.body?.day ?? days[days.length - 1] ?? '');
+  if (!days.includes(day)) bad(res, 'That day is not one of your days on this work (videos go in once the day has come).');
+  const file = cleanUploadFile(kind, req.body);
+  if (!file.ok) bad(res, file.message, file.status);
+  if (!dropboxEnabled()) bad(res, NO_DROPBOX, 409);
+  await roomForAnother(res, req.user);
+  const rec = await footageRecordFor(booking, day);
+  const folder = rec.folderPath || footageFolderPath(dropboxRoot(), booking, day);
+  const who = firstName((await Employee.findById(me).select('name').lean())?.name ?? req.user.name);
+  try {
+    await ensureFolder(folder);
+  } catch (e) {
+    dropboxFailed(res, e);
+  }
+  return { booking, day, file: file.value, folder, who };
+};
+
+// @route POST /api/artist-portfolio/works/:bookingId/videos { day, fileName, size } — an artist starts sending a raw video of her work
+// day (a day that has come) → { id, chunkBytes, offset: 0, … }
+export const startRawVideo = asyncHandler(async (req, res) => {
+  const { booking, day, file, folder, who } = await artistUploadDay(req, res, 'raw', 'Only the artists send raw videos of their works.');
+  const up = await openUpload(res, {
+    user: req.user, kind: 'raw', bookingId: booking._id, day, file, path: `${folder}/${rawVideoName({ day, who, stamp: hhmmss(), ext: file.ext })}`,
+  });
+  res.status(201).json(uploadView(up));
+});
+
+// @route POST /api/artist-portfolio/works/:bookingId/submission-video { day, fileName, size } — an artist starts sending her EDITED video
+// of a work day for the Creative Director (utils/portfolioSubmission.js) → the day's "Edited" folder; it goes on the work only when she
+// submits it with its raw clips (controllers/portfolioSubmissionController.js) → { id, chunkBytes, offset: 0, … }
+export const startSubmissionVideo = asyncHandler(async (req, res) => {
+  const { booking, day, file, folder, who } = await artistUploadDay(req, res, 'submission', 'Only the artists send their videos to the Creative Director.');
+  const up = await openUpload(res, {
+    user: req.user, kind: 'submission', bookingId: booking._id, day, file, path: `${folder}/Edited/Edit ${day} ${who} ${hhmmss()}.${file.ext}`,
+  });
+  res.status(201).json(uploadView(up));
+});
+
+// @route POST /api/artist-portfolio/manage/uploads { bookingId, day?, fileName, size, title?, outcome?, reasons?, note?, credits? } — the
+// Creative Director (admin) starts sending a finished photo / video of a work; outcome 'rejected' (with the reasons) keeps it out of the
+// gallery, for training. credits = who did which part (none = each person's guessed part, when it is put in the gallery).
+export const startEditedUpload = asyncHandler(async (req, res) => {
+  if (!mayManageGallery(req.user)) bad(res, 'Only the Creative Director or admin can add works to the gallery.', 403);
+  const work = await workFor(res, req.body?.bookingId);
+  const on = workDayFor(res, work, req.body?.day);
+  const outcome = cleanOutcome(req.body);
+  if (!outcome.ok) bad(res, outcome.message, outcome.status);
+  const credits = req.body?.credits == null ? null : await creditsFor(res, on, req.body.credits);
+  const file = cleanUploadFile('edited', req.body);
+  if (!file.ok) bad(res, file.message, file.status);
+  if (!dropboxEnabled()) bad(res, NO_DROPBOX, 409);
+  await roomForAnother(res, req.user);
+  // the work day's folder (the booking's first day for a whole-booking film) → its "Edited" folder
+  const folderDay = on.day || workDaysOf(work)[0] || todayIst();
+  const rec = await footageRecordFor(work, folderDay);
+  const folder = `${rec.folderPath || footageFolderPath(dropboxRoot(), work, folderDay)}/Edited`;
+  const up = await openUpload(res, {
+    user: req.user,
+    kind: 'edited',
+    bookingId: work._id,
+    day: on.day,
+    file: file.value,
+    path: `${folder}/${file.value.name}`,
+    extra: {
+      title: String(req.body?.title ?? '').trim().slice(0, 120),
+      ...outcome.value,
+      ...(credits ? { credits: credits.map((c) => ({ employeeId: new mongoose.Types.ObjectId(c.employeeId), part: c.part })) } : {}),
+    },
+  });
+  res.status(201).json(uploadView(up));
+});
+
+/** The upload in the address — only its own sender's. Runs BEFORE the piece is read, so nobody else can make the server take bytes. */
+export const ownUpload = asyncHandler(async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) bad(res, 'That upload was not found.', 404);
+  const up = await PortfolioUpload.findOne({ _id: req.params.id, userId: req.user._id }).lean();
+  if (!up) bad(res, 'That upload was not found.', 404);
+  req.upload = up;
+  next();
+});
+
+export const PIECE_LIMIT_BYTES = CHUNK_BYTES;
+
+// @route PUT /api/artist-portfolio/uploads/:id?offset=N (body: the piece's bytes) — the next piece; 409 { offset } = carry on from there
+export const putUploadPiece = asyncHandler(async (req, res) => {
+  const up = req.upload;
+  const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  const offset = Number(req.query.offset);
+  const refusal = pieceRefusal(up, { offset, length: bytes.length, firstBytes: bytes.subarray(0, 64) });
+  if (refusal) {
+    if (refusal.fatal) await PortfolioUpload.updateOne({ _id: up._id, state: 'open' }, { $set: { state: 'failed' } });
+    return res.status(refusal.status).json({ message: refusal.message, ...(refusal.offset !== undefined ? { offset: refusal.offset } : {}) });
+  }
+  try {
+    await appendUploadSession(up.sessionId, offset, bytes);
+  } catch (e) {
+    if (e instanceof DropboxProblem && e.code === 'offset' && Number.isSafeInteger(e.correctOffset)) {
+      // Dropbox has more (or less) than we thought: carry on from where it says
+      await PortfolioUpload.updateOne({ _id: up._id, state: 'open' }, { $set: { offset: e.correctOffset } });
+      return res.status(409).json({ message: 'That piece does not follow the last one.', offset: e.correctOffset });
+    }
+    if (e instanceof DropboxProblem && e.code === 'session') await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'failed' } });
+    dropboxFailed(res, e);
+  }
+  const saved = await PortfolioUpload.findOneAndUpdate({ _id: up._id, state: 'open', offset }, { $inc: { offset: bytes.length }, $set: { expiresAt: expiry() } }, { new: true }).lean();
+  if (!saved) {
+    const now = await PortfolioUpload.findById(up._id).select('offset').lean();
+    return res.status(409).json({ message: 'That piece does not follow the last one.', offset: now?.offset ?? 0 });
+  }
+  res.json(uploadView(saved));
+});
+
+// @route POST /api/artist-portfolio/uploads/:id/finish — every byte is in: saved in Dropbox, then a raw video → the day's folder is read
+// again (Marketing sees it); an edited file → in the gallery (or kept out as Rejected). → { kind, … }
+export const finishUpload = asyncHandler(async (req, res) => {
+  const refusal = finishRefusal(req.upload);
+  if (refusal) return res.status(refusal.status).json({ message: refusal.message, ...(refusal.offset !== undefined ? { offset: refusal.offset } : {}) });
+  // claimed once: a second tap finds it no longer open
+  const up = await PortfolioUpload.findOneAndUpdate({ _id: req.upload._id, state: 'open', offset: req.upload.size }, { $set: { state: 'finishing' } }, { new: true }).lean();
+  if (!up) bad(res, 'That file is being saved already.', 409);
+  let saved;
+  try {
+    saved = await finishUploadSession(up.sessionId, up.size, up.path);
+  } catch (e) {
+    const gone = e instanceof DropboxProblem && e.code === 'session';
+    await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: gone ? 'failed' : 'open' } });
+    dropboxFailed(res, e);
+  }
+  // an artist's story / profile photo (controllers/artistStoryController.js)
+  if (up.kind === 'story' || up.kind === 'profile') return finishStoryUpload(req, res, up, saved);
+  if (up.kind === 'raw') {
+    const booking = await Booking.findById(up.bookingId).select(PORTFOLIO_BOOKING_FIELDS).lean();
+    let synced = true;
+    try {
+      if (booking) await syncWorkFolder(booking, up.day, req.user);
+    } catch (e) {
+      // the video is saved; the folder is read again on the next "Check the upload"
+      synced = false;
+      console.warn('[portfolio-upload] folder not read again:', e?.message ?? e);
+    }
+    await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'done', savedPath: saved.path } });
+    return res.status(201).json({ kind: 'raw', uploadId: idOf(up), day: up.day, name: saved.name, size: saved.size, synced });
+  }
+  if (up.kind === 'submission') {
+    // an artist's edited video: shared now (the Creative Director plays it), put on the work when she submits it with its raw clips
+    let media;
+    try {
+      media = parseDropboxMedia(await sharedLinkFor(saved.path));
+    } catch (e) {
+      await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'failed', savedPath: saved.path } });
+      dropboxFailed(res, e);
+    }
+    if (media.error || media.mediaType !== 'video') {
+      await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'failed', savedPath: saved.path } });
+      bad(res, `The video is in Dropbox (${saved.path}) but could not be shared: ${media.error || 'not a video'}`, 502);
+    }
+    await PortfolioUpload.updateOne(
+      { _id: up._id },
+      { $set: { state: 'done', savedPath: saved.path, media: { link: media.link, fileUrl: media.fileUrl, fileName: media.fileName, mediaType: media.mediaType } } },
+    );
+    return res.status(201).json({ kind: 'submission', uploadId: idOf(up), day: up.day, name: saved.name, size: saved.size });
+  }
+  // an edited file: shared, then in the gallery like a pasted link
+  let item;
+  try {
+    item = parseDropboxMedia(await sharedLinkFor(saved.path));
+  } catch (e) {
+    await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'failed', savedPath: saved.path } });
+    dropboxFailed(res, e);
+  }
+  if (item.error) {
+    await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'failed', savedPath: saved.path } });
+    bad(res, `The file is in Dropbox (${saved.path}) but could not be added: ${item.error}`, 502);
+  }
+  const work = await workFor(res, up.bookingId);
+  const on = workDayFor(res, work, up.day);
+  const { added, skipped } = await addItemsToWork({
+    work, on, entries: [{ item, title: up.title }], outcome: { rejected: up.rejected, reasons: up.reasons, note: up.note }, user: req.user, origin: 'upload', dropboxPath: saved.path,
+    // who did which part, as picked when it started (people no longer on the work are dropped), else each person's guessed part
+    credits: up.credits?.length ? await creditsFor(res, on, up.credits.map((c) => ({ employeeId: String(c.employeeId), part: c.part ?? '' })), { alsoAllowed: up.credits.map((c) => c.employeeId) }) : null,
+  });
+  await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'done', savedPath: saved.path, itemId: added[0]?._id ?? null } });
+  res.status(201).json({ kind: 'edited', added: added.map(itemView), skipped });
+});
+
+// @route DELETE /api/artist-portfolio/uploads/:id — stop sending a file (what reached Dropbox is dropped with its session)
+export const cancelUpload = asyncHandler(async (req, res) => {
+  await PortfolioUpload.updateOne({ _id: req.upload._id, state: 'open' }, { $set: { state: 'cancelled' } });
+  res.json({ cancelled: true });
+});

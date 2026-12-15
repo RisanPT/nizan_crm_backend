@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  autoPick, buildState, driveBetween, fourthWorkWindows, fmtDuration, fmtTime, halfOf, normalizeSettings, planUnits, rankCandidates, rotationFrom, withAllocation, workUnits,
+  autoPick, buildState, driveBetween, fingerprintOf, fourthWorkWindows, jobsByEmployee, fmtDuration, fmtTime, halfOf, normalizeSettings, planUnits, rankCandidates, rotationFrom, withAllocation, workUnits,
 } from '../utils/artistAllocation.js';
 
 // places (pincode centres as the cache would hold them)
@@ -354,4 +354,191 @@ test('4TH WORK: one work past her slots a day — once she has it, no more extra
   assert.equal(c[0].tier, 'blocked');
   assert.match(c[0].reason, /already has a work past her slots that day/);
   assert.deepEqual(fourthWorkWindows({ nj: u.days[0], state: st, settings: {} }), []);
+});
+
+// ── the base rule (2026-12-01): the first work of her day goes to the nearest free team ──────────────────────────────────────────────
+
+test('fingerprint: a package is its name, its days and its first start', () => {
+  const b = booking({ pin: '673001', start: '08:00', end: '11:00', items: [{ service: 'Bridal' }] });
+  assert.equal(fingerprintOf(workUnits(b, ctx)[0]), `Bridal|${DAY}|08:00`);
+});
+
+test('base rule OFF (the default): the ranking is the one from before, and no distance is shown', () => {
+  const t = teams({ Sandra: { base: { lat: 11.2588, lng: 75.7804, precision: 'pincode' } } });
+  const u = unitOf(booking({ pin: '673001', start: '09:00', end: '11:00' }));
+  const off = rankCandidates({ unit: u, state: stateWith([], { teams: t }), settings: {} });
+  const before = rankCandidates({ unit: u, state: stateWith([], { teams: teams() }), settings: {} });
+  assert.deepEqual(off.map((c) => c.teamId), before.map((c) => c.teamId));
+  assert.equal(off[0].base, null);
+  assert.equal(off[0].reason, 'Starts a new route — next in rotation');
+});
+
+test('base rule ON: the nearest base band first, rotation between teams about as near; a base far away comes later', () => {
+  const near = { lat: 11.2588, lng: 75.7804, precision: 'pincode' }; // Calicut — the venue
+  const alsoNear = { lat: 11.1786, lng: 75.8418, precision: 'pincode' }; // Feroke, ~11 km
+  const far = { lat: 8.8932, lng: 76.6141, precision: 'pincode' }; // Kollam
+  const t = teams({ Nihala: { base: far }, Irfana: { base: far }, Sandra: { base: alsoNear }, Fidha: { base: near }, Anagha: {}, Nedha: { base: far } });
+  const u = unitOf(booking({ pin: '673001', start: '09:00', end: '11:00' }));
+  const ranked = rankCandidates({ unit: u, state: stateWith([], { teams: t }), settings: { baseLocation: 'on' } });
+  // Sandra (t3) and Fidha (t4) are both within 30 min: rotation order between them (Sandra first); the far bases after; no base last
+  assert.deepEqual(ranked.slice(0, 2).map((c) => c.teamName), ['Team Sandra', 'Team Fidha']);
+  assert.equal(ranked[ranked.length - 1].teamName, 'Team Anagha');
+  assert.equal(ranked[0].recommended, true);
+  assert.ok(ranked[0].base.known && ranked[0].base.near && ranked[0].base.km <= 15, JSON.stringify(ranked[0].base));
+  assert.match(ranked[0].reason, /^Starts a new route — \d+ km from her base$/);
+  // the rotation pointer past Sandra: Fidha (as near) goes first
+  const turned = rankCandidates({ unit: u, state: stateWith([], { teams: t, lastStartedTeamId: 't3' }), settings: { baseLocation: 'on' } });
+  assert.equal(turned[0].teamName, 'Team Fidha');
+});
+
+test('base rule ON: a near base makes a clean automatic pick; a far one (no preferred place) waits for CRM', () => {
+  const near = { lat: 11.1786, lng: 75.8418, precision: 'pincode' };
+  const far = { lat: 8.8932, lng: 76.6141, precision: 'pincode' };
+  const u = unitOf(booking({ pin: '673001', start: '09:00', end: '11:00' }));
+  const mk = (base) => teams(Object.fromEntries(NAMES6.map((n) => [n, { base }])));
+  const good = autoPick({ unit: u, candidates: rankCandidates({ unit: u, state: stateWith([], { teams: mk(near) }), settings: { baseLocation: 'on' } }) });
+  assert.equal(good.ok, true);
+  const bad = autoPick({ unit: u, candidates: rankCandidates({ unit: u, state: stateWith([], { teams: mk(far) }), settings: { baseLocation: 'on' } }) });
+  assert.equal(bad.ok, false);
+  assert.match(bad.reason, /preferred location or her base nearby/);
+  // a team that already works near the venue that day still continues her route — the base only decides FIRST works
+  const busy = booking({ pin: '673631', start: '06:00', end: '08:00', staff: [lead(6), asst(6)] });
+  const t = teams({ ...Object.fromEntries(NAMES6.map((n) => [n, { base: near }])), Nedha: { base: far } });
+  const cont = rankCandidates({ unit: u, state: stateWith([busy], { teams: t }), settings: { baseLocation: 'on' } });
+  assert.deepEqual([cont[0].teamName, cont[0].tier], ['Team Nedha', 'continue']);
+});
+
+// ── audit 2026-12-01, Phase 1 ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test('A1: a package left at the 9:00–10:00 default, or marked "time not fixed", is time NOT set — never auto-given', () => {
+  const b = booking({ pin: '673001', start: '09:00', end: '10:00', items: [{ service: 'Bridal', startTime: '09:00', endTime: '10:00' }] });
+  const u = unitOf(b);
+  assert.deepEqual([u.days[0].timeSet, u.days[0].end], [false, '12:00'], 'the default is not a 1-hour job');
+  assert.equal(autoPick({ unit: u, candidates: rankCandidates({ unit: u, state: stateWith([]), settings: {} }) }).ok, false);
+  // "not fixed" on a booking whose other package has a time: it does not take the booking's (earliest) time
+  const mixed = workUnits(booking({ pin: '673001', start: '11:00', end: '13:00', items: [{ service: 'Bridal', startTime: '11:00', endTime: '13:00' }, { service: 'Family', timeNotFixed: true }] }), ctx);
+  assert.deepEqual([mixed[0].days[0].timeSet, mixed[1].days[0].timeSet], [true, false]);
+  // a booking from before per-package times: its packages use the booking's real time
+  const legacy = workUnits(booking({ pin: '673001', start: '08:00', end: '11:00', items: [{ service: 'Bridal' }] }), ctx)[0];
+  assert.deepEqual([legacy.days[0].timeSet, legacy.days[0].start, legacy.days[0].end], [true, '08:00', '11:00']);
+});
+
+test('A2: a package with no artist does not borrow its sibling\'s; a booking from before per-package staff still uses its own', () => {
+  const b = booking({ pin: '673001', start: '08:00', end: '11:00', items: [{ service: 'Bride', assignedStaff: [lead(1)], startTime: '08:00', endTime: '11:00' }, { service: 'Reception', startTime: '17:00', endTime: '20:00' }] });
+  b.assignedStaff = [lead(1)]; // the booking-level merge
+  const [bride, reception] = workUnits(b, ctx);
+  assert.deepEqual([bride.staff.length, reception.staff.length], [1, 0]);
+  const old = booking({ pin: '673001', staff: [lead(2)], items: [{ service: 'Bride' }] });
+  assert.equal(workUnits(old, ctx)[0].staff[0].employeeId, 'L2');
+});
+
+test('A3: a venue placed by a map pin is never "5 minutes" from a job just because it was booked under the same pincode', () => {
+  const pinned = booking({ pin: '673001', start: '12:00', end: '14:00', mapUrl: 'https://www.google.com/maps/@8.8932,76.6141,17z' });
+  const busy = booking({ pin: '673001', start: '08:00', end: '10:00', staff: [lead(1), asst(1)] });
+  const c = rankCandidates({ unit: unitOf(pinned), state: stateWith([busy]), settings: {} });
+  const nihala = c.find((x) => x.teamName === 'Team Nihala');
+  assert.notEqual(nihala.tier, 'continue');
+  assert.equal(driveBetween({ ...PINS[673001], pincode: '673001', precision: 'pincode' }, { lat: 8.8932, lng: 76.6141, pincode: '673001', precision: 'pin' }).minutes > 60, true);
+});
+
+test('A4: one client\'s packages stay with the same artist — back to back at the venue is one stay, overlapping is one slot', () => {
+  const b = booking({ pin: '673001', start: '08:00', end: '12:00', items: [{ service: 'Bride', startTime: '08:00', endTime: '11:00', assignedStaff: [lead(1)] }, { service: 'Mother', startTime: '11:00', endTime: '12:00' }] });
+  const [bride, mother] = workUnits(b, ctx);
+  const s = { ...stateWith([]), jobs: jobsByEmployee([bride]) };
+  const c = rankCandidates({ unit: mother, state: s, settings: {} });
+  assert.deepEqual([c[0].teamName, c[0].tier, c[0].slots[0].needsSlot], ['Team Nihala', 'continue', false]);
+  assert.match(c[0].reason, /^Already with this client/);
+  assert.equal(autoPick({ unit: mother, candidates: c }).ok, true);
+  // planned together (the auto path): the second package follows the first, the rotation does not move to another team
+  const both = booking({ pin: '673001', start: '09:00', end: '11:00', items: [{ service: 'Bride', startTime: '09:00', endTime: '11:00' }, { service: 'Family', startTime: '09:30', endTime: '11:00' }] });
+  const { plan } = planUnits({ units: workUnits(both, ctx), state: stateWith([]), settings: {} });
+  assert.deepEqual(plan.map((p) => p.pick.teamName), ['Team Nihala', 'Team Nihala']);
+});
+
+test('A6: merging a client\'s packages does not depend on the order they were entered in', () => {
+  const mk = (order) => {
+    const it = { A: { service: 'A', startTime: '09:00', endTime: '11:00', assignedStaff: [lead(1)] }, B: { service: 'B', startTime: '09:30', endTime: '10:00', assignedStaff: [lead(1)] }, C: { service: 'C', startTime: '10:30', endTime: '11:30', assignedStaff: [lead(1)] } };
+    const jobs = jobsByEmployee(workUnits(booking({ pin: '673001', id: 'same', items: order.split('').map((k) => it[k]) }), ctx)).get('L1').get(DAY);
+    return jobs.map((j) => `${j.start}-${j.end}`).join(',');
+  };
+  assert.equal(mk('ABC'), '09:00-11:30');
+  assert.equal(mk('ACB'), mk('ABC'));
+  assert.equal(mk('CBA'), mk('ABC'));
+});
+
+test('A10: a base exactly at the travel limit ranks with the near ones, before a farther base earlier in the rotation', () => {
+  const venue = { ...PINS[673001], pincode: '673001', precision: 'pincode' };
+  const at = { lat: 11.2588 - 0.165, lng: 75.7804, precision: 'pincode' };
+  const farther = { lat: 11.2588 - 0.25, lng: 75.7804, precision: 'pincode' };
+  const limit = driveBetween(at, venue).minutes; // her base is EXACTLY the travel limit away
+  const fartherMin = driveBetween(farther, venue).minutes;
+  assert.ok(fartherMin > limit && fartherMin < 2 * limit, `${fartherMin} between ${limit} and ${2 * limit}`);
+  // Nihala (first in the rotation) is farther; Irfana is exactly at the limit — the old floor() put both in band 1 and Nihala won
+  const t = teams({ Nihala: { base: farther }, Irfana: { base: at } }).filter((x) => ['t1', 't2'].includes(x.id));
+  const u = unitOf(booking({ pin: '673001', start: '09:00', end: '11:00' }));
+  const c = rankCandidates({ unit: u, state: stateWith([], { teams: t }), settings: { baseLocation: 'on', travelLimitMin: limit } });
+  assert.deepEqual([c[0].teamName, c[0].base.near], ['Team Irfana', true]);
+  assert.equal(autoPick({ unit: u, candidates: c }).ok, true);
+});
+
+test('B2: a package\'s own link that can\'t be read never falls back to another venue\'s pin', () => {
+  const b = booking({ pin: '673001', start: '09:00', end: '11:00', mapUrl: 'https://www.google.com/maps/@11.2588,75.7804,17z', items: [{ service: 'Day 2', startTime: '09:00', endTime: '11:00', mapUrl: 'https://maps.app.goo.gl/NewVenue' }] });
+  const place = unitOf(b).days[0].place;
+  assert.equal(place.precision, 'pincode', 'the pincode centre, not the first venue\'s exact pin');
+});
+
+// ── 2026-12-02: automatic allocation stays inside the team's region ─────────────────────────────────────────────────────────────────
+
+const ctxR = { ...ctx, regionOfDistrict: (d) => ({ kkd: 'R_CLT', mlp: 'R_CLT', klm: 'R_SOUTH' })[d] ?? '' };
+const unitR = (b) => workUnits(b, ctxR)[0];
+
+test('region: a team of the venue\'s region ranks first and is given the work on its own — even without a preferred place', () => {
+  const t = teams({ Nihala: { regionId: 'R_SOUTH', regionName: 'South' }, Irfana: { regionId: 'R_CLT', regionName: 'Calicut' } });
+  const u = unitR(booking({ pin: '673001', start: '09:00', end: '11:00' }));
+  assert.equal(u.days[0].place.regionId, 'R_CLT');
+  const c = rankCandidates({ unit: u, state: stateWith([], { teams: t }), settings: {} });
+  assert.equal(c[0].teamName, 'Team Irfana', 'Nihala is first in the rotation but of another region');
+  assert.deepEqual([c[0].region.match, c.find((x) => x.teamName === 'Team Nihala').region.match], [2, 0]);
+  assert.match(c[0].reason, /free in the Calicut region/);
+  const ap = autoPick({ unit: u, candidates: c });
+  assert.deepEqual([ap.ok, ap.cand.teamName], [true, 'Team Irfana']);
+});
+
+test('region: no free team of the region → it waits for CRM, never sent to another region on its own', () => {
+  const t = teams({ Nihala: { regionId: 'R_SOUTH' }, Irfana: { regionId: 'R_SOUTH' }, Sandra: { regionId: 'R_SOUTH' }, Fidha: { regionId: 'R_SOUTH' }, Anagha: { regionId: 'R_SOUTH' }, Nedha: { regionId: 'R_SOUTH' } });
+  const u = unitR(booking({ pin: '673001', start: '09:00', end: '11:00' }));
+  const ap = autoPick({ unit: u, candidates: rankCandidates({ unit: u, state: stateWith([], { teams: t }), settings: {} }) });
+  assert.equal(ap.ok, false);
+  assert.match(ap.reason, /No artist team works in the region/);
+  // the region's only team is busy: the other region's team is not given it either
+  const t2 = teams({ Nihala: { regionId: 'R_CLT' }, Irfana: { regionId: 'R_SOUTH' } }).filter((x) => ['t1', 't2'].includes(x.id));
+  const busy = booking({ pin: '673001', start: '08:30', end: '12:00', staff: [lead(1)] });
+  const ap2 = autoPick({ unit: u, candidates: rankCandidates({ unit: u, state: stateWith([busy], { teams: t2 }), settings: {} }) });
+  assert.equal(ap2.ok, false);
+});
+
+test('region: where regions aren\'t set (team or venue), nothing changes', () => {
+  const u = unitR(booking({ pin: '673001', start: '09:00', end: '11:00' }));
+  const plain = rankCandidates({ unit: unitOf(booking({ pin: '673001', start: '09:00', end: '11:00' })), state: stateWith([]), settings: {} });
+  const regioned = rankCandidates({ unit: u, state: stateWith([]), settings: {} });
+  assert.deepEqual(regioned.map((c) => c.teamId), plain.map((c) => c.teamId));
+  assert.ok(regioned.every((c) => c.region.match === 1));
+});
+
+test('region: a pincode fixed in Geography decides the district and region — over the district the package was priced under', () => {
+  const ctxG = { ...ctxR, geographyDistrictOfPin: (p) => ({ 673001: 'kkd' })[p] ?? '' };
+  // a Calicut venue (673001) priced under Kollam by mistake
+  const b = { ...booking({ pin: '673001', start: '09:00', end: '11:00' }), districtId: 'klm' };
+  const place = workUnits(b, ctxG)[0].days[0].place;
+  assert.deepEqual([place.districtId, place.regionId, place.label], ['kkd', 'R_CLT', 'Calicut']);
+  const t = teams({ Nihala: { regionId: 'R_SOUTH', regionName: 'South' }, Irfana: { regionId: 'R_CLT', regionName: 'Calicut' } });
+  const u = workUnits(b, ctxG)[0];
+  const ap = autoPick({ unit: u, candidates: rankCandidates({ unit: u, state: stateWith([], { teams: t }), settings: {} }) });
+  assert.deepEqual([ap.ok, ap.cand.teamName], [true, 'Team Irfana']);
+  // a pincode NOT in Geography: the pricing district still decides, as before
+  const ctxNone = { ...ctxR, geographyDistrictOfPin: () => '' };
+  assert.equal(workUnits(b, ctxNone)[0].days[0].place.districtId, 'klm');
+  // a package priced for ANOTHER district (another venue) is not moved by the booking's pincode
+  const multi = { ...booking({ pin: '673001', start: '09:00', end: '11:00' }), bookingItems: [{ service: 'Reception', districtId: 'klm', selectedDates: [DAY], startTime: '17:00', endTime: '19:00' }] };
+  assert.equal(workUnits(multi, ctxG)[0].days[0].place.districtId, 'klm');
 });

@@ -21,6 +21,9 @@ const ALLOWED = {
   'models/Role.js': [1, 'the permission KEY called ceo (the CEO home), not a role'],
   'controllers/ceoDecisionController.js': [1, 'the permission KEY called ceo'],
   'controllers/employeeController.js': [1, 'org-tree: a designation text containing "ceo" is level 5'],
+  'models/CeoBooksSetting.js': [2, 'the CEO dashboard setup record\'s key (key: \'ceo\'), not a role'],
+  'services/ceoBooks.js': [2, 'the same setup record looked up by its key'],
+  'controllers/ceoBooksController.js': [1, 'the setup record\'s key, not a role (who may is isLeadership)'],
   // (controllers/recruitmentController.js left the list: its job-role hierarchy seed with a 'ceo' node was removed
   // 2026-11-24 — job roles are now HR-owned, see deploy/hrms-jobroles-2026-11-24.)
 };

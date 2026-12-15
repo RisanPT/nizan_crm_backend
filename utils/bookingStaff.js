@@ -71,6 +71,19 @@ export const summarizeAssignedStaff = (bookingItems = [], fallbackAssignedStaff 
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 
+/**
+ * The staff of package [item] of [booking]: its own. A package with none uses the booking's list ONLY when no package of the booking
+ * has staff of its own — bookings from before per-package staff kept the team on the booking. Otherwise the booking's list is the merge
+ * of all packages (summarizeAssignedStaff): borrowing it would put another package's artist on this one (audit 2026-12-01, A2).
+ */
+export const packageStaffOf = (booking, item) => {
+  const own = item?.assignedStaff ?? [];
+  if (own.length) return own;
+  const items = Array.isArray(booking?.bookingItems) ? booking.bookingItems : [];
+  if (items.some((i) => (i?.assignedStaff ?? []).length)) return [];
+  return booking?.assignedStaff ?? [];
+};
+
 /** The packages of a booking as allocation units: 'b' (a booking with no packages) or 'i:<index>' → its staff (normalized). */
 export const staffByUnit = (booking) => {
   const items = Array.isArray(booking?.bookingItems) ? booking.bookingItems : [];
@@ -80,9 +93,8 @@ export const staffByUnit = (booking) => {
     return out;
   }
   items.forEach((item, i) => {
-    const own = normalizeAssignedStaff(item?.assignedStaff ?? []);
-    // a package with no team of its own falls back to the booking's (older bookings kept staff on the booking only)
-    out.set(`i:${i}`, own.length ? own : normalizeAssignedStaff(booking?.assignedStaff ?? []));
+    // a package with no team of its own uses the booking's only on a booking from before per-package staff (packageStaffOf)
+    out.set(`i:${i}`, normalizeAssignedStaff(packageStaffOf(booking, item)));
   });
   return out;
 };

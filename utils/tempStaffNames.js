@@ -15,7 +15,8 @@
 
 export const DEAD_STATUSES = new Set(['cancelled', 'canceled', 'rejected', 'lost']);
 
-const ROLE_TOKENS = [
+// also read by utils/workParts.js (who did which part of a finished work)
+export const ROLE_TOKENS = [
   [/^(saree|sari|sarees|drap\w*)$/i, 'Saree draping'],
   [/^(makeup|mua)$/i, 'Makeup'],
   [/^(hair|hairstylist|hairdo)$/i, 'Hair'],

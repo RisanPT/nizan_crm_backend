@@ -3,7 +3,7 @@ import crypto from 'crypto';
 
 export const ENQUIRY_TYPES = ['booking', 'contact'];
 export const ENQUIRY_STATUSES = ['new', 'contacted', 'closed', 'spam'];
-export const WEBSITE_LEAD_SOURCE = 'Website';
+export const WEBSITE_LEAD_SOURCE = 'Profile Awareness'; // one of the four lead sources (2026-12-08); the form is known by createdByName 'Website'
 // A form sent faster than this after it was shown is almost certainly a bot.
 export const MIN_FILL_MS = 3000;
 

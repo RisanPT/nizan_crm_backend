@@ -10,6 +10,7 @@ import { CRM_HEAD_ROLE } from '../utils/crmAccess.js';
 // Booking.status is free text in mixed casing (and old imports carry spaces): NON_REVENUE_FILTER matches any casing / padding of a
 // cancelled, rejected, lost or draft booking.
 import { NON_REVENUE_FILTER, reEngagementCutoff, reEngagementList } from '../utils/reEngagement.js';
+import { inferCulture } from '../utils/bookingCulture.js';
 
 // Marketing intelligence is read by the marketing team + full-access managers.
 const READ_ROLES = ['admin', 'manager', 'marketing_admin', 'crm', CRM_HEAD_ROLE, ...LEADERSHIP_ROLES]; // + leadership: read-only, enforced in middleware/ceoGuard.js
@@ -22,32 +23,8 @@ const CALENDAR_READ_ROLES = [...READ_ROLES, 'sales', 'sales_manager', 'regional_
 const canReadCalendar = (u) =>
   CALENDAR_READ_ROLES.includes(u?.role) || u?.isDepartmentHead === true;
 
-// Keyword inference for the Culture segment, used ONLY when Booking.culture is
-// blank (read-time, non-destructive — the manual field always wins). Reads what
-// was actually booked: package/service name, event slot, and add-on names.
-// Tune these patterns to match the studio's real naming (see
-// scripts/discover-culture-signals.js for the actual values).
-const CULTURE_HINTS = {
-  Hindu: /hindu|muhurt|kalyan|mangal|saptapadi|pooja|brahmin|nair|ezhava|thali/i,
-  Muslim: /muslim|nikah|nikkah|walima|mappila|islam|mehendi|henna/i,
-  Christian: /christ|church|white wedding|nasrani|marthoma|catholic|syrian|jacobite/i,
-};
-const inferCulture = (b) => {
-  const blob = [
-    b.service,
-    b.eventSlot,
-    ...((b.addons || []).map((a) => a.service)),
-    ...((b.bookingItems || []).flatMap((it) => [
-      it.service,
-      it.eventSlot,
-      ...((it.addons || []).map((a) => a.service)),
-    ])),
-  ].join(' ');
-  for (const [k, re] of Object.entries(CULTURE_HINTS)) {
-    if (re.test(blob)) return k;
-  }
-  return '';
-};
+// Keyword inference for the Culture segment, used ONLY when Booking.culture is blank (read-time, non-destructive — the manual field
+// always wins): utils/bookingCulture.js (shared with campaign targeting).
 const isLiveBooking = (b) => {
   const s = String(b.status || '').toLowerCase();
   return s !== 'completed' && s !== 'cancelled' && s !== 'canceled' &&

@@ -21,7 +21,8 @@ export const protect = async (req, res, next) => {
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     // Client-app tokens (typ:'client') must never satisfy a staff route.
-    if (decoded.typ === 'client') {
+    // Bot tokens (typ:'bot', utils/botAuth.js) are for /api/bot only.
+    if (decoded.typ === 'client' || decoded.typ === 'bot') {
       return res.status(401).json({ message: 'Not authorized' });
     }
     const user = await User.findById(decoded.id).select('-password');

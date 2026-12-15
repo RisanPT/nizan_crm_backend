@@ -56,9 +56,13 @@ test('sources: the CRM canonical values, legacy spellings, and what is an ad', (
   assert.equal(k('Website'), 'website');
   assert.equal(k('Website form'), 'website');
   assert.equal(k('web site enquiry'), 'website');
-  assert.equal(L.sourceLabelOf('website'), 'Website');
-  assert.equal(L.sourceLabelOf('ig_kerala'), 'Instagram (Kerala)');
-  assert.equal(L.sourceLabelOf('nope'), 'Other');
+  // reports name a source by its group — the four lead sources (2026-12-08)
+  assert.equal(L.sourceLabelOf('website'), 'Profile Awareness');
+  assert.equal(L.sourceLabelOf('ig_kerala'), 'Instagram');
+  assert.equal(L.sourceLabelOf('meta_ads'), 'Meta Ad');
+  assert.equal(L.sourceLabelOf('nope'), 'Profile Awareness');
+  assert.equal(k('Profile Awareness'), 'profile_awareness');
+  assert.equal(k('Meta Ad'), 'meta_ads');
   assert.equal(L.isOrganicInstagram('IG Leads — Main Page'), true);
   assert.equal(L.isOrganicInstagram('Paid Ads Leads'), false);
 });

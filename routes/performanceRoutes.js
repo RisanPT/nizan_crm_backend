@@ -4,6 +4,8 @@ import {
   getEmployeeEvaluations,
   upsertEvaluation,
   deleteEvaluation,
+  getEmergencyHint,
+  getPortfolioHint,
 } from '../controllers/performanceController.js';
 import { protect, attachRolePermissions } from '../middleware/authMiddleware.js';
 
@@ -14,6 +16,8 @@ router.use(protect, attachRolePermissions);
 
 router.route('/').get(getEvaluations).post(upsertEvaluation);
 router.get('/employee/:employeeId', getEmployeeEvaluations);
+router.get('/emergency-hint', getEmergencyHint);
+router.get('/portfolio-hint', getPortfolioHint); // her videos to the Creative Director that month
 router.delete('/:id', deleteEvaluation);
 
 export default router;

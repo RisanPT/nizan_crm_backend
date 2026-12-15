@@ -1540,4 +1540,8 @@ export {
   // Reused by the Month-End Review aggregation so its figures match these reports.
   accountMovements,
   round2,
+  // Reused by the CEO dashboard (services/ceoBooks.js), so its receivables and payables are these reports' own.
+  receivableItems,
+  payableItems,
+  buildAging,
 };

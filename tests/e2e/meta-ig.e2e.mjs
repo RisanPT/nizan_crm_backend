@@ -36,6 +36,7 @@ const ContentItem = await imp('models/ContentItem.js');
 const SocialAccount = await imp('models/SocialAccount.js');
 const MetaIgSync = await imp('models/MetaIgSync.js');
 const { _setMetaFetch } = await import(new URL('services/metaGraph.js', root));
+const { _setAnswerWait } = await import(new URL('utils/answerSoon.js', root));
 const { igAutoSyncTick } = await import(new URL('services/metaIgSync.js', root));
 const { istDayOf } = await import(new URL('utils/metaIg.js', root));
 const { sanitizeErrorResponses, errorHandler } = await import(new URL('middleware/errorMiddleware.js', root));
@@ -75,7 +76,8 @@ const MEDIA = {
 };
 const PROFILES = { [MAIN]: { id: MAIN, username: 'teamn.makeovers', followers_count: 15230, media_count: 400 }, [KERALA]: { id: KERALA, username: 'teamn.kerala', followers_count: 4100, media_count: 120 } };
 let bump = 0;
-let refuse = null; // 'token' | 'right' — on the next insights / profile calls
+let refuse = null; // 'token' | 'right' | 'insights-right' — on the next insights / profile calls
+const gapIds = new Set(); // posts whose insights Meta refuses outright (both reads)
 const calls = [];
 _setMetaFetch(async (url) => {
   const u = new URL(url);
@@ -102,6 +104,8 @@ _setMetaFetch(async (url) => {
   }
   if (edge === 'insights') {
     if (refuse === 'token') return json(400, { error: { code: 190, error_subcode: 463, message: 'Session has expired' } });
+    if (refuse === 'insights-right') return json(400, { error: { code: 10, message: '(#10) Application does not have permission for this action' } });
+    if (gapIds.has(id)) return json(400, { error: { code: 100, message: 'Unsupported request' } });
     const metric = u.searchParams.get('metric');
     if (id === '9008') return json(400, { error: { code: 100, message: 'Unsupported request' } });
     if (id === '9005' && metric !== 'reach,saved') return json(400, { error: { code: 100, message: '(#100) metric[1] must be one of the following values: reach, saved' } });
@@ -314,6 +318,53 @@ await check('a refused token part-way writes nothing and says why; a missing rig
   PROFILES[MAIN].followers_count = 15230;
 });
 
+await check('insights refused for the account (instagram_manage_insights not granted): the run stops and says so — no post gets zeros', async () => {
+  const before = (await post(P1)).metrics;
+  refuse = 'insights-right';
+  try {
+    const r = await call('/meta/ig/sync', { token: member.token, method: 'POST', body: { days: 30 } });
+    assert.deepEqual([r.body.run.ok, r.body.run.problemCode], [false, 'permission']);
+    assert.match(r.body.run.problem, /instagram_manage_insights/);
+    assert.deepEqual((await post(P1)).metrics.reach, before.reach, 'nothing written');
+  } finally {
+    refuse = null;
+  }
+});
+
+await check('one post\'s insights refused (a gap): its stored figures stay — only what Meta gave (likes, comments) is written', async () => {
+  const before = (await post(P1)).metrics;
+  assert.ok(before.reach > 0);
+  gapIds.add('9001');
+  try {
+    const r = await call('/meta/ig/sync', { token: member.token, method: 'POST', body: { days: 30 } });
+    assert.equal(r.body.run.ok, true, r.body.run.problem);
+    const m = (await post(P1)).metrics;
+    assert.deepEqual([m.reach, m.views, m.saves, m.shares], [before.reach, before.views, before.saves, before.shares], 'never a 0 over a real figure');
+    assert.deepEqual([m.likes, m.comments], [120, 9], 'the post\'s own counts');
+  } finally {
+    gapIds.delete('9001');
+  }
+});
+
+await check('a long sync answers "still syncing" and goes on; the status shows it running, then its run', async () => {
+  _setAnswerWait(0);
+  try {
+    const r = await call('/meta/ig/sync', { token: member.token, method: 'POST', body: { days: 30 } });
+    assert.equal(r.status, 202, r.text);
+    assert.equal(r.body.running, true);
+    let s;
+    for (let i = 0; i < 50; i += 1) {
+      s = await call('/meta/ig/status', { token: member.token });
+      if (!s.body.running) break;
+      await new Promise((ok) => setTimeout(ok, 100));
+    }
+    assert.equal(s.body.running, false);
+    assert.equal(s.body.lastRun.ok, true);
+  } finally {
+    _setAnswerWait(25_000);
+  }
+});
+
 await check('one run at a time; the automatic run when due — switched only by a manager', async () => {
   await MetaIgSync.updateOne({ key: 'ig' }, { $set: { running: true, runningSince: new Date() } });
   assert.equal((await call('/meta/ig/sync', { token: member.token, method: 'POST', body: { days: 7 } })).status, 409);
@@ -341,6 +392,27 @@ await check('add all; the status: accounts with names and followers, synced post
   for (const secret of [SECRET, TOKEN]) assert.equal(s.text.includes(secret), false);
   assert.equal((await call('/meta/ig/status', { token: artist.token })).status, 403);
   assert.equal((await call('/meta/ig/sync', { method: 'POST', body: { days: 7 } })).status, 401);
+});
+
+await check('one post, two ways of linking it: a link typed /reels/ with the account name matches Meta\'s /reel/; "add" links a post already carrying the link instead of making a copy', async () => {
+  MEDIA[MAIN].splice(1, 0,
+    { id: '9020', media_product_type: 'REELS', media_type: 'VIDEO', caption: 'Typed another way', permalink: 'https://www.instagram.com/reel/CODE20/', timestamp: iso(at(4 * D)), like_count: 5, comments_count: 0 },
+    { id: '9021', media_product_type: 'FEED', media_type: 'IMAGE', caption: 'Planned after', permalink: 'https://www.instagram.com/p/CODE21/', timestamp: iso(at(4 * D)), like_count: 6, comments_count: 0 },
+  );
+  const typed = await plan({ title: 'Typed reel', scheduledDate: at(20 * D), permalink: 'https://www.instagram.com/teamn.makeovers/reels/CODE20?igsh=z' });
+  const r = await call('/meta/ig/sync', { token: member.token, method: 'POST', body: { days: 30 } });
+  assert.equal(r.body.run.ok, true, r.body.run.problem);
+  assert.equal((await post(typed)).igMediaId, '9020', 'by the post\'s code');
+  const s = await call('/meta/ig/status', { token: member.token });
+  assert.deepEqual(s.body.unmatched.map((u) => u.mediaId), ['9021']);
+  const later = await plan({ title: 'Typed after the sync', contentType: 'post', scheduledDate: at(25 * D), permalink: 'https://instagram.com/reel/CODE21' });
+  const count = await ContentItem.countDocuments();
+  const a = await call('/meta/ig/unmatched/9021/add', { token: member.token, method: 'POST' });
+  assert.equal(a.status, 200, a.text);
+  assert.equal(await ContentItem.countDocuments(), count, 'no second copy');
+  const p = await post(later);
+  assert.deepEqual([p.igMediaId, p.status, p.metricsSource], ['9021', 'published', 'instagram']);
+  assert.ok(p.metrics.reach > 0, 'with its figures');
 });
 
 server.close();

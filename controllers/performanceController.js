@@ -2,6 +2,9 @@ import PerformanceEvaluation, { PILLARS } from '../models/PerformanceEvaluation.
 import Employee from '../models/Employee.js';
 import { getHrScope, canManageEmployee } from '../utils/hrDeptScope.js';
 import { isLeadership } from '../utils/leadership.js';
+import mongoose from 'mongoose';
+import { buildCoverReport } from '../services/leaveCover.js';
+import { videoScorecardOf } from '../services/videoScorecard.js';
 
 // Permission key granting company-wide evaluation rights (the HR dept head and
 // 'staff'-module roles are company-wide too, see utils/hrDeptScope.js).
@@ -82,6 +85,58 @@ export const getEmployeeEvaluations = async (req, res) => {
     res.json(evaluations);
   } catch (error) {
     res.status(500).json({ message: error.message });
+  }
+};
+
+// @route GET /api/performance/emergency-hint?employeeId=&month=&year= — her emergency leaves that month (the
+// 5-Pillar hint for Commitment / Responsibility): { month, year, leaves, days, lopDays, works, covered, handled,
+// missed, open } — all zero when she had none. Whoever may evaluate her may read it.
+export const getEmergencyHint = async (req, res) => {
+  try {
+    const month = Number(req.query.month);
+    const year = Number(req.query.year);
+    if (!(month >= 1 && month <= 12) || !(year >= 2000 && year <= 2100)) {
+      return res.status(400).json({ message: 'Choose the month.' });
+    }
+    if (!mongoose.isValidObjectId(req.query.employeeId)) return res.status(400).json({ message: 'Employee not found' });
+    const employee = await Employee.findById(req.query.employeeId).select('_id');
+    if (!employee) return res.status(404).json({ message: 'Employee not found' });
+    if (!(await canEvaluate(req, employee._id))) {
+      return res.status(403).json({ message: 'Not authorized to view this employee' });
+    }
+    const mm = String(month).padStart(2, '0');
+    const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const r = await buildCoverReport({ from: `${year}-${mm}-01`, to: `${year}-${mm}-${String(last).padStart(2, '0')}`, employeeId: String(employee._id) });
+    const row = r.artists[0] ?? {};
+    const pick = (k) => Number(row[k]) || 0;
+    res.json({ month, year, ...Object.fromEntries(['leaves', 'days', 'lopDays', 'payPending', 'works', 'covered', 'handled', 'missed', 'open'].map((k) => [k, pick(k)])) });
+  } catch (error) {
+    res.status(error?.status ?? 500).json({ message: error.message });
+  }
+};
+
+// @route GET /api/performance/portfolio-hint?employeeId=&month=&year= — her videos to the Creative Director for that month's works (the
+// 5-Pillar hint for Responsibility / Commitment): { month, year, sent, decided, approved, firstTime, firstTimePct, avgVersions,
+// avgHandInDays, slowest, waiting, withArtist } — all zero when she sent none (services/videoScorecard.js). Whoever may evaluate her.
+export const getPortfolioHint = async (req, res) => {
+  try {
+    const month = Number(req.query.month);
+    const year = Number(req.query.year);
+    if (!(month >= 1 && month <= 12) || !(year >= 2000 && year <= 2100)) {
+      return res.status(400).json({ message: 'Choose the month.' });
+    }
+    if (!mongoose.isValidObjectId(req.query.employeeId)) return res.status(400).json({ message: 'Employee not found' });
+    const employee = await Employee.findById(req.query.employeeId).select('_id');
+    if (!employee) return res.status(404).json({ message: 'Employee not found' });
+    if (!(await canEvaluate(req, employee._id))) {
+      return res.status(403).json({ message: 'Not authorized to view this employee' });
+    }
+    const mm = String(month).padStart(2, '0');
+    const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const card = await videoScorecardOf(String(employee._id), `${year}-${mm}-01`, `${year}-${mm}-${String(last).padStart(2, '0')}`);
+    res.json({ month, year, ...card });
+  } catch (error) {
+    res.status(error?.status ?? 500).json({ message: error.message });
   }
 };
 

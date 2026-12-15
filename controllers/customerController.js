@@ -1,5 +1,6 @@
 import Customer from '../models/Customer.js';
 import Booking from '../models/Booking.js';
+import { geoInputsChanged, geographyOf } from '../services/geographySnapshot.js';
 
 const _last10 = (v) => String(v ?? '').replace(/\D/g, '').slice(-10);
 
@@ -314,12 +315,15 @@ export const createCustomer = async (req, res) => {
       return res.status(400).json({ message: 'Customer already exists' });
     }
 
+    // where she is — worked out on the server from the pincode / address (services/geographySnapshot.js)
+    const geo = await geographyOf({ pincode, address });
     const customer = await Customer.create({
       name,
       email: email || `${phone}@placeholder.local`,
       phone,
       address,
       pincode,
+      ...(geo ? { geo } : {}),
       company,
       eventDate,
       status,
@@ -344,8 +348,12 @@ export const updateCustomer = async (req, res) => {
     customer.name = name ?? customer.name;
     customer.email = email ?? customer.email;
     customer.phone = phone ?? customer.phone;
+    const placeBefore = { pincode: customer.pincode, address: customer.address };
     customer.address = address ?? customer.address;
     customer.pincode = pincode ?? customer.pincode;
+    if (geoInputsChanged(placeBefore, { pincode: customer.pincode, address: customer.address })) {
+      customer.geo = (await geographyOf({ pincode: customer.pincode, address: customer.address })) ?? undefined;
+    }
     customer.company = company ?? customer.company;
     customer.eventDate = eventDate ?? customer.eventDate;
     customer.status = status ?? customer.status;

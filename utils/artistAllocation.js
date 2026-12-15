@@ -19,6 +19,7 @@ import { _coordsIn } from './mapLink.js';
 import { driveMinutes } from './fleetAvailability.js';
 import { istDayKey } from './istDate.js';
 import { slotHalf } from './slots.js';
+import { packageStaffOf } from './bookingStaff.js';
 
 // ── settings ─────────────────────────────────────────────────────────────────
 
@@ -31,6 +32,7 @@ export const ALLOCATION_DEFAULTS = {
   eveningAssumedStart: '16:00', // a job with no start time whose event reads as evening
   extrasPerDay: 2, // EXTRA slots a day, company-wide (bookings 19 and 20)
   extraWhen: 'half_full', // 'half_full': once every team's slots in that half are full; 'day_full': once every slot of the day is
+  baseLocation: 'off', // 'on': the first work of a team's day goes to the nearest free team (from her BASE — home or studio)
 };
 
 const HHMM = /^([01]?\d|2[0-3]):([0-5]\d)$/;
@@ -54,6 +56,7 @@ export const normalizeSettings = (raw = {}) => ({
   eveningAssumedStart: cleanHHMM(raw.eveningAssumedStart) || ALLOCATION_DEFAULTS.eveningAssumedStart,
   extrasPerDay: clampInt(raw.extrasPerDay, 0, 10, ALLOCATION_DEFAULTS.extrasPerDay),
   extraWhen: raw.extraWhen === 'day_full' ? 'day_full' : 'half_full',
+  baseLocation: raw.baseLocation === 'on' ? 'on' : 'off',
 });
 
 // ── time ─────────────────────────────────────────────────────────────────────
@@ -121,17 +124,24 @@ const dateMapOf = (b, day) => {
 /**
  * Where a package is on a day: { lat, lng, precision: 'pin' | 'pincode' | 'unknown', label, districtId, pincode }.
  * A map pin (the package's, the day's, the booking's) first; else the booking's pincode (when the package is in the booking's
- * district); else unknown. [ctx]: { coordsOfPin(pin) → {lat,lng}|null, districtOfPin(pin) → id|'', districtName(id) → '' }.
+ * district); else unknown. [ctx]: { coordsOfPin(pin) → {lat,lng}|null, districtOfPin(pin) → id|'', geographyDistrictOfPin(pin) → id|'',
+ * districtName(id) → '', regionOfDistrict(id) → id|'' }.
+ * Its DISTRICT (and so its region): the venue pincode's district as fixed in Geography (our pincode list) when the pincode is there —
+ * over the pricing district the package was priced under (2026-12-02); else the package's / booking's district; else the pincode's
+ * district worked out from the map or India Post.
  */
 export const placeOf = (booking, item, day, ctx = {}) => {
   const bookingDistrict = idOf(booking?.districtId);
   const districtId = idOf(item?.districtId) || bookingDistrict;
   const sameArea = !idOf(item?.districtId) || idOf(item?.districtId) === bookingDistrict;
   const pincode = sameArea ? pinOf(booking) : '';
-  const district = districtId || (pincode ? (ctx.districtOfPin?.(pincode) ?? '') : '');
+  const fixed = pincode ? (ctx.geographyDistrictOfPin?.(pincode) ?? '') : '';
+  const district = fixed || districtId || (pincode ? (ctx.districtOfPin?.(pincode) ?? '') : '');
   const label = ctx.districtName?.(district) || (sameArea ? String(booking?.district || booking?.region || '').trim() : '') || (pincode ? `PIN ${pincode}` : 'the venue');
-  const base = { districtId: district, pincode, label };
-  const pins = [item?.mapUrl, sameArea ? dateMapOf(booking, day) || booking?.mapUrl : ''];
+  const base = { districtId: district, regionId: district ? ctx.regionOfDistrict?.(district) ?? '' : '', pincode, label };
+  // a package with its own link is placed by it alone: when that link can't be read (a short link not resolved yet), it falls back to
+  // the pincode — never to the booking's / the day's pin, which may be another venue (audit B2)
+  const pins = String(item?.mapUrl ?? '').trim() ? [item.mapUrl] : [sameArea ? dateMapOf(booking, day) || booking?.mapUrl : ''];
   for (const link of pins) {
     const c = link ? _coordsIn(link) : null;
     if (c && Number.isFinite(c.lat) && Number.isFinite(c.lng)) return { ...base, lat: c.lat, lng: c.lng, precision: 'pin' };
@@ -141,9 +151,12 @@ export const placeOf = (booking, item, day, ctx = {}) => {
   return { ...base, lat: null, lng: null, precision: 'unknown' };
 };
 
-/** The drive between two places: { minutes, km, known, approx }. Same pincode = a short hop. */
+/**
+ * The drive between two places: { minutes, km, known, approx }. Same pincode = a short hop — only when NEITHER side is placed by a
+ * map pin: a pinned venue may be far from the pincode it was booked under (a Kollam pin on a Calicut pincode is not 5 minutes away).
+ */
 export const driveBetween = (a, b) => {
-  if (a?.pincode && a.pincode === b?.pincode && (a.precision !== 'pin' || b.precision !== 'pin')) return { minutes: 5, km: 2, known: true, approx: true };
+  if (a?.pincode && a.pincode === b?.pincode && a.precision !== 'pin' && b?.precision !== 'pin') return { minutes: 5, km: 2, known: true, approx: true };
   const d = driveMinutes(a?.precision === 'unknown' ? null : a, b?.precision === 'unknown' ? null : b);
   if (!d.known) return { minutes: null, km: null, known: false, approx: false };
   return { minutes: Math.max(1, Math.round(d.minutes)), km: Math.max(1, Math.round(d.km)), known: true, approx: a?.precision !== 'pin' || b?.precision !== 'pin' };
@@ -169,15 +182,26 @@ export const workUnits = (booking, ctx = {}, settingsRaw = {}) => {
   const placeholder = !baseStart || (baseStart === '09:00' && baseEnd === '10:00');
   const items = Array.isArray(booking?.bookingItems) ? booking.bookingItems : [];
   const brief = { bookingId: idOf(booking?._id), bookingNumber: String(booking?.bookingNumber ?? ''), customerName: String(booking?.customerName ?? '') };
+  // A package's own times win. Its untouched default 09:00–10:00 (Add Booking writes it on every line) or a "time not fixed yet" mark
+  // means "time not set" — and then it does NOT take the booking's times (those are only the earliest / latest of the packages). A
+  // package with no times at all (bookings from before per-package times) still uses the booking's (audit A1).
+  const ownTimes = (item) => {
+    const s0 = cleanHHMM(item?.startTime);
+    const e0 = cleanHHMM(item?.endTime);
+    if (s0 && !(s0 === '09:00' && e0 === '10:00')) return { s0, e0, inherit: false };
+    return { s0: '', e0: '', inherit: !s0 && item?.timeNotFixed !== true };
+  };
 
   const dayOf = (item, day) => {
-    const ownStart = cleanHHMM(item?.startTime);
-    const ownEnd = cleanHHMM(item?.endTime);
-    const timeSet = !!ownStart || !placeholder;
+    const own = item ? ownTimes(item) : { s0: '', e0: '', inherit: true };
+    const ownStart = own.s0;
+    const ownEnd = own.e0;
+    const useBooking = !ownStart && own.inherit && !placeholder; // the booking's times stand for this package
+    const timeSet = !!ownStart || useBooking;
     const eventSlot = String(item?.eventSlot || booking?.eventSlot || '');
-    let start = ownStart || (placeholder ? '' : baseStart);
+    let start = ownStart || (useBooking ? baseStart : '');
     if (!start) start = slotHalf(eventSlot.split('|')[0]) === 'evening' ? st.eveningAssumedStart : '09:00';
-    let end = ownEnd || (ownStart || placeholder ? '' : baseEnd);
+    let end = ownEnd || (useBooking ? baseEnd : '');
     let startMin = toMin(start);
     let endMin = toMin(end);
     if (endMin == null || endMin <= startMin) endMin = Math.min(24 * 60 - 1, startMin + st.defaultJobMin);
@@ -190,9 +214,23 @@ export const workUnits = (booking, ctx = {}, settingsRaw = {}) => {
   }
   return items.map((item, i) => {
     const own = daysIn(item?.selectedDates);
-    const staff = (item?.assignedStaff ?? []).length ? item.assignedStaff : booking?.assignedStaff ?? [];
+    // its own team; the booking's only on a booking from before per-package staff — never a sibling package's artist (audit A2)
+    const staff = packageStaffOf(booking, item);
     return { ...brief, unitKey: `i:${i}`, itemIndex: i, label: String(item?.service || item?.packageName || `Package ${i + 1}`), eventSlot: String(item?.eventSlot ?? ''), staff, days: (own.length ? own : days0).map((d) => dayOf(item, d)) };
   });
+};
+
+/**
+ * A package's identity beyond its index: its name, its days and its first start — "Bridal|2026-12-12|09:00". A package chosen on the
+ * unsaved booking is matched to the saved one by it (and an allocation row notices a re-ordered package).
+ */
+export const fingerprintOf = (unit) => `${unit?.label ?? ''}|${(unit?.days ?? []).map((d) => d.day).join(',')}|${unit?.days?.[0]?.start ?? ''}`;
+
+/** A team's base (home or studio) as a place, or null when it has none placed. */
+export const basePlaceOf = (team) => {
+  const b = team?.base;
+  if (!b || typeof b.lat !== 'number' || typeof b.lng !== 'number' || !Number.isFinite(b.lat) || !Number.isFinite(b.lng)) return null;
+  return { lat: b.lat, lng: b.lng, precision: b.precision === 'pin' ? 'pin' : 'pincode', pincode: String(b.pincode ?? ''), label: 'her base', districtId: '' };
 };
 
 // ── who is out where: the jobs of each person ────────────────────────────────
@@ -202,13 +240,23 @@ export const ALLOCATION_EXCLUDED = new Set(['cancelled', 'canceled', 'rejected',
 export const isAllocatable = (b) => !ALLOCATION_EXCLUDED.has(String(b?.status ?? '').trim().toLowerCase());
 
 const overlaps = (a, b) => a.startMin < b.endMin && b.startMin < a.endMin;
+/** The gap between two jobs in minutes (0 when they overlap or touch). */
+const gapBetween = (a, b) => Math.max(0, Math.max(a.startMin, b.startMin) - Math.min(a.endMin, b.endMin));
+/** Two jobs of the same booking are one stay with the client: overlapping, or back to back at the same venue (gap ≤ [joinGapMin]). */
+const sameClientJob = (a, b, joinGapMin) => {
+  if (overlaps(a, b)) return true;
+  if (gapBetween(a, b) > joinGapMin) return false;
+  const d = driveBetween(a.place, b.place);
+  const samePlace = d.known ? d.minutes <= 10 : (a.place?.label ?? '') === (b.place?.label ?? '');
+  return samePlace;
+};
 
 /**
  * Every person's jobs per day from [units] (of OTHER bookings): Map(employeeId → Map(day → [job])). A job is { bookingId,
  * bookingNumber, customerName, unitKey, day, start, end, startMin, endMin, half, place, holdsSlot } — holdsSlot when she is its LEAD.
  * Overlapping jobs of the same booking for the same person are one job (the bride and her family made up together: one slot).
  */
-export const jobsByEmployee = (units) => {
+export const jobsByEmployee = (units, { joinGapMin = ALLOCATION_DEFAULTS.readyBufferMin } = {}) => {
   const out = new Map();
   for (const u of units) {
     for (const d of u.days) {
@@ -218,20 +266,30 @@ export const jobsByEmployee = (units) => {
         if (!out.has(id)) out.set(id, new Map());
         const byDay = out.get(id);
         if (!byDay.has(d.day)) byDay.set(d.day, []);
-        const list = byDay.get(d.day);
-        const job = { bookingId: u.bookingId, bookingNumber: u.bookingNumber, customerName: u.customerName, unitKey: u.unitKey, day: d.day, start: d.start, end: d.end, startMin: d.startMin, endMin: d.endMin, half: d.half, place: d.place, holdsSlot: s.roleType === 'lead' };
-        const same = list.find((j) => j.bookingId === job.bookingId && overlaps(j, job));
+        byDay.get(d.day).push({ bookingId: u.bookingId, bookingNumber: u.bookingNumber, customerName: u.customerName, unitKey: u.unitKey, service: u.label, day: d.day, start: d.start, end: d.end, startMin: d.startMin, endMin: d.endMin, half: d.half, place: d.place, timeSet: d.timeSet !== false, holdsSlot: s.roleType === 'lead' });
+      }
+    }
+  }
+  // one client's packages she works back to back are ONE job (one slot): sorted first, so the result never depends on the order the
+  // packages were entered in (audit A6)
+  for (const byDay of out.values()) {
+    for (const [day, list] of byDay) {
+      list.sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+      const merged = [];
+      for (const job of list) {
+        const same = merged.find((j) => j.bookingId === job.bookingId && sameClientJob(j, job, joinGapMin));
         if (same) {
           same.startMin = Math.min(same.startMin, job.startMin);
           same.endMin = Math.max(same.endMin, job.endMin);
           same.start = fromMin(same.startMin);
           same.end = fromMin(same.endMin);
           same.holdsSlot = same.holdsSlot || job.holdsSlot;
-        } else list.push(job);
+          same.timeSet = same.timeSet && job.timeSet;
+        } else merged.push({ ...job });
       }
+      byDay.set(day, merged.sort((a, b) => a.startMin - b.startMin));
     }
   }
-  for (const byDay of out.values()) for (const list of byDay.values()) list.sort((a, b) => a.startMin - b.startMin);
   return out;
 };
 
@@ -272,8 +330,9 @@ export const evaluateTeamDay = ({ team, unit, nj, state, settings }) => {
   }
 
   const all = state.jobs?.get(leadId)?.get(nj.day) ?? [];
-  // her jobs of THIS booking that overlap the new one: made up together — no new slot, no clash
-  const merged = all.filter((j) => j.bookingId === unit.bookingId && overlaps(j, nj));
+  // her jobs of THIS booking that overlap the new one, or run back to back at the same venue: one stay with the client — no new slot,
+  // no clash, no drive (audit A4)
+  const merged = all.filter((j) => j.bookingId === unit.bookingId && sameClientJob(j, nj, st.readyBufferMin));
   const others = all.filter((j) => !merged.includes(j));
   const clash = others.find((j) => overlaps(j, nj));
   if (clash) return block(`Already on #${clash.bookingNumber || '—'} ${fmtTime(clash.start)}–${fmtTime(clash.end)}`);
@@ -350,7 +409,16 @@ export const evaluateTeamDay = ({ team, unit, nj, state, settings }) => {
     if (team.extraAllowed !== false && near) return { ...base, tier: 'extra', fullReason, reason: '' , nearReason: nearText() };
     return { ...base, tier: 'blocked', reason: fullReason, problems: [...problems, fullReason] };
   }
-  if (others.length === 0) return { ...base, tier: 'new_route', reason: '' };
+  // she is already with this client: the same artist keeps the whole booking (ranked first; the rotation does not move)
+  if (merged.length) {
+    const m = merged[0];
+    return { ...base, tier: 'continue', sameClient: true, reason: `Already with this client — her ${fmtTime(m.start)} ${placeLabel(m)} work for this booking` };
+  }
+  if (others.length === 0) {
+    // her first work that day: how far it is from her base (only when the base rule is on)
+    const home = st.baseLocation === 'on' ? basePlaceOf(team) : null;
+    return { ...base, tier: 'new_route', reason: '', fromBase: home ? driveBetween(home, nj.place) : null };
+  }
   if (near) return { ...base, tier: 'continue', reason: nearText() };
   return { ...base, tier: 'far', reason: farText() };
 };
@@ -417,10 +485,33 @@ export const rankCandidates = ({ unit, state, settings }) => {
     const worst = days.reduce((w, d) => (tierRank(d.v.tier) > tierRank(w.v.tier) ? d : w), days[0] ?? { v: { tier: 'blocked', reason: 'No work day on this booking', problems: [], warnings: [] }, nj: null });
     const tier = days.length ? worst.v.tier : 'blocked';
     const pref = Math.max(0, ...unit.days.map((nj) => preferenceScore(team, nj.place)));
+    // her region against the venue's (2026-12-02: automatic allocation stays inside the team's region): 2 = the same, 0 = another,
+    // 1 = not known (no region on the team or the venue) — then the region changes nothing
+    const venueRegions = [...new Set(unit.days.map((nj) => String(nj.place?.regionId ?? '')).filter(Boolean))];
+    const teamRegion = String(team.regionId ?? '');
+    const regionMatch = !teamRegion || !venueRegions.length ? 1 : venueRegions.every((r) => r === teamRegion) ? 2 : 0;
+    // the base rule (on): for a new route, the longest drive from her base over its days — unknown when she has no base or the venue
+    // can't be placed
+    let baseInfo = null;
+    const routeDays = days.filter((d) => d.v.tier === 'new_route');
+    if (st.baseLocation === 'on' && tier === 'new_route' && routeDays.length) {
+      const legs = routeDays.map((d) => d.v.fromBase);
+      if (legs.every((l) => l?.known)) {
+        const far = legs.reduce((w, l) => (l.minutes > w.minutes ? l : w));
+        baseInfo = { known: true, km: far.km, minutes: far.minutes, approx: !!far.approx, near: far.minutes <= st.travelLimitMin };
+      } else {
+        baseInfo = { known: false, km: null, minutes: null, approx: false, near: false };
+      }
+    }
     let reason = worst.v.reason;
     if (tier === 'new_route') {
       const placeName = unit.days[0]?.place?.label;
-      reason = pref > 0 ? `Starts a new route — prefers ${placeName}` : 'Starts a new route — next in rotation';
+      const bits = [];
+      if (baseInfo?.known) bits.push(`${baseInfo.km} km from her base`);
+      if (pref > 0) bits.push(`prefers ${placeName}`);
+      if (regionMatch === 2) bits.push(bits.length ? `${team.regionName || 'same'} region` : `free in the ${team.regionName || 'same'} region`);
+      if (regionMatch === 0) bits.push(`from the ${team.regionName || 'another'} region`);
+      reason = bits.length ? `Starts a new route — ${bits.join(' · ')}` : 'Starts a new route — next in rotation';
     }
     const multi = days.length > 1;
     const details = multi ? days.map(({ nj, v }) => `${fmtDay(nj.day)}: ${v.tier === 'new_route' ? 'starts a new route' : v.reason}`) : [];
@@ -443,16 +534,31 @@ export const rankCandidates = ({ unit, state, settings }) => {
       needsApproval: tier === 'extra',
       travel: days.find((d) => d.v.travel)?.v.travel ?? null,
       preferred: pref,
-      _sort: { anchorMin: minutes.length ? Math.max(...minutes) : 9999, jobs: Math.max(0, ...days.map((d) => d.v.jobsThatDay ?? 0)), rot: rotationIndex.get(String(team.id)) ?? 99 },
+      base: baseInfo,
+      region: { id: teamRegion, name: team.regionName ?? '', match: regionMatch },
+      // the base band: 0 = within the travel limit of her base, 1 = up to twice it … 3 = further; 9 = unknown / rule off. Bands, not
+      // kilometres, so teams about as near take turns (rotation) instead of the nearest one always winning.
+      _sort: {
+        anchorMin: minutes.length ? Math.max(...minutes) : 9999,
+        jobs: Math.max(0, ...days.map((d) => d.v.jobsThatDay ?? 0)),
+        rot: rotationIndex.get(String(team.id)) ?? 99,
+        same: days.length && days.every((d) => d.v.sameClient) ? 1 : 0,
+        region: regionMatch,
+        // within the travel limit = band 0 (so "near" always ranks with the nearest); then one band per further limit (audit A10)
+        band: baseInfo?.known ? (baseInfo.minutes <= st.travelLimitMin ? 0 : Math.min(3, Math.ceil(baseInfo.minutes / st.travelLimitMin) - 1)) : 9,
+      },
     };
   });
 
   ranked.sort((a, b) => {
     const t = tierRank(a.tier) - tierRank(b.tier);
     if (t) return t;
-    if (a.tier === 'continue') return a._sort.anchorMin - b._sort.anchorMin || a._sort.jobs - b._sort.jobs || a._sort.rot - b._sort.rot;
-    if (a.tier === 'new_route') return b.preferred - a.preferred || a._sort.rot - b._sort.rot;
-    if (a.tier === 'far' || a.tier === 'extra') return a._sort.anchorMin - b._sort.anchorMin || a._sort.rot - b._sort.rot;
+    if (a.tier === 'continue') return b._sort.same - a._sort.same || a._sort.anchorMin - b._sort.anchorMin || a._sort.jobs - b._sort.jobs || a._sort.rot - b._sort.rot;
+    // a new route: the nearest base band first (the user: "the first work of her day goes to the nearest free artist"), then her
+    // preferred places, then the rotation. With the base rule off every band is 9 — the order is the one from before.
+    // a new route: a team of the venue's region first (then the nearest base band, her preferred places, the rotation)
+    if (a.tier === 'new_route') return b._sort.region - a._sort.region || a._sort.band - b._sort.band || b.preferred - a.preferred || a._sort.rot - b._sort.rot;
+    if (a.tier === 'far' || a.tier === 'extra') return b._sort.region - a._sort.region || a._sort.anchorMin - b._sort.anchorMin || a._sort.rot - b._sort.rot;
     return a._sort.rot - b._sort.rot;
   });
   const firstOk = ranked.findIndex((c) => c.tier !== 'blocked');
@@ -528,11 +634,17 @@ export const fourthWorkWindows = ({ nj, state, settings }) => {
  * is busy — waits for CRM on the Allocation Board, with the reason. → { ok: true, cand } | { ok: false, reason }
  */
 export const autoPick = ({ unit, candidates }) => {
-  // (no team recommended = every one is blocked: the first says why)
-  const top = (candidates ?? []).find((c) => c.recommended) ?? candidates?.[0] ?? null;
   const days = unit?.days ?? [];
   if (!days.length) return { ok: false, reason: 'The booking has no work day' };
-  if (!top) return { ok: false, reason: 'No artist team is set up yet' };
+  if (!(candidates ?? []).length) return { ok: false, reason: 'No artist team is set up yet' };
+  // only a team of the venue's region is given a work on its own (2026-12-02); where regions aren't set, every team counts
+  const pool = candidates.filter((c) => (c.region?.match ?? 1) !== 0);
+  if (!pool.length) {
+    const where = days[0].place?.label || 'this place';
+    return { ok: false, reason: `No artist team works in the region of ${where} — CRM picks the artist (or set the team regions in Artist Management)` };
+  }
+  // (no team free = every one is blocked: the first says why)
+  const top = pool.find((c) => c.tier !== 'blocked') ?? pool[0];
   if (top.tier === 'blocked') return { ok: false, reason: `No team is free for it — ${top.reason}` };
   if (days.some((d) => !d.timeSet)) return { ok: false, reason: 'The booking has no start time — add it so the route can be checked' };
   if (top.tier === 'extra') {
@@ -541,7 +653,12 @@ export const autoPick = ({ unit, candidates }) => {
   }
   if (days.some((d) => !d.place?.pincode && d.place?.precision !== 'pin')) return { ok: false, reason: 'The venue has no pincode or map pin — add one so the route can be checked' };
   if (top.tier === 'far') return { ok: false, reason: `Not a close match — ${top.reason}` };
-  if (top.tier === 'new_route' && !(top.preferred > 0)) {
+  // a free artist starts a route there: clean when she prefers the place, her team works in the venue's region, or (base rule on) her
+  // base is within the travel limit
+  if (top.tier === 'new_route' && !(top.preferred > 0) && !top.base?.near && top.region?.match !== 2) {
+    if (top.base) {
+      return { ok: false, reason: `No free artist has ${days[0].place?.label || 'this place'} as a preferred location or her base nearby — CRM picks the artist (or set it in Artist Management)` };
+    }
     return { ok: false, reason: `No free artist has ${days[0].place?.label || 'this place'} as a preferred location — CRM picks the artist (or add it to a team in Artist Management)` };
   }
   if (top.tier !== 'continue' && top.tier !== 'new_route') return { ok: false, reason: top.reason || 'Not a clean match' };

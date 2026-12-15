@@ -2,6 +2,7 @@ import Project from '../models/Project.js';
 import { seesAllProjects, buildProjectScope, canViewProject, canManageProject, loadAccessContext } from './projectAccess.js';
 import { editModeOf } from './taskPermissions.js';
 import { resolveUserDeptName } from './departmentScope.js';
+import { isLeadership } from './leadership.js';
 
 const eqCI = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 
@@ -45,7 +46,9 @@ export const canViewOKR = async (u, okr) => {
 //                   was): everyone on the project
 //  - company-wide → leadership only
 //  - department   → that department's head (+ leadership)
+// The CEO and the Executive Director read every objective and change none (they decide, others run the plan).
 export const canManageOKR = async (u, okr) => {
+  if (isLeadership(u)) return false;
   if (await seesAllProjects(u)) return true;
   const level = levelOf(okr);
   if (level === 'project') {
@@ -65,6 +68,7 @@ export const canManageOKR = async (u, okr) => {
 // manage the objective, everyone on its project, and the person named as the
 // objective's head — they report progress without being able to rewrite the plan.
 export const canCheckInOKR = async (u, okr) => {
+  if (isLeadership(u)) return false;
   if (await canManageOKR(u, okr)) return true;
   if (levelOf(okr) === 'project') return canViewOKR(u, okr);
   const emp = u?.employeeId?.toString();
@@ -111,6 +115,10 @@ export const accessForOKRs = async (u, okrs) => {
   }
 
   for (const o of okrs) {
+    if (ctx.viewOnly) {
+      out.set(String(o._id), { canManage: false, canCheckIn: false });
+      continue;
+    }
     const level = levelOf(o);
     let canManage = ctx.full;
     let canCheckIn = ctx.full;

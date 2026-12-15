@@ -64,7 +64,12 @@ test('brand, platform, objective and status read older campaigns sensibly', () =
   assert.equal(S.platformOfCampaign({ channel: 'Meta Ads' }), 'meta');
   assert.equal(S.platformOfCampaign({ channel: 'Facebook' }), 'facebook');
   assert.equal(S.platformOfCampaign({ channel: 'Google Search' }), 'google');
-  assert.equal(S.platformOfCampaign({ channel: 'Flyers' }), 'other');
+  assert.equal(S.platformOfCampaign({ channel: 'Flyers' }), 'offline');
+  assert.equal(S.platformOfCampaign({ channel: 'Newspaper ad' }), 'offline');
+  assert.equal(S.platformOfCampaign({ channel: 'Bridal Expo Kochi' }), 'events');
+  assert.equal(S.platformOfCampaign({ channel: 'Wedding fair stall' }), 'events');
+  assert.equal(S.platformOfCampaign({ platform: 'events' }), 'events');
+  assert.equal(S.platformOfCampaign({ channel: 'Referral' }), 'other');
   assert.equal(S.platformOfCampaign({}), '');
   assert.equal(S.objectiveOfCampaign({ objective: 'messages' }), 'messages');
   assert.equal(S.objectiveOfCampaign({ objective: 'bogus' }), '');
@@ -250,7 +255,7 @@ test('leads by campaign type: lead gen / WhatsApp / website form / calls / other
   const bySource = S.leadsByType({ campaigns: [camp('z', { objective: '' })], leads: [lead('z', '2026-11-02', { source: 'Website' }), lead('z', '2026-11-02', { source: 'Phone call' }), lead('z', '2026-11-02', { source: 'WhatsApp (Organic)' })], range: R });
   assert.deepEqual(bySource.map((x) => x.key).sort(), ['calls', 'form', 'whatsapp']);
   assert.deepEqual(S.leadsByType({ campaigns, leads: [], range: R }), []);
-  assert.deepEqual(S.CAMPAIGN_TYPES.map((x) => x.key), ['lead_gen', 'whatsapp', 'form', 'calls', 'others']);
+  assert.deepEqual(S.CAMPAIGN_TYPES.map((x) => x.key), ['lead_gen', 'whatsapp', 'form', 'calls', 'offline', 'events', 'others']);
 });
 
 test('campaign rows: each campaign\'s figures for the range, logged work attached, brand filter', () => {

@@ -6,6 +6,8 @@ import { artistsOf } from '../utils/workArtists.js';
 import { resolveWorkPlace, routeLeg, distanceConfigured } from '../utils/distance.js';
 import { istStart, istEnd } from '../utils/istDate.js';
 import { DEAD_STATUSES } from './dayTrip.js';
+import { workArtistFilter, workRangeFilter } from '../utils/galleryWorks.js';
+import { workOnArtistDay } from '../utils/myWorks.js';
 
 // A plan that couldn't measure a leg is retried, but not on every single read.
 const RETRY_AFTER_MS = 10 * 60 * 1000;
@@ -34,6 +36,25 @@ export const loadArtistDayWorks = async (employeeId, dayKey) => {
     .sort({ serviceStart: 1, _id: 1 })
     .lean();
   return rows.filter((b) => !DEAD_STATUSES.has(String(b.status ?? '').toLowerCase()) && isArtistOn(b, employeeId));
+};
+
+/// What placing a work on one of its days needs on top of [ARTIST_WORK_FIELDS]: its days and each package's days and hours.
+export const ARTIST_DAY_FIELDS =
+  `${ARTIST_WORK_FIELDS} selectedDates bookingDate bookingItems.selectedDates bookingItems.startTime bookingItems.endTime bookingItems.timeNotFixed bookingItems.service`;
+
+/// The artist's works ON one IST day for the travel strip — EVERY day she works of a multi-day booking, not only its first — each
+/// with serviceStart / serviceEnd moved to that day (utils/myWorks.js workOnArtistDay), earliest first, without cancelled ones.
+/// (loadArtistDayWorks above keeps the first-day rule for the meal allocation.)
+export const loadArtistWorksOnDay = async (employeeId, dayKey) => {
+  const eid = new mongoose.Types.ObjectId(String(employeeId));
+  const rows = await Booking.find({ $and: [workArtistFilter(eid), workRangeFilter(dayKey, dayKey)] })
+    .select(ARTIST_DAY_FIELDS)
+    .lean();
+  return rows
+    .filter((b) => !DEAD_STATUSES.has(String(b.status ?? '').toLowerCase()) && isArtistOn(b, employeeId))
+    .map((b) => workOnArtistDay(b, employeeId, dayKey))
+    .filter(Boolean)
+    .sort((a, b) => a.serviceStart - b.serviceStart || String(a._id).localeCompare(String(b._id)));
 };
 
 /// How a work is named in a route: "2610 1234 · Anjali".

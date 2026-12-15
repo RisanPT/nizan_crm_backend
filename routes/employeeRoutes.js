@@ -58,6 +58,12 @@ const employeeWriteGuard = async (req, res, next) => {
       }
     }
 
+    // Deleting a staff record is HR's (a department head edits their team, never deletes it — owner 2026-11-26).
+    if (req.method === 'DELETE' && !hasModule(req.user, 'fleet')) {
+      return forbid(res, canManageStaff(req.user)
+        ? "Deleting staff records is HR's job — ask HR, or mark them Inactive."
+        : 'You are not allowed to manage employees');
+    }
     if (!hasModule(req.user, 'fleet')) {
       return forbid(res, req.params.id && canManageStaff(req.user)
         ? 'This employee is not in your department'

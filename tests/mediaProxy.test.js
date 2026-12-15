@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { classifyUpstream, dropboxFileUrl, isAllowedMediaHost, signMediaToken, verifyMediaToken, videoTypeFor, directPlayable } from '../utils/mediaProxy.js';
+import { classifyUpstream, dropboxFileUrl, isAllowedMediaHost, signMediaToken, verifyMediaToken, videoTypeFor, directPlayable, fromPhoneApp, PORTFOLIO_TOKEN_TTL_MS } from '../utils/mediaProxy.js';
 
 test('only Dropbox\'s own hosts are fetched from', () => {
   for (const h of ['dropbox.com', 'www.dropbox.com', 'DL.Dropbox.com', 'dl.dropboxusercontent.com', 'uc4a1.dl.dropboxusercontent.com']) assert.equal(isAllowedMediaHost(h), true, h);
@@ -47,6 +47,21 @@ test('the signed stream token: only what we signed, only until it expires', () =
   assert.equal(verifyMediaToken(evil, { secret: 's3', now }).error, 'bad');
 });
 
+test('a portfolio play address names its viewer, signed with the rest — and lasts 2 hours', () => {
+  const now = 1_800_000_000_000;
+  const url = 'https://www.dropbox.com/s/x/clip.mp4?raw=1';
+  const t = signMediaToken(url, { secret: 's3', now, ttlMs: PORTFOLIO_TOKEN_TTL_MS, viewer: 'u1' });
+  assert.deepEqual(verifyMediaToken(t, { secret: 's3', now }), { url, expiresAt: now + 2 * 3600 * 1000, viewer: 'u1' });
+  assert.equal(verifyMediaToken(t, { secret: 's3', now: now + 2 * 3600 * 1000 }).error, 'expired');
+  // the viewer cannot be swapped for another's (nor taken out) under the signature
+  const [, s] = t.split('.');
+  for (const body of [{ u: url, e: now + 7200000, v: 'u2' }, { u: url, e: now + 7200000 }, { u: url, e: now + 7200000, v: 5 }]) {
+    assert.equal(verifyMediaToken(`${Buffer.from(JSON.stringify(body)).toString('base64url')}.${s}`, { secret: 's3', now }).error, 'bad');
+  }
+  // a viewer that is not text, even correctly signed, is refused
+  assert.equal(verifyMediaToken(signMediaToken(url, { secret: 's3', now }).replace(/^[^.]+/, Buffer.from(JSON.stringify({ u: url, e: now + 1, v: 5 })).toString('base64url')), { secret: 's3', now }).error, 'bad');
+});
+
 test('the type a video goes with: Dropbox\'s when it is a video type, else from the extension', () => {
   assert.equal(videoTypeFor('clip.mp4', 'application/json'), 'video/mp4', 'Dropbox\'s wrong type (Firefox refuses it)');
   assert.equal(videoTypeFor('clip.mp4', 'application/binary'), 'video/mp4');
@@ -86,4 +101,27 @@ test('server.js mounts the stream BEFORE /api/marketing (whose router asks every
 test('which videos may play straight from Dropbox: mp4, m4v and webm — a .mov goes through the relay (Dropbox sends it as quicktime)', () => {
   assert.deepEqual(['a.mp4', 'B.MP4', 'c.m4v', 'd.webm'].map(directPlayable), [true, true, true, true]);
   assert.deepEqual(['e.mov', 'f.ogv', 'g.jpg', 'noext', ''].map(directPlayable), [false, false, false, false, false]);
+});
+
+test('the phone app also takes a .mov straight from Dropbox (its players do not go by Dropbox\'s quicktime label) — never an .ogv or a picture', () => {
+  const forApp = (n) => directPlayable(n, { app: true });
+  assert.deepEqual(['a.mp4', 'c.m4v', 'd.webm', 'e.mov', 'IMG_0355.MOV'].map(forApp), [true, true, true, true, true]);
+  assert.deepEqual(['f.ogv', 'g.jpg', 'noext', ''].map(forApp), [false, false, false, false]);
+});
+
+test('who is the phone app: it says ?player=app, or (a copy installed before) Dart\'s own User-Agent — never a browser, even on a phone', () => {
+  const req = (query, ua) => ({ query, headers: ua === undefined ? {} : { 'user-agent': ua } });
+  assert.equal(fromPhoneApp(req({ player: 'app' })), true);
+  assert.equal(fromPhoneApp(req({}, 'Dart/3.9 (dart:io)')), true);
+  const browsers = [
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36',
+    'node',
+    '',
+    undefined,
+  ];
+  for (const ua of browsers) assert.equal(fromPhoneApp(req({}, ua)), false, String(ua));
+  assert.equal(fromPhoneApp(req({ player: 'web' })), false);
+  assert.equal(fromPhoneApp(req({ player: ['app', 'app'] })), false, 'only the one plain value');
+  assert.equal(fromPhoneApp(undefined), false);
 });

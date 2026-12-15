@@ -103,6 +103,7 @@ const fakeReview = (over = {}) => ({
   flagHistory: [],
   saved: 0,
   async save() { this.saved += 1; },
+  toObject() { return { ...this }; },
   ...over,
 });
 const admin = { _id: 'u1', name: 'Admin', role: 'admin' };

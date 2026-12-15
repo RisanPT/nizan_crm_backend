@@ -5,6 +5,8 @@ import ServiceReminder from "../models/ServiceReminder.js";
 import mongoose from "mongoose";
 import Vehicle from "../models/Vehicle.js";
 import FuelExpense from "../models/FuelExpense.js";
+import Employee from "../models/Employee.js";
+import { foldFleetExpenses } from "../utils/fleetExpenseTotals.js";
 import { notifyRoles } from "../utils/notify.js";
 
 // Roles that oversee the fleet.
@@ -708,7 +710,7 @@ export const getKmReport = async (req, res) => {
         completedAt: b.tripCompletedAt,
       });
       if (driverId) {
-        const d = drivers.get(driverId) ?? { driverId, name: b.driverId?.name ?? "", trips: 0, km: 0 };
+        const d = drivers.get(driverId) ?? { driverId, name: b.driverId?.name ?? "", trips: 0, km: 0, expenses: 0 };
         d.trips += 1;
         d.km = round1(d.km + km);
         drivers.set(driverId, d);
@@ -721,6 +723,7 @@ export const getKmReport = async (req, res) => {
           trips: 0,
           km: 0,
           fuelSpend: 0,
+          expenses: 0,
         };
         v.trips += 1;
         v.km = round1(v.km + km);
@@ -728,26 +731,56 @@ export const getKmReport = async (req, res) => {
       }
     }
 
-    // Fuel bought for these vehicles in the same range → approximate cost/km.
-    if (vehicles.size) {
-      const fuel = await FuelExpense.aggregate([
-        {
-          $match: {
-            category: "fuel",
-            date: { $gte: fromStart, $lt: end },
-            vehicleId: { $in: [...vehicles.keys()].map((id) => new mongoose.Types.ObjectId(id)) },
-          },
+    // What the fleet spent in the same dates (utils/fleetExpenseTotals.js): APPROVED bills count — as in the books — and bills still
+    // waiting are shown apart; rejected ones never count. A vehicle or driver with bills but no km trip in the range is listed too
+    // (0 km), so the rows add up to the total. Fuel ₹/km uses the approved fuel bills only.
+    const totalKm = round1(trips.reduce((s, t) => s + t.km, 0));
+    const expenseRows = await FuelExpense.aggregate([
+      { $match: { date: { $gte: fromStart, $lt: end }, status: { $in: ["approved", "pending"] } } },
+      {
+        $group: {
+          _id: { status: "$status", category: "$category", vehicleId: "$vehicleId", driverId: "$driverId" },
+          amount: { $sum: "$totalAmount" },
+          count: { $sum: 1 },
         },
-        { $group: { _id: "$vehicleId", spend: { $sum: "$totalAmount" } } },
-      ]);
-      for (const f of fuel) {
-        const v = vehicles.get(String(f._id));
-        if (v) v.fuelSpend = Math.round(f.spend);
-      }
+      },
+    ]);
+    const spent = foldFleetExpenses(
+      expenseRows.map((g) => ({ ...g._id, amount: g.amount, count: g.count })),
+      { totalKm }
+    );
+    const missingVehicles = [...spent.byVehicle.keys()].filter((id) => !vehicles.has(id));
+    const missingDrivers = [...spent.byDriver.keys()].filter((id) => !drivers.has(id));
+    const [extraVehicles, extraDrivers] = await Promise.all([
+      missingVehicles.length
+        ? Vehicle.find({ _id: { $in: missingVehicles } }).select("name registrationNumber").lean()
+        : [],
+      missingDrivers.length ? Employee.find({ _id: { $in: missingDrivers } }).select("name").lean() : [],
+    ]);
+    for (const v of extraVehicles) {
+      vehicles.set(String(v._id), {
+        vehicleId: String(v._id),
+        name: v.name ?? "",
+        registrationNumber: v.registrationNumber ?? "",
+        trips: 0,
+        km: 0,
+        fuelSpend: 0,
+        expenses: 0,
+      });
+    }
+    for (const d of extraDrivers) {
+      drivers.set(String(d._id), { driverId: String(d._id), name: d.name ?? "", trips: 0, km: 0, expenses: 0 });
+    }
+    for (const [id, e] of spent.byVehicle) {
+      const v = vehicles.get(id);
+      if (v) Object.assign(v, { fuelSpend: e.fuel, expenses: e.total });
+    }
+    for (const [id, e] of spent.byDriver) {
+      const d = drivers.get(id);
+      if (d) d.expenses = e.total;
     }
 
-    const byKm = (a, b) => b.km - a.km || b.trips - a.trips;
-    const totalKm = round1(trips.reduce((s, t) => s + t.km, 0));
+    const byKm = (a, b) => b.km - a.km || b.trips - a.trips || (b.expenses ?? 0) - (a.expenses ?? 0);
     res.json({
       from: fromStart,
       to: toStart,
@@ -756,6 +789,7 @@ export const getKmReport = async (req, res) => {
         trips: trips.length,
         untrackedTrips: untracked,
         avgKmPerTrip: trips.length ? round1(totalKm / trips.length) : 0,
+        expenses: { ...spent.totals, unassigned: spent.unassigned },
       },
       drivers: [...drivers.values()].sort(byKm),
       vehicles: [...vehicles.values()]

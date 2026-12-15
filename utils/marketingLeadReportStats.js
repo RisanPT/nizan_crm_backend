@@ -3,12 +3,12 @@ import {
   LEAD_STAGES,
   QUALITIES,
   NOT_RATED,
-  SOURCES,
+  SOURCE_GROUPS,
+  groupKeyOfSource,
   leadBrand,
   leadDay,
   qualityOf,
   sourceKeyOf,
-  sourceLabelOf,
   stageOfLead,
 } from './marketingLeadStages.js';
 import { DEAD_BOOKING, isLiveBooking, isBooked, isQualifiedLead, valuedBookingOf, bookingMoney, outcomeFigures, costPer } from './marketingOutcomes.js';
@@ -55,16 +55,8 @@ import { DEAD_BOOKING, isLiveBooking, isBooked, isQualifiedLead, valuedBookingOf
 
 export const CRM_STATUSES = ['New', 'Contacted', 'Qualified', 'Follow-up', 'Pending Lost Approval', 'Lost', 'Converted'];
 
-/** The sources the Sources screen groups into (the document's Instagram / Meta Ads / WhatsApp / … cards). */
-export const SOURCE_GROUPS = [
-  { key: 'instagram', label: 'Instagram', sources: ['ig_main', 'ig_kerala'] },
-  { key: 'meta_ads', label: 'Meta Ads', sources: ['meta_ads'] },
-  { key: 'whatsapp', label: 'WhatsApp', sources: ['whatsapp'] },
-  { key: 'youtube', label: 'YouTube', sources: ['youtube'] },
-  { key: 'website', label: 'Website', sources: ['website'] },
-  { key: 'others', label: 'Others', sources: ['reference', 'walk_in', 'other'] },
-];
-export const groupKeyOfSource = (sourceKey) => (SOURCE_GROUPS.find((g) => g.sources.includes(sourceKey)) ?? SOURCE_GROUPS[SOURCE_GROUPS.length - 1]).key;
+// The Sources screen's cards and every by-source table: the four lead sources (utils/marketingLeadStages.js SOURCE_GROUPS, 2026-12-08).
+export { SOURCE_GROUPS, groupKeyOfSource };
 
 export const FOLLOWUP_FILTERS = ['all', 'today', 'overdue', 'upcoming', 'completed'];
 export const LEAD_SORTS = ['created', 'name', 'status', 'source', 'assigned'];
@@ -124,12 +116,15 @@ export const qualityDistribution = (list) => {
   return { total, rows: unrated.count > 0 ? [...rows, unrated] : rows };
 };
 
-/** Leads by source (sourceKeyOf), biggest first (ties in the CRM's own order); sources with no leads are left out. */
+/** Leads by source (the four groups), biggest first (ties in the user's order); sources with no leads are left out. */
 export const sourceDistribution = (list) => {
   const total = list.length;
   const counts = new Map();
-  for (const l of list) counts.set(sourceKeyOf(l.source), (counts.get(sourceKeyOf(l.source)) ?? 0) + 1);
-  const rows = SOURCES.filter((s) => counts.has(s.key)).map((s) => ({ key: s.key, label: s.label, count: counts.get(s.key), pct: pct1(counts.get(s.key), total) }));
+  for (const l of list) {
+    const g = groupKeyOfSource(sourceKeyOf(l.source));
+    counts.set(g, (counts.get(g) ?? 0) + 1);
+  }
+  const rows = SOURCE_GROUPS.filter((s) => counts.has(s.key)).map((s) => ({ key: s.key, label: s.label, count: counts.get(s.key), pct: pct1(counts.get(s.key), total) }));
   rows.sort((a, b) => b.count - a.count);
   return { total, rows };
 };
@@ -143,10 +138,10 @@ export const sourceGroups = (now, before = []) => {
   });
 };
 
-/** Per source: leads, qualified, hot, bookings and conversion rate, biggest first. */
+/** Per source (the four groups): leads, qualified, hot, bookings and conversion rate, biggest first. */
 export const sourceRows = (list, ctx = {}) => {
-  const rows = SOURCES.map((s) => {
-    const mine = list.filter((l) => sourceKeyOf(l.source) === s.key);
+  const rows = SOURCE_GROUPS.map((s) => {
+    const mine = list.filter((l) => s.sources.includes(sourceKeyOf(l.source)));
     return { key: s.key, label: s.label, ...figuresOf(mine, ctx), share: pct1(mine.length, list.length) };
   }).filter((r) => r.leads > 0);
   rows.sort((a, b) => b.leads - a.leads);

@@ -2,6 +2,7 @@ import express from 'express';
 import {
   getLeads,
   getLeadClusters,
+  getLeadDemand,
   getLeadsReport,
   createLead,
   updateLead,
@@ -24,6 +25,7 @@ router.route('/').get(getLeads).post(createLead);
 // Demand-pileup clusters (same event date + same place). Static path, so it is
 // declared before the '/:id' routes.
 router.get('/clusters', getLeadClusters);
+router.get('/demand', getLeadDemand); // the most demanded event dates / places / months (before '/:id')
 // Day / week / month lead report (marketing). Static path — before '/:id'.
 router.get('/report', getLeadsReport);
 router.post('/bulk-assign', bulkAssignLeads);

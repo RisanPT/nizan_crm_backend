@@ -14,7 +14,9 @@ const unmatchedSchema = new mongoose.Schema(
     contentType: { type: String, default: 'post' },
     caption: { type: String, default: '' },
     permalink: { type: String, default: '' },
-    thumbUrl: { type: String, default: '' },
+    thumbUrl: { type: String, default: '' }, // Instagram's picture link (expires after a few days)
+    mediaType: { type: String, default: '' }, // image | video | carousel
+    knownMetrics: { type: [String], default: undefined }, // a gap: the figures Meta did give (linking writes only these)
     at: { type: Date, default: null },
     metrics: {
       reach: { type: Number, default: 0 },

@@ -45,5 +45,8 @@ marketingAssetSchema.index({ shootId: 1 });
 marketingAssetSchema.index({ tags: 1 });
 marketingAssetSchema.index({ footageId: 1 });
 marketingAssetSchema.index({ createdAt: -1 });
+// the Creative Director's dashboard: assets approved in a range, and those still in the pipeline (any brand)
+marketingAssetSchema.index({ approvedAt: -1 });
+marketingAssetSchema.index({ stage: 1 });
 
 export default mongoose.model('MarketingAsset', marketingAssetSchema);

@@ -25,7 +25,9 @@ import {
   deleteMetric,
   importMetrics,
   listImports,
+  getTargetingSuggestions,
 } from '../controllers/marketingCampaignHubController.js';
+import { getRevenue } from '../controllers/marketingRevenueController.js';
 
 // /api/marketing/campaign-hub — the Campaigns hub (Overview, All Campaigns, Performance, Creatives & Ads, Budget & Spend, Leads & Conversions, Reports & Insights;
 // /audiences = the audience & placement breakdowns imported from Ads Manager).
@@ -45,6 +47,10 @@ router.use(
 
 router.get('/setup', getSetup);
 router.get('/overview', getOverview);
+// Marketing Revenue: what marketing brought in vs what it cost (utils/marketingRevenue.js)
+router.get('/revenue', asyncHandler(getRevenue));
+// where demand was, for a campaign's targets (utils/campaignTargeting.js)
+router.get('/targeting/suggest', getTargetingSuggestions);
 router.route('/campaigns').get(listCampaigns).post(createCampaign);
 router.route('/campaigns/:id').get(getCampaign).put(updateCampaign).delete(deleteCampaign);
 router.get('/performance', getPerformance);

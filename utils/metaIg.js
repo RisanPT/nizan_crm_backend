@@ -99,6 +99,26 @@ export const normLink = (v) => {
   }
 };
 
+/**
+ * An Instagram post's shortcode from any of its links — /p/CODE, /reel/CODE, /reels/CODE, /tv/CODE, with or without the account's
+ * name in front, a query or a slash at the end — or '' for anything else. The same post is linked to many ways; its code is one.
+ */
+export const igShortcode = (v) => {
+  try {
+    const u = new URL(trim(v));
+    if (!/^https?:$/.test(u.protocol) || !/(^|\.)instagram\.com$/i.test(u.hostname)) return '';
+    return /\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]{5,})(?:\/|$)/.exec(u.pathname)?.[1] ?? '';
+  } catch {
+    return '';
+  }
+};
+
+/** What two links of one post share: the post's shortcode on Instagram, else the cleaned link. */
+const linkKey = (v) => {
+  const code = igShortcode(v);
+  return code ? `ig:${code}` : normLink(v);
+};
+
 /** Graph's "2026-11-18T05:30:00+0000" → a Date, or null. */
 export const igTime = (v) => {
   const s = trim(v).replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
@@ -145,6 +165,17 @@ export const mediaMetrics = (media, insights = {}) => ({
   saves: insights.saves ?? 0,
 });
 
+/**
+ * The figures Meta really gave for a post whose insights were refused or cut down (a "gap"): the insights it answered, plus the
+ * likes / comments counts the post carries. The sync writes only these over a linked post — never a 0 for a figure it could not read.
+ */
+export const knownMetricKeys = (media, insights = {}) => {
+  const keys = ['reach', 'views', 'likes', 'comments', 'shares', 'saves'].filter((k) => insights?.[k] !== undefined);
+  if (!keys.includes('likes') && media?.like_count != null) keys.push('likes');
+  if (!keys.includes('comments') && media?.comments_count != null) keys.push('comments');
+  return keys;
+};
+
 /** The sync's window: whole days, 1–90 (default 30). */
 export const igDays = (v) => {
   const n = Number(v ?? IG_SYNC_DAYS);
@@ -165,7 +196,7 @@ export const matchMedia = (media, posts) => {
   const byIg = new Map(posts.filter((p) => p.igMediaId).map((p) => [p.igMediaId, p]));
   const byLink = new Map();
   for (const p of posts) {
-    const l = normLink(p.permalink);
+    const l = linkKey(p.permalink);
     if (l) byLink.set(l, [...(byLink.get(l) ?? []), p]);
   }
   const take = (m, p) => {
@@ -178,7 +209,7 @@ export const matchMedia = (media, posts) => {
   }
   for (const m of media) {
     if (out.has(m.id)) continue;
-    const same = (byLink.get(normLink(m.permalink)) ?? []).filter((p) => !taken.has(String(p._id)) && (!p.igMediaId || p.igMediaId === m.id));
+    const same = (byLink.get(linkKey(m.permalink)) ?? []).filter((p) => !taken.has(String(p._id)) && (!p.igMediaId || p.igMediaId === m.id));
     if (same.length === 1) take(m, same[0]);
   }
   // by the day: only when the post has ONE planned post that fits AND that planned post fits no other post of the day

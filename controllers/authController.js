@@ -16,6 +16,7 @@ import { canManageUsers, authorizeUserChange, mayGiveRole, mayMarkDepartmentHead
 import { canManageEmployee } from '../utils/hrDeptScope.js';
 import { LEADERSHIP_ROLES } from '../utils/leadership.js';
 import { logChange } from '../utils/audit.js';
+import { isReelReviewer } from '../services/reelReview.js';
 
 
 const NOT_ALLOWED_TO_MANAGE_USERS = 'You are not allowed to manage users.';
@@ -61,6 +62,8 @@ const toAuthResponse = async (user) => ({
     isDepartmentHead: user.isDepartmentHead ?? false,
     artistHead: user.artistHead ?? false,
     creativeDirector: user.creativeDirector ?? false,
+    // on the reel review panel, or with reviews of theirs: the app shows "Reels to review" (services/reelReview.js)
+    reelReviewer: await isReelReviewer(user),
     countInSalesTotals: user.countInSalesTotals !== false,
     managedBy: user.managedBy?.toString() ?? null,
     employeeId: user.employeeId?.toString() ?? null,
@@ -115,6 +118,7 @@ export const getMe = async (req, res) => {
       isDepartmentHead: req.user.isDepartmentHead ?? false,
       artistHead: req.user.artistHead ?? false,
       creativeDirector: req.user.creativeDirector ?? false,
+      reelReviewer: await isReelReviewer(req.user),
       managedBy: req.user.managedBy?.toString() ?? null,
       employeeId: req.user.employeeId?.toString() ?? null,
       departmentId: req.user.departmentId?.toString() ?? null,

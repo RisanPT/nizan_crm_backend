@@ -125,28 +125,29 @@ test('quality is the CRM priority — Hot / Warm / Nurture / Cold; no priority i
   assert.equal(q.total, 8);
   assert.deepEqual(R.qualityDistribution([lead({ priority: 'Hot' })]).rows.map((r) => [r.key, r.count]), [['Hot', 1], ['Warm', 0], ['Nurture', 0], ['Cold', 0]], 'no "Not rated" row when every lead is rated');
   const s = R.sourceDistribution([lead({ source: 'IG Leads — Main Page' }), lead({ source: 'IG Leads — Main Page' }), lead({ source: 'Paid Ads Leads' }), lead({ source: 'Trial Campaign Leads' }), lead({ source: 'YouTube' }), lead({ source: '' }), lead({ source: 'Cold call' })]);
-  assert.deepEqual(s.rows.map((r) => [r.key, r.count]), [['ig_main', 2], ['meta_ads', 2], ['whatsapp', 1], ['youtube', 1], ['other', 1]], 'biggest first; ties in the CRM order; sources without leads are left out');
-  assert.deepEqual(R.sourceDistribution([lead({ source: 'Website' })]).rows.map((r) => [r.key, r.label]), [['website', 'Website']]);
+  assert.deepEqual(s.rows.map((r) => [r.key, r.count]), [['instagram', 2], ['profile_awareness', 2], ['meta_ads', 2], ['whatsapp', 1]], 'the four groups, biggest first; ties in the user\'s order; groups without leads are left out');
+  assert.deepEqual(R.sourceDistribution([lead({ source: 'Website' })]).rows.map((r) => [r.key, r.label]), [['profile_awareness', 'Profile Awareness']]);
   assert.equal(R.sourceDistribution([]).rows.length, 0);
 });
 
-test('source groups: all six (Website is its own), with share and change on the period before; table rows add qualified, hot and bookings', () => {
+test('source groups: the four lead sources, with share and change on the period before; table rows add qualified, hot and bookings', () => {
   const now = [lead({ source: 'IG Leads — Main Page' }), lead({ source: 'IG Leads — Kerala Page' }), lead({ source: 'Paid Ads Leads' }), lead({ source: 'Reference' }), lead({ source: 'Walk-in' })];
   const before = [lead({ source: 'IG Leads — Main Page' }), lead({ source: 'WhatsApp (Organic)' })];
   const g = R.sourceGroups(now, before);
-  assert.deepEqual(g.map((x) => x.key), ['instagram', 'meta_ads', 'whatsapp', 'youtube', 'website', 'others']);
-  assert.deepEqual(g.map((x) => x.count), [2, 1, 0, 0, 0, 2]);
-  assert.equal(R.groupKeyOfSource('website'), 'website');
+  assert.deepEqual(g.map((x) => x.key), ['instagram', 'whatsapp', 'profile_awareness', 'meta_ads']);
+  assert.deepEqual(g.map((x) => x.label), ['Instagram', 'WhatsApp', 'Profile Awareness', 'Meta Ad']);
+  assert.deepEqual(g.map((x) => x.count), [2, 0, 2, 1]);
+  assert.equal(R.groupKeyOfSource('website'), 'profile_awareness');
   assert.equal(g[0].pct, 40);
   assert.equal(g[0].change, 100);
-  assert.equal(g[1].change, null, 'no Meta leads before → nothing to compare');
-  assert.equal(g[2].change, -100);
-  assert.equal(R.groupKeyOfSource('reference'), 'others');
+  assert.equal(g[3].change, null, 'no Meta leads before → nothing to compare');
+  assert.equal(g[1].change, -100);
+  assert.equal(R.groupKeyOfSource('reference'), 'profile_awareness');
   assert.equal(R.groupKeyOfSource('ig_kerala'), 'instagram');
-  assert.equal(R.groupKeyOfSource('nonsense'), 'others');
+  assert.equal(R.groupKeyOfSource('nonsense'), 'profile_awareness');
   const b = booking();
   const rows = R.sourceRows([lead({ source: 'YouTube', status: 'Converted', priority: 'Hot', bookingId: b._id }), lead({ source: 'YouTube', status: 'Qualified' }), lead({ source: 'YouTube' }), lead({ source: 'Walk-in' })], ctxOf([b]));
-  assert.deepEqual(rows.map((r) => [r.key, r.leads, r.qualified, r.hot, r.bookings, r.rate, r.share]), [['youtube', 3, 2, 1, 1, 33.3, 75], ['walk_in', 1, 0, 0, 0, 0, 25]]);
+  assert.deepEqual(rows.map((r) => [r.key, r.leads, r.qualified, r.hot, r.bookings, r.rate, r.share]), [['profile_awareness', 4, 2, 1, 1, 25, 100]], 'YouTube and walk-in are both Profile Awareness');
 });
 
 test('the funnel: total → qualified → hot → bookings, each as a share of ALL leads; a booked lead is qualified whatever its status', () => {
@@ -423,7 +424,7 @@ test('report tables: every row is as wide as its columns; contact columns exist 
   assert.deepEqual(tables.campaigns.rows[0].slice(0, 4), ['Bridal', 'Meta', 'kerala', 1]);
   assert.deepEqual([tables.campaigns.rows[0][8], tables.campaigns.rows[0][9]], [500, 500], 'spend in the range; cost per lead 500 ÷ 1');
   assert.ok(tables.conversion.rows.some((r) => r[0] === 'By campaign type' && r[1] === 'Lead gen (Meta form)'));
-  assert.deepEqual(tables.sources.rows.map((r) => r[0]), ['WhatsApp', 'Meta Ads'], 'equal leads: the CRM\'s own source order');
+  assert.deepEqual(tables.sources.rows.map((r) => r[0]), ['WhatsApp', 'Meta Ad'], 'equal leads: the user\'s own source order');
   const shaped = [{ shortId: '#A', name: 'N', phone: '9876543210', sourceLabel: 'WhatsApp', campaign: 'C', assignedTo: 'Z', status: 'New', priority: 'Hot', createdDay: '2026-11-10' }];
   const open = R.leadsTable(shaped, { canContact: true });
   const closed = R.leadsTable(shaped, { canContact: false });

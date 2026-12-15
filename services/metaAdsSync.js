@@ -67,6 +67,8 @@ const readInsights = (cfg, account, level, w, breakdowns = '') =>
       time_increment: 1,
       time_range: JSON.stringify({ since: w.since, until: w.until }),
       fields: INSIGHT_FIELDS[level],
+      // each ad set's own attribution setting, as Ads Manager counts its Results (without it Meta uses 7-day click / 1-day view)
+      use_unified_attribution_setting: true,
       limit: 500,
       ...(breakdowns ? { breakdowns } : {}),
     },

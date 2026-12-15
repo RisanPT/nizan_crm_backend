@@ -13,12 +13,16 @@ test('the moved helpers behave as before: normalize, then merge package staff on
   assert.deepEqual(summarizeAssignedStaff([], [{ employeeId: 'z', artistName: 'Z' }]).map((x) => x.employeeId), ['z']);
 });
 
-test('staff by unit: a booking without packages is one unit; a package without its own team uses the booking\'s', () => {
+test('staff by unit: a booking without packages is one unit; a package without its own team uses the booking\'s only on an older booking', () => {
   assert.deepEqual([...staffByUnit({ assignedStaff: [{ employeeId: 'a', artistName: 'N', roleType: 'lead' }] }).keys()], ['b']);
-  const units = staffByUnit({ assignedStaff: [{ employeeId: 'old', artistName: 'Old', roleType: 'lead' }], bookingItems: [{ assignedStaff: [{ employeeId: 'a', artistName: 'N', roleType: 'lead' }] }, { assignedStaff: [] }] });
+  // per-package staff: an empty package stays empty — it never borrows its sibling's artist (the booking list is their merge; audit A2)
+  const units = staffByUnit({ assignedStaff: [{ employeeId: 'a', artistName: 'N', roleType: 'lead' }], bookingItems: [{ assignedStaff: [{ employeeId: 'a', artistName: 'N', roleType: 'lead' }] }, { assignedStaff: [] }] });
   assert.deepEqual([...units.keys()], ['i:0', 'i:1']);
   assert.equal(leadOf(units.get('i:0')).employeeId, 'a');
-  assert.equal(leadOf(units.get('i:1')).employeeId, 'old');
+  assert.equal(leadOf(units.get('i:1')), null);
+  // a booking from before per-package staff (no package has its own): the packages use the booking's team
+  const old = staffByUnit({ assignedStaff: [{ employeeId: 'old', artistName: 'Old', roleType: 'lead' }], bookingItems: [{ assignedStaff: [] }, { assignedStaff: [] }] });
+  assert.deepEqual([leadOf(old.get('i:0')).employeeId, leadOf(old.get('i:1')).employeeId], ['old', 'old']);
   assert.equal(leadOf([]), null);
 });
 

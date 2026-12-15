@@ -10,6 +10,8 @@ import User from '../models/User.js';
 import Department from '../models/Department.js';
 import { notify, NOTIFICATION_TYPES } from '../utils/notify.js';
 import { runFollowUpReminders } from './marketingCoordReminders.js';
+import { reportPagesOf, dailyRuleApplies } from './marketingReportPages.js';
+import MarketingDailyReport from '../models/MarketingDailyReport.js';
 
 // FR-11 — Missing-EOD reminders. In-app notifications only (WhatsApp is a later
 // step). Nothing here runs unless startMarketingEodReminders() is called, and it
@@ -56,8 +58,13 @@ export const userForMember = async (member) => {
   return users.find((u) => String(u.name || '').trim().toLowerCase() === name) || null;
 };
 
-const hasReported = async (memberId, dateStr) => {
-  const entry = await MarketingEodEntry.findOne({ memberId, entryDate: dateStr }).select('hoursWorked');
+// Filed = the day entry has hours. From the Setup's "Daily EOD counts as filed from" day, a member who files Daily EOD pages has
+// filed only once that day's Daily EOD is SUBMITTED (services/marketingReportPages.js).
+const hasReported = async (member, dateStr, dailyFrom = null) => {
+  if (dailyFrom && dateStr >= dailyFrom && dailyRuleApplies(dailyFrom, dateStr, await reportPagesOf(member, dateStr))) {
+    return Boolean(await MarketingDailyReport.exists({ memberId: member._id, entryDate: dateStr, status: 'submitted' }));
+  }
+  const entry = await MarketingEodEntry.findOne({ memberId: member._id, entryDate: dateStr }).select('hoursWorked');
   return Boolean(entry && entry.hoursWorked > 0);
 };
 
@@ -116,10 +123,11 @@ export const managerUserIds = async () => {
 // Members with working-day tenure on [dateStr] who have no reported hours.
 const membersMissing = async (dateStr) => {
   const members = await MarketingTeamMember.find({ isActive: true }).sort({ sortOrder: 1 });
+  const dailyFrom = (await MarketingCalendarSetting.findOne().select('dailyReportFrom').lean())?.dailyReportFrom ?? null;
   const missing = [];
   for (const m of members) {
     if (!isInTenure(m, dateStr)) continue;
-    if (!(await hasReported(m._id, dateStr))) missing.push(m);
+    if (!(await hasReported(m, dateStr, dailyFrom))) missing.push(m);
   }
   return missing;
 };

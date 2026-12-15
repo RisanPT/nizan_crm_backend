@@ -2,6 +2,7 @@ import LeadActivity, { FOLLOWUP_CHANNELS } from '../models/LeadActivity.js';
 import Lead from '../models/Lead.js';
 import { applyLostRequest } from './leadController.js';
 import { stampFirstContact } from '../services/leadResponse.js';
+import { checkLostReason } from '../services/notBookedReason.js';
 
 /** The follow-up channel as sent: '' when not given, the lower-case key when it is one of the list, null when it is not. */
 export const channelOf = (v) => {
@@ -32,6 +33,15 @@ export const createLeadActivity = async (req, res) => {
         return res
           .status(400)
           .json({ message: 'A reason is required to mark a lead as Lost' });
+      }
+    }
+
+    // The reason code (AI agent step 3): stored when sent, required only while the agent setting requireNotBookedReason is true.
+    let lostReason = { ok: true, value: null };
+    if (req.body.leadStatus === 'Lost' || req.body.leadStatus === 'Pending Lost Approval') {
+      lostReason = await checkLostReason(req.body);
+      if (!lostReason.ok) {
+        return res.status(400).json({ message: lostReason.errors[0] ?? 'A reason code is required.', errors: lostReason.errors });
       }
     }
 
@@ -72,6 +82,7 @@ export const createLeadActivity = async (req, res) => {
       await applyLostRequest(lead, req, {
         reason: text,
         remarks: String(req.body.remark ?? '').trim() || text,
+        reasonCode: lostReason.value,
       });
     }
 

@@ -24,3 +24,37 @@ export const isSalesRole = (u) => ['sales', 'sales_executive', 'sales_manager', 
 export const mayViewBookingAllocation = (u) => mayViewAllocation(u) || isSalesRole(u);
 /** Switch the whole thing off / to shadow / on. */
 export const mayChangeAllocationMode = (u) => isAdminish(u);
+
+// ── the salesperson's pick AT BOOKING TIME ───────────────────────────────────
+// The user's rule (2026-12-01): "the sales executive need only that booking time" — a salesperson chooses (or changes) the artist on the
+// Add Booking "Artist" step, and once more right after saving when the slot she chose was just taken. After that only CRM, the Artist
+// Head or a manager change it.
+
+/** How long after a booking is made its maker may still choose its artist (a slot taken while she saved). */
+export const BOOKING_TIME_PICK_MIN = 30;
+
+const idOf = (v) => (v == null ? '' : String(v._id ?? v));
+/** The moment a booking was made — from its id (createdAt can be back-dated to the day the client booked). */
+const madeAt = (booking) => {
+  try {
+    const id = booking?._id;
+    if (id && typeof id.getTimestamp === 'function') return id.getTimestamp();
+    const hex = String(id ?? '');
+    return /^[0-9a-f]{24}$/i.test(hex) ? new Date(parseInt(hex.slice(0, 8), 16) * 1000) : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * May [user] — a salesperson — choose the artist of [booking] now? Only the person who made it, within BOOKING_TIME_PICK_MIN minutes of
+ * making it. (Each package must also have no artist yet — services/artistAllocation.js checks that per package.)
+ */
+export const mayPickAtBooking = (user, booking, now = new Date()) => {
+  if (!isSalesRole(user) || !booking) return false;
+  if (!idOf(booking.createdBy) || idOf(booking.createdBy) !== idOf(user?._id)) return false;
+  const made = madeAt(booking);
+  if (!made) return false;
+  const age = now.getTime() - made.getTime();
+  return age >= -60_000 && age <= BOOKING_TIME_PICK_MIN * 60_000;
+};

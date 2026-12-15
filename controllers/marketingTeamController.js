@@ -219,7 +219,7 @@ const feedItem = (a, memberName, groupName) => ({
 // ── the Log Activity form ────────────────────────────────────────────────────
 
 /** Which member a log is for, and may the caller write to them? → { member } | { error } */
-const memberForWrite = async (req, requestedId) => {
+export const memberForWrite = async (req, requestedId) => {
   const own = await findOwnMember(req.user);
   if (!requestedId || (own && String(requestedId) === idOf(own))) {
     if (!own) return { error: { status: 403, message: 'You are not on the Marketing team, so there is nothing to log for.' } };
@@ -232,7 +232,7 @@ const memberForWrite = async (req, requestedId) => {
   return { member, self: false };
 };
 
-const monthLocked = async (memberId, day) => {
+export const monthLocked = async (memberId, day) => {
   const r = await MarketingDashboardRemark.findOne({ memberId, month: day.slice(0, 7) }).select('monthStatus').lean();
   return r?.monthStatus === 'closed';
 };
@@ -244,9 +244,17 @@ export const getLogSetup = async (req, res) => {
   try {
     const date = req.query.date ?? toDateStr();
     if (!isDay(date)) return fail(res, 400, 'The date must be YYYY-MM-DD.');
-    const who = await memberForWrite(req, req.query.memberId ? String(req.query.memberId) : '');
+    const requested = req.query.memberId ? String(req.query.memberId) : '';
+    let who = await memberForWrite(req, requested);
+    // A manager or admin who is not on the team themself has no "Myself" to log for: open the form on the first team member,
+    // and they choose who in "Logging for".
+    if (who.error && !requested && isManager(req.user)) {
+      const first = await MarketingTeamMember.findOne({ isActive: true }).sort({ sortOrder: 1, name: 1 });
+      who = first ? { member: first, self: false } : { error: { status: 404, message: 'No one is on the Marketing team yet. Add the team members in Setup first.' } };
+    }
     if (who.error) return fail(res, who.error.status, who.error.message);
     const { member, self } = who;
+    const onTeam = self || !!(await findOwnMember(req.user));
     const month = date.slice(0, 7);
     const manager = isManager(req.user);
 
@@ -289,6 +297,8 @@ export const getLogSetup = async (req, res) => {
     res.json({
       member: { id: idOf(member), name: member.name, shortName: member.shortName },
       self,
+      // is the caller on the team (so "Myself" is a choice)?
+      onTeam,
       canLogForOthers: manager,
       members: manager ? (await MarketingTeamMember.find({ isActive: true }).sort({ sortOrder: 1, name: 1 }).select('name shortName').lean()).map((m) => ({ id: idOf(m), name: m.name })) : [],
       date,

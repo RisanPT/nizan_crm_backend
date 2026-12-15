@@ -16,6 +16,7 @@ import { regionScopedMatch } from '../utils/geoScope.js';
 import { makeCountsTowardSales, salesCountMatch } from '../utils/salesRules.js';
 import { serviceTypeOf } from './bookingMapController.js';
 import { SALES_TARGET_ROLES } from '../utils/salesAchievement.js';
+import { leadSourceGroup } from '../utils/marketingLeadStages.js';
 import {
   DAY_MS,
   addDays,
@@ -323,11 +324,18 @@ export const getSalesDashboard = async (req, res) => {
       bySalesperson: [...spMap.values()]
         .map((r) => ({ ...r, amount: round2(r.amount) }))
         .sort((a, b) => b.amount - a.amount),
-      leadSources: leadSources.map((s) => ({
-        label: titleCase(s._id) || 'Unspecified',
-        count: s.count,
-        converted: s.converted,
-      })),
+      // the four lead sources (2026-12-08): each saved spelling counted in its group
+      leadSources: [
+        ...leadSources
+          .reduce((m, s) => {
+            const label = leadSourceGroup(s._id).label;
+            const r = m.get(label) ?? { label, count: 0, converted: 0 };
+            r.count += s.count;
+            r.converted += s.converted;
+            return m.set(label, r);
+          }, new Map())
+          .values(),
+      ].sort((a, b) => b.count - a.count),
       // Filter options — a self-scoped salesperson only ever sees themselves.
       salespeople: isSelfScoped(req.user) ? [] : team.map(({ id, name }) => ({ id, name })),
     });
@@ -434,7 +442,7 @@ export const getMarketingDashboard = async (req, res) => {
 
     const sources = new Map();
     for (const l of leads) {
-      const k = titleCase(l.source) || 'Unspecified';
+      const k = leadSourceGroup(l.source).label; // one of the four lead sources (2026-12-08)
       const r = sources.get(k) ?? { label: k, count: 0, converted: 0, revenue: 0 };
       r.count += 1;
       if (converted(l)) r.converted += 1;

@@ -5,7 +5,8 @@ import MetaLeadEvent, { META_EVENT_STATUSES } from '../models/MetaLeadEvent.js';
 import MetaLeadSettings, { META_ASSIGN_MODES } from '../models/MetaLeadSettings.js';
 import { isManagerOrAdmin } from './marketingEodController.js';
 import { SALES_TARGET_ROLES } from '../utils/salesAchievement.js';
-import { checkDays, metaConfig, readLeadgenChanges, verifyMetaSignature } from '../utils/metaLeads.js';
+import { STILL_RUNNING, answerSoon } from '../utils/answerSoon.js';
+import { checkDays, metaConfig, parseMetaJson, readLeadgenChanges, verifyMetaSignature } from '../utils/metaLeads.js';
 import {
   MetaProblem,
   checkMissedLeads,
@@ -15,6 +16,8 @@ import {
   receiveLeadgen,
   retryMetaLead,
   testMetaConnection,
+  pageLeadConnections,
+  isCheckingLeads,
 } from '../services/metaLeads.js';
 
 // ── the webhook (Meta calls it; no login — the signature is the check) ───────
@@ -46,7 +49,7 @@ export const receiveWebhook = async (req, res) => {
   if (!verifyMetaSignature(raw, req.get('x-hub-signature-256'), cfg.appSecret)) return res.status(401).json({ message: 'Bad signature.' });
   let body;
   try {
-    body = JSON.parse(raw.toString('utf8'));
+    body = parseMetaJson(raw.toString('utf8'));
   } catch {
     return res.status(400).json({ message: 'Not JSON.' });
   }
@@ -133,6 +136,9 @@ export const getStatus = async (req, res) => {
     },
     pageIds,
     lastCheck: s.lastCheck?.at ? s.lastCheck : null,
+    checking: isCheckingLeads(),
+    // null until the Pages were read once; leads arrive only from a connected Page, whatever the keys say
+    pagesCheck: s.pagesCheck?.at ? { at: s.pagesCheck.at, total: s.pagesCheck.total ?? 0, connected: s.pagesCheck.connected ?? 0 } : null,
     lastLeadAt: last?.doneAt ?? null,
     counts30: { created: counts.created, existing: counts.existing, failed: counts.failed, waiting: counts.received + counts.working },
     assignees: people.map((p) => ({ id: String(p._id), name: p.name, role: p.role })),
@@ -198,11 +204,33 @@ export const checkMissed = async (req, res) => {
   const days = checkDays(req.body?.days);
   if (days == null) return res.status(400).json({ message: 'Choose 1 to 90 days (Meta keeps leads for 90 days).' });
   try {
-    const r = await checkMissedLeads({ days, byName: req.user?.name || '' });
+    const r = await answerSoon(checkMissedLeads({ days, byName: req.user?.name || '' }), 'Meta missed-lead check');
+    if (r === STILL_RUNNING) return res.status(202).json({ running: true, message: 'Still checking — the result shows here when it finishes.' });
     if (r.busy) return res.status(409).json({ message: 'A check is already running. Try again in a minute.' });
     res.json(r);
   } catch (err) {
     if (err instanceof MetaProblem) return res.status(409).json({ message: err.problem.text, code: err.problem.code });
     throw err;
+  }
+};
+
+// @route GET /api/meta/pages — each known Facebook Page and whether its new leads reach the CRM (the app subscribed to its leads).
+export const getPages = async (_req, res) => {
+  try {
+    res.json(await pageLeadConnections());
+  } catch (e) {
+    if (e instanceof MetaProblem) return res.status(e.problem?.code === 'not_configured' ? 409 : 502).json({ message: e.problem?.text ?? 'Meta refused the request.' });
+    throw e;
+  }
+};
+
+// @route POST /api/meta/pages/connect — subscribe the app to the Pages' leads (what the webhook needs). Marketing Manager / admin only.
+export const connectPages = async (req, res) => {
+  if (!isManagerOrAdmin(req.user)) return res.status(403).json({ message: 'Only the Marketing Manager or Admin can connect the Pages.' });
+  try {
+    res.json(await pageLeadConnections({ connect: true }));
+  } catch (e) {
+    if (e instanceof MetaProblem) return res.status(e.problem?.code === 'not_configured' ? 409 : 502).json({ message: e.problem?.text ?? 'Meta refused the request.' });
+    throw e;
   }
 };

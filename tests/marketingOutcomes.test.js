@@ -101,6 +101,8 @@ test('campaign type: the lead\'s source first (WhatsApp, website, calls), then t
   assert.equal(t(lead({ source: 'Paid Ads Leads' }), { objective: 'lead_generation' }), 'lead_gen');
   assert.equal(t(lead({ source: 'Paid Ads Leads' }), { objective: 'messages' }), 'whatsapp');
   assert.equal(t(lead({ source: 'Trial Campaign Leads' }), { objective: 'traffic' }), 'form');
+  assert.equal(t(lead({ source: 'WhatsApp (Organic)' }), { platform: 'events', objective: 'lead_generation' }), 'events');
+  assert.equal(t(lead({ source: 'Missed call' }), { platform: 'offline' }), 'offline');
   assert.equal(t(lead({ source: 'Paid Ads Leads' }), { objective: 'conversions' }), 'form');
   assert.equal(t(lead({ source: 'Paid Ads Leads' }), { objective: 'engagement' }), 'others');
   assert.equal(t(lead({ source: '' }), { objective: '' }), 'others', 'an empty source is not "WhatsApp" here');

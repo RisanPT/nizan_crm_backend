@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLookup, districtKey, isValidPincode, matchDistrict, normalizePincode, placeOfDistrict } from '../utils/pincodeLookup.js';
+import { buildLookup, districtFromNeighbours, districtKey, isValidPincode, matchDistrict, normalizePincode, placeOfDistrict } from '../utils/pincodeLookup.js';
 
 const zone = { _id: 'z1', name: 'South' };
 const state = { _id: 's1', name: 'Kerala', zone };
@@ -108,4 +108,23 @@ test('nothing known at all', () => {
 test('our list wins over a differing place lookup', () => {
   const r = buildLookup({ code: '673001', master: { status: 'active', district: kozhikode }, geo: { lat: 1, lng: 2, label: 'X' }, suggested: wayanad });
   assert.deepEqual([r.source, r.district.name], ['master', 'Kozhikode']);
+});
+
+test('district names match whatever the spelling: doubled letters, old names (2026-12-01 — the map said "Kozhikode", our list "Kozhikkode")', () => {
+  const ours = [{ _id: 'k', name: 'Kozhikkode' }, { _id: 's', name: 'Kasargod' }, { _id: 'e', name: 'Ernakulam' }, { _id: 'w', name: 'Wayanad' }, { _id: 'p', name: 'Pathanamthitta' }];
+  const hit = (n) => matchDistrict(n, ours)?._id ?? null;
+  assert.deepEqual(['Kozhikode', 'Calicut', 'KOZHIKODE District', 'Kasaragod', 'Kochi', 'Cochin', 'Wynad', 'Pathanamthita'].map(hit), ['k', 'k', 'k', 's', 'e', 'e', 'w', 'p']);
+  assert.equal(hit('Vatakara'), null, 'a taluk is not a district');
+  // two of ours spelled alike: the exact spelling, else none
+  assert.equal(matchDistrict('Kozhikode', [{ _id: 'a', name: 'Kozhikode' }, { _id: 'b', name: 'Kozhikkode' }])?._id, 'a');
+  assert.equal(matchDistrict('Calicut', [{ _id: 'a', name: 'Kozhikode' }, { _id: 'b', name: 'Kozhikkode' }]), null);
+});
+
+test('a pincode no name places: the district of our nearest-numbered pincodes (all agreeing), never a wide block', () => {
+  const master = [{ code: '673104', district: 'K' }, { code: '673121', district: 'W' }, { code: '673122', district: 'W' }, { code: '673001', district: 'K' }];
+  assert.equal(districtFromNeighbours('673101', master), 'K', 'Vadakara: 673104 is its neighbour');
+  assert.equal(districtFromNeighbours('673125', master), 'W', 'Kalpetta side');
+  assert.equal(districtFromNeighbours('673112', master), '', '673104 and 673121/2 within ±10 disagree');
+  assert.equal(districtFromNeighbours('673571', master), '', 'nobody near');
+  assert.equal(districtFromNeighbours('67310', master), '');
 });

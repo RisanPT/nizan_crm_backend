@@ -3,6 +3,7 @@ import Competitor from '../models/Competitor.js';
 import CompetitorSnapshot from '../models/CompetitorSnapshot.js';
 import ScoringConfig from '../models/ScoringConfig.js';
 import Region from '../models/Region.js';
+import CompetitorWatch from '../models/CompetitorWatch.js';
 
 // Only the digital-marketing admin (and full-access managers) manage this module.
 const MARKETING_ROLES = ['admin', 'manager', 'marketing_admin'];
@@ -140,9 +141,28 @@ export const getCompetitors = async (req, res) => {
     const byId = new Map(
       latest.map((row) => [row._id.toString(), row.snapshot])
     );
+    // the latest Daily EOD competitor watch on each (models/CompetitorWatch.js) — its numbers can fill the weekly snapshot
+    const watches = await CompetitorWatch.aggregate([
+      { $match: { status: 'submitted', competitor: { $ne: null } } },
+      { $sort: { date: -1, updatedAt: -1 } },
+      { $group: { _id: '$competitor', w: { $first: '$$ROOT' } } },
+    ]);
+    const watchOf = new Map(
+      watches.map((row) => [row._id.toString(), {
+        id: row.w._id,
+        date: row.w.date,
+        authorName: row.w.authorName,
+        followers: row.w.instagram?.followers ?? null,
+        postsPerWeek: row.w.instagram?.postsPerWeek ?? null,
+        engagementRate: row.w.instagram?.engagementRate ?? null,
+        reviewCount: row.w.onlinePresence?.reviewCount ?? null,
+        googleRating: row.w.onlinePresence?.googleRating ?? null,
+      }])
+    );
     const result = competitors.map((c) => ({
       ...c,
       latestSnapshot: byId.get(c._id.toString()) ?? null,
+      latestWatch: watchOf.get(c._id.toString()) ?? null,
     }));
     res.json(result);
   } catch (error) {
@@ -155,8 +175,16 @@ const normalizeObjectId = (value) => {
   return v && mongoose.Types.ObjectId.isValid(v) ? v : null;
 };
 
+// Direct / Aspirational / Emerging — from `tier`, or a CSV's "Type" column.
+const COMPETITOR_TIERS = ['direct', 'aspirational', 'emerging'];
+const cleanTier = (v) => {
+  const s = String(v ?? '').trim().toLowerCase();
+  return COMPETITOR_TIERS.includes(s) ? s : '';
+};
+
 const cleanCompetitor = (b) => ({
   name: String(b.name ?? '').trim(),
+  tier: cleanTier(b.tier ?? b.type),
   city: String(b.city ?? '').trim(),
   region: String(b.region ?? '').trim(),
   regionId: normalizeObjectId(b.regionId),
@@ -200,7 +228,7 @@ export const updateCompetitor = async (req, res) => {
     }
     const data = cleanCompetitor(req.body);
     for (const key of Object.keys(data)) {
-      if (req.body[key] !== undefined) competitor[key] = data[key];
+      if (req.body[key] !== undefined || (key === 'tier' && req.body.type !== undefined)) competitor[key] = data[key];
     }
     if (req.body.active !== undefined) competitor.active = !!req.body.active;
     await competitor.save();
@@ -220,6 +248,8 @@ export const deleteCompetitor = async (req, res) => {
       return res.status(404).json({ message: 'Competitor not found' });
     }
     await CompetitorSnapshot.deleteMany({ competitor: req.params.id });
+    // Daily EOD watches stay with the reports they were filed in (they keep the competitor's name)
+    await CompetitorWatch.updateMany({ competitor: req.params.id }, { $set: { competitor: null } });
     res.json({ message: 'Competitor removed', id: req.params.id });
   } catch (error) {
     res.status(500).json({ message: error.message });

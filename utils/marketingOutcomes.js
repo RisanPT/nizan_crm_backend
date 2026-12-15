@@ -1,5 +1,5 @@
 import { revenueOf } from './workProfit.js';
-import { isQualified, sourceKeyOf } from './marketingLeadStages.js';
+import { isQualified, isWebsiteLead, sourceKeyOf } from './marketingLeadStages.js';
 
 // The figures the Lead Report, the Campaigns hub and the Marketing Weekly Report SHARE — one definition each, so the three screens agree
 // (the marketing document: "live data must reconcile across screens; build from one source"). Pure (tests/marketingOutcomes.test.js).
@@ -176,6 +176,8 @@ export const CAMPAIGN_TYPES = [
   { key: 'whatsapp', label: 'WhatsApp / messages' },
   { key: 'form', label: 'Website form' },
   { key: 'calls', label: 'Calls' },
+  { key: 'offline', label: 'Offline' },
+  { key: 'events', label: 'Events' },
   { key: 'others', label: 'Others' },
 ];
 export const campaignTypeLabel = (key) => CAMPAIGN_TYPES.find((t) => t.key === key)?.label ?? 'Others';
@@ -184,6 +186,7 @@ const CALL_RX = /\b(call|calls|phone|telephone|missed call)\b/i;
 
 /**
  * The type of a campaign lead, from the campaign's objective and the lead's own source:
+ *  • an Offline or Events campaign (its platform) → Offline / Events;
  *  • the lead came on WhatsApp (its source) → WhatsApp; from the website → Website form; by phone ("call" in the source) → Calls;
  *  • otherwise the objective decides: Lead Generation → Lead gen (the ad's instant form); Messages → WhatsApp / messages;
  *    Traffic / Conversions → Website form; anything else (Engagement, Reach, Other, not set) → Others.
@@ -191,9 +194,11 @@ const CALL_RX = /\b(call|calls|phone|telephone|missed call)\b/i;
  * (most ad leads are typed as "Paid Ads Leads").
  */
 export const campaignTypeOf = (lead, campaign) => {
+  // an Offline or Events campaign is how the lead was won, whatever number the lead then messaged or called
+  if (campaign?.platform === 'offline' || campaign?.platform === 'events') return campaign.platform;
   const src = sourceKeyOf(lead?.source);
   if (src === 'whatsapp' && String(lead?.source ?? '').trim()) return 'whatsapp';
-  if (src === 'website') return 'form';
+  if (src === 'website' || isWebsiteLead(lead)) return 'form';
   if (CALL_RX.test(String(lead?.source ?? ''))) return 'calls';
   switch (campaign?.objective) {
     case 'lead_generation':

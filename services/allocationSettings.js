@@ -73,6 +73,11 @@ export const cleanSettingsInput = (b = {}, { mayChangeMode = false } = {}) => {
     if (!['half_full', 'day_full'].includes(b.extraWhen)) return { ok: false, message: 'Extras come once a half is full, or the whole day.' };
     out.extraWhen = b.extraWhen;
   }
+  // the base rule is one of the rules (the Artist Head / CRM Head may switch it), not the on / off of the whole allocation
+  if (b.baseLocation !== undefined) {
+    if (!['off', 'on'].includes(b.baseLocation)) return { ok: false, message: 'The nearest-base rule is on or off.' };
+    out.baseLocation = b.baseLocation;
+  }
   return { ok: true, value: out };
 };
 

@@ -16,8 +16,23 @@ const artistTeamSchema = new mongoose.Schema(
       evening: { type: Number, default: 1, min: 0, max: 4 },
     },
     extraAllowed: { type: Boolean, default: true }, // may take an EXTRA (4th) slot on a peak day
+    // The region the team works in (Calicut, Kochi…) — automatic allocation gives her new works only in this region (2026-12-02).
+    // Empty = the main artist's region in HR (services/artistTeams.js loadTeams).
+    regionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Region', default: null },
     preferredDistrictIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'District' }], default: [] },
     preferredPincodes: { type: [String], default: [] },
+    // Where she starts her day (home or studio) — the first work of her day goes to the nearest free team when the base rule is on
+    // (AllocationSettings.baseLocation). Placed when saved (services/artistTeams.js): from a map link, else the pincode's centre. Only
+    // the distance is ever shown to sales, never the place.
+    base: {
+      pincode: { type: String, default: '' },
+      mapUrl: { type: String, default: '', maxlength: 500 },
+      lat: { type: Number, default: null },
+      lng: { type: Number, default: null },
+      precision: { type: String, enum: ['pin', 'pincode', ''], default: '' },
+      label: { type: String, default: '', maxlength: 120 },
+      setAt: { type: Date, default: null },
+    },
     notes: { type: String, default: '', trim: true, maxlength: 500 },
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     updatedByName: { type: String, default: '' },
