@@ -14,6 +14,8 @@
 //   POST /quotes          a draft quote at the CRM's price, or a handover instead; 409 QUOTES_DISABLED unless quotesEnabled (Phase B)
 //   GET  /quotes/:id      the quote, expiry computed on read                                                       (scope quotes:write)
 //   GET  /agent-config    ?market= -> { market, model, effort, enabledLanguages, mode, quotesEnabled, sendEnabled, stopped } (settings:read)
+//                         Option B: ?market=unknown answers for a lead WITHOUT a market (mode = marketlessLeadMode, manual or hybrid;
+//                         both switches false). A missing market stays 400.
 // Every route after login is limited per client (429 with Retry-After) and every call is written to the audit log. Leads, availability, route
 // and history are refused with 423 while the admin has stopped the sales agent; raising an alert, creating a handover and storing an inbound
 // message always work. NOTHING here sends anything to a customer.

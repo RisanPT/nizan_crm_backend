@@ -6,7 +6,7 @@ import mongoose from 'mongoose';
 import Lead from '../models/Lead.js';
 import { phoneSuffixFilter } from '../utils/phone.js';
 import { istDayKey, todayIst } from '../utils/istDate.js';
-import { effectiveMode } from '../utils/agentSettings.js';
+import { effectiveMode, leadSalesMode } from '../utils/agentSettings.js';
 import { decideRoute, validateRouteInput } from '../utils/botRouter.js';
 import { buildSummary } from '../utils/agentHandovers.js';
 import { loadAgentSettings } from './agentSettings.js';
@@ -99,7 +99,11 @@ export const routeLead = async (body, botName, today = todayIst()) => {
     handover = { required: true, reason: decision.handoverReason, id: made.ok ? made.handover.id : null, created: made.ok ? made.created || justOpened >= 0 : false };
   }
   if (settings) {
-    if (effectiveMode(settings, 'sales', decision.market) === 'manual') notes.push('mode_manual');
+    // Option B: only a lead with no market at all (none decided now, none on the lead) follows marketlessLeadMode (manual by default, so
+    // 'mode_manual' as before). Every other case is exactly as before Option B.
+    const noMarket = !decision.market && !lead.agentMarket;
+    const mode = noMarket ? leadSalesMode(settings, '') : effectiveMode(settings, 'sales', decision.market);
+    if (mode === 'manual') notes.push('mode_manual');
   }
   const open = await openHandoverOf(lead._id);
   if (open?.status === 'assigned') notes.push('handover_assigned_bot_paused');

@@ -6,6 +6,10 @@ import { checkEffort, checkLanguages, checkModel, checkPackageIds } from './agen
 export const MARKETS = ['kerala', 'bangalore', 'chennai'];
 export const FUNCTIONS = ['marketing', 'sales'];
 export const MODES = ['manual', 'hybrid', 'automatic'];
+// Option B: the sales mode of a lead that has NO market yet (agentMarket ''). Only manual (the default) or hybrid: never automatic, so the
+// agent can never send to such a lead by itself. `market=unknown` is how the bot asks GET /api/bot/agent-config for these leads.
+export const MARKETLESS_MODES = ['manual', 'hybrid'];
+export const UNKNOWN_MARKET = 'unknown';
 
 const perMarket = (value) => Object.fromEntries(MARKETS.map((m) => [m, value]));
 
@@ -37,6 +41,9 @@ export const DEFAULT_AGENT_SETTINGS = {
   sendEnabled: perMarket(false),
   // The CRM packages the AI may quote (ids). Empty = none: the AI quotes nothing until an admin lists the current packages.
   quotePackageIds: [],
+  // Option B: a lead without a market. 'manual' = staff reply by hand (today's behaviour); 'hybrid' = the AI may DRAFT (the city question),
+  // staff approve. Quotes and sent messages stay refused for such a lead whatever this says (no market = no price, no send).
+  marketlessLeadMode: 'manual',
 };
 
 export const DUTY_KEYS = ['payment_alert_owner', 'payment_alert_backup', 'refund_approver'];
@@ -101,6 +108,7 @@ const ruleOf = (path) => {
   if (a === 'effort' && MARKETS.includes(b) && !c) return { kind: 'check', check: checkEffort, says: 'one of low, medium, high, xhigh, max, or null for the service default' };
   if (a === 'enabledLanguages' && MARKETS.includes(b) && !c) return { kind: 'check', check: checkLanguages, says: 'null (the service default) or a non-empty list of different codes from en, ml, ta, kn, hi, te' };
   if (path === 'quotePackageIds') return { kind: 'check', check: checkPackageIds, says: 'a list of 0 to 20 different package ids' };
+  if (path === 'marketlessLeadMode') return { kind: 'marketless' };
   if (LIMITS[path]) return { kind: 'int', limits: LIMITS[path] };
   return null;
 };
@@ -138,6 +146,9 @@ export const validatePatch = (patch) => {
       const r = rule.check(raw);
       if (!r.ok) errors.push(`"${path}" must be ${rule.says}.`);
       else changes[path] = r.value;
+    } else if (rule.kind === 'marketless') {
+      if (!MARKETLESS_MODES.includes(raw)) errors.push(`"${path}" must be one of ${MARKETLESS_MODES.join(', ')} (a lead without a market is never automatic).`);
+      else changes[path] = raw;
     } else if (rule.kind === 'mode') {
       if (!MODES.includes(raw)) errors.push(`"${path}" must be one of ${MODES.join(', ')}.`);
       else changes[path] = raw;
@@ -170,6 +181,17 @@ export const effectiveMode = (settings, fn, market) => {
   if (getPath(settings, `stopped.${fn}`) === true) return 'manual';
   const mode = getPath(settings, `modes.${fn}.${market}`);
   return MODES.includes(mode) ? mode : 'manual';
+};
+
+/**
+ * Option B: the sales mode for ONE lead, by the lead's market. With a market: that market's mode (effectiveMode, unchanged). Without one
+ * ('' / null): marketlessLeadMode — 'hybrid' only when set to exactly that, else manual (so a bad stored value is manual, never automatic) —
+ * and manual whenever the admin has stopped sales.
+ */
+export const leadSalesMode = (settings, market) => {
+  if (market) return effectiveMode(settings, 'sales', market);
+  if (getPath(settings, 'stopped.sales') === true) return 'manual';
+  return getPath(settings, 'marketlessLeadMode') === 'hybrid' ? 'hybrid' : 'manual';
 };
 
 export const windowDaysFor = (settings, market) => getPath(settings, `bookingWindowDays.${market}`) ?? DEFAULT_AGENT_SETTINGS.bookingWindowDays.kerala;
