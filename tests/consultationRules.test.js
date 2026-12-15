@@ -15,6 +15,7 @@ import {
   historyEntry,
   initialRemindersSent,
   intervalsOverlap,
+  isStylistRoleName,
   tiersUpTo,
   normalizeMeetingLink,
   parseSchedule,
@@ -398,4 +399,25 @@ test('parseStatusFilter only accepts the known statuses as plain strings', () =>
   assert.equal(parseStatusFilter({ $ne: 'Cancelled' }), null);
   assert.equal(parseStatusFilter(['Completed']), null);
   assert.equal(parseStatusFilter(undefined), null);
+});
+
+test('isStylistRoleName: only stylist roles are offered in the stylist pickers', () => {
+  for (const [key, label] of [
+    ['stylist', 'Stylist'],
+    ['stylist_lead', 'Stylist Lead'],
+    ['bridal_stylist', ''],
+    ['consultant', 'Senior Stylist'],
+  ]) {
+    assert.equal(isStylistRoleName(key, label), true, `${key}/${label}`);
+  }
+  for (const [key, label] of [
+    ['admin', 'Admin'],
+    ['manager', 'Manager'],
+    ['dev_admin', 'Dev Admin'],
+    ['sales', 'Sales Executive'],
+    ['', ''],
+    [null, undefined],
+  ]) {
+    assert.equal(isStylistRoleName(key, label), false, `${key}/${label}`);
+  }
 });

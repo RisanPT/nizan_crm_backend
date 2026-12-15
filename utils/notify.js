@@ -34,6 +34,8 @@ export const NOTIFICATION_TYPES = {
   BOOKING_CREATED: 'booking_created',
   REPORT_UPLOADED: 'report_uploaded',
   REVIEW_SUBMITTED: 'review_submitted',
+  // The bride submitted her Booking confirmation form (price mismatch → Sales leaders too).
+  BOOKING_FORM_SUBMITTED: 'booking_form_submitted',
   CLIENT_MESSAGE: 'client_message',
   MONTH_END_SUMMARY: 'month_end_summary',
   // The CEO's once-a-day line: what needs their decision and what is stuck with the team.

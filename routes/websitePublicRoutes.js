@@ -8,6 +8,7 @@ import {
   getGallery,
   getLocations,
   getPackages,
+  getReviews,
 } from '../controllers/website/publicController.js';
 import { submitEnquiry } from '../controllers/website/enquiryController.js';
 import { getPreviewContent } from '../controllers/website/previewController.js';
@@ -18,6 +19,7 @@ const router = express.Router();
 router.get('/content', getContent);
 router.get('/gallery', getGallery);
 router.get('/packages', getPackages);
+router.get('/reviews', getReviews); // staff-approved client testimonials
 router.get('/locations', getLocations); // regions → districts for location pricing
 router.get('/availability', getAvailabilityMonth);
 router.get('/availability/:date', getAvailabilityDate);

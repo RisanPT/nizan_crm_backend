@@ -1139,6 +1139,13 @@ export const getPublicBookings = async (req, res) => {
   }
 };
 
+// The payment screenshot Sales upload when they convert a lead themselves
+// (already on Cloudinary — the app sends its link). Kept so Accounts can see it.
+export const manualAdvanceScreenshot = (url) => {
+  const s = typeof url === 'string' ? url.trim() : '';
+  return /^https:\/\/\S+$/i.test(s) && s.length <= 1000 ? { advanceScreenshotUrl: s } : {};
+};
+
 export const createBooking = async (req, res) => {
   const {
     bookingItems = [],
@@ -1324,6 +1331,29 @@ export const createBooking = async (req, res) => {
             selectedDates: effectiveSchedule.selectedDates,
           })
         : computedAdvanceAmount;
+    // A booking made from the client's booking confirmation form (controllers/bookingFormController.js
+    // sets req.bookingForm — never read from the request body): the advance is what she says she paid
+    // (Accounts verify it against her screenshot), and the discount brings the final amount to what she
+    // confirmed from the quote.
+    const fromForm = req.bookingForm || null;
+    let advanceToSave = finalAdvanceAmount;
+    let discountToSave = discountAmount;
+    let discountValueToSave = discountValue;
+    if (fromForm) {
+      advanceToSave = Math.max(0, Number(fromForm.advanceAmount) || 0);
+      if (fromForm.payable != null && Number.isFinite(Number(fromForm.payable))) {
+        discountToSave = Math.max(0, finalTotalPrice - Number(fromForm.payable));
+        discountValueToSave = discountToSave;
+      }
+      // Per-package advances add up to her advance (first package takes the remainder).
+      if (normalizedBookingItems.length > 0) {
+        const n = normalizedBookingItems.length;
+        const each = Math.floor(advanceToSave / n);
+        normalizedBookingItems.forEach((item, i) => {
+          item.advanceAmount = i === 0 ? advanceToSave - each * (n - 1) : each;
+        });
+      }
+    }
     const summaryAssignedStaff =
       normalizedBookingItems.length > 0
         ? summarizeAssignedStaff(normalizedBookingItems, normalizedAssignedStaff)
@@ -1526,10 +1556,10 @@ export const createBooking = async (req, res) => {
       serviceStart: effectiveSchedule.serviceStartValue,
       serviceEnd: effectiveSchedule.serviceEndValue,
       totalPrice: finalTotalPrice,
-      advanceAmount: finalAdvanceAmount,
-      discountAmount,
+      advanceAmount: advanceToSave,
+      discountAmount: discountToSave,
       discountType,
-      discountValue,
+      discountValue: discountValueToSave,
       discountReason: (discountReason ?? discountNote ?? '').toString().trim(),
       assignedStaff: summaryAssignedStaff,
       addons: normalizedAddons,
@@ -1541,6 +1571,14 @@ export const createBooking = async (req, res) => {
       createdByName: req.user?.name ?? '',
       // where it came from and its first status, for the CRM figures (utils/crmBookingAudit.js)
       ...creationAudit({ status: normalizedStatus, user: req.user }),
+      ...(fromForm
+        ? {
+            origin: 'client_form',
+            bookingFormId: fromForm.formId ?? null,
+            advanceScreenshotUrl: String(fromForm.proofUrl || ''),
+            advanceScreenshotPublicId: String(fromForm.proofPublicId || ''),
+          }
+        : manualAdvanceScreenshot(req.body?.advanceScreenshotUrl)),
     });
 
     // A booking for a known lead's number converts that lead automatically.

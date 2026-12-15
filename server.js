@@ -26,6 +26,7 @@ import stateRoutes from './routes/stateRoutes.js';
 import districtRoutes from './routes/districtRoutes.js';
 import pincodeRoutes from './routes/pincodeRoutes.js';
 import addonServiceRoutes from './routes/addonServiceRoutes.js';
+import couponRoutes from './routes/couponRoutes.js';
 import blockedDateRoutes from './routes/blockedDateRoutes.js';
 import vehicleRoutes from './routes/vehicleRoutes.js';
 import fuelExpenseRoutes from './routes/fuelExpenseRoutes.js';
@@ -76,6 +77,7 @@ import departmentRoutes from './routes/departmentRoutes.js';
 import adminExpenseRoutes from './routes/adminExpenseRoutes.js';
 import expenseCategoryRoutes from './routes/expenseCategoryRoutes.js';
 import reviewRoutes from './routes/reviewRoutes.js';
+import bookingFormRoutes from './routes/bookingFormRoutes.js';
 import clientAuthRoutes from './routes/clientAuthRoutes.js';
 import clientRoutes from './routes/clientRoutes.js';
 import chatRoutes from './routes/chatRoutes.js';
@@ -272,6 +274,7 @@ app.use('/api/states', stateRoutes);
 app.use('/api/districts', districtRoutes);
 app.use('/api/pincodes', pincodeRoutes);
 app.use('/api/addon-services', addonServiceRoutes);
+app.use('/api/coupons', couponRoutes);                 // Services → Coupons (% off package price, applied in Quotes)
 app.use('/api/blocked-dates', blockedDateRoutes);
 app.use('/api/vehicles', vehicleRoutes);
 app.use('/api/fuel-expenses', fuelExpenseRoutes);
@@ -367,6 +370,7 @@ app.use('/api/whatsapp', whatsappRoutes);           // TeamN Chat: send quotatio
 app.use('/api/geo', geoRoutes);                    // Road distance from HQ (OpenRouteService)
 app.use('/api/company-reports', companyReportRoutes); // Per-department report library
 app.use('/api/reviews', reviewRoutes);                // Post-service client review forms
+app.use('/api/booking-form', bookingFormRoutes);      // Bride's one-time booking confirmation form (public link + staff card)
 app.use('/api/client/auth', clientAuthRoutes);        // Client app: phone-OTP / magic-link login (public)
 app.use('/api/client', clientRoutes);                 // Client app: my-profile / my-bookings (protectClient)
 app.use('/api/chat', chatRoutes);                     // Concierge chat (client + staff)

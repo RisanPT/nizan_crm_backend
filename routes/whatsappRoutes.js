@@ -5,6 +5,7 @@ import {
   getWhatsAppStatus,
   pingWhatsApp,
   sendWhatsAppDocument,
+  renderPrintPdf,
   getWhatsAppHistory,
 } from '../controllers/whatsappController.js';
 
@@ -33,6 +34,7 @@ router.use(protect);
 router.get('/status', getWhatsAppStatus);
 router.get('/ping', admin, pingWhatsApp);
 router.get('/history', getWhatsAppHistory);
+router.post('/pdf', singlePdf, renderPrintPdf);
 router.post('/:mode(handover|send)', singlePdf, sendWhatsAppDocument);
 
 export default router;

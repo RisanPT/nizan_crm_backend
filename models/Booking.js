@@ -495,7 +495,8 @@ const bookingSchema = mongoose.Schema(
     // ── CRM: where a request came from, who decided it, who owns it (utils/crmBookingAudit.js) ──
     // Never filled in for the past — a booking from before this has none of it, and the CRM figures say "—".
     // '' = from before this was recorded; 'public' = a request from the public booking form; 'staff' = made in the app.
-    origin: { type: String, enum: ['', 'public', 'staff'], default: '' },
+    // 'client_form' = made from the client's booking confirmation form (pending until Sales confirm it).
+    origin: { type: String, enum: ['', 'public', 'staff', 'client_form'], default: '' },
     statusHistory: {
       type: [
         new mongoose.Schema(
@@ -534,6 +535,11 @@ const bookingSchema = mongoose.Schema(
       default: '',
     },
     advanceMode: { type: String, default: '', trim: true },
+    // The payment screenshot the client uploaded on her booking confirmation form. An advance she
+    // reported herself always waits for Accounts to verify it (never auto-verified).
+    advanceScreenshotUrl: { type: String, default: '' },
+    advanceScreenshotPublicId: { type: String, default: '' },
+    bookingFormId: { type: mongoose.Schema.Types.ObjectId, ref: 'BookingForm', default: null },
     advancePaymentRef: { type: String, default: '', trim: true },
     advanceMoneyAccount: { type: mongoose.Schema.Types.ObjectId, ref: 'BankAccount', default: null },
     advanceLedgerAccount: { type: mongoose.Schema.Types.ObjectId, ref: 'ChartOfAccount', default: null },
