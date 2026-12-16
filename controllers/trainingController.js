@@ -10,11 +10,15 @@ import { isOwnSession } from '../utils/myTraining.js';
 import { scopeFilter, canManageEmployee, isHrWide } from '../utils/hrDeptScope.js';
 import { uploadLmsImage, uploadLmsPresentation, destroyLmsFile, isOurLmsUrl, fetchLmsFile } from '../utils/lmsMedia.js';
 import { getMediaLink } from './marketingMediaController.js';
+import { isArtistHead } from '../utils/allocationAccess.js';
 
 // Training & LMS (2026-12-04): course files, the training assignment sheet and
 // learning paths. HR (the `lms` keys, HR-wide) runs it; a department head for
 // their own staff; the trainer moves their own trainings along; a trainee only
 // sees theirs.
+// 2026-12-14: the Artist Head assigns most trainings — they assign, run,
+// remove and report on trainings for any staff member, but the course
+// catalogue and learning paths stay with HR.
 
 const HR_KEYS = ['lms'];
 const idOk = (v) => mongoose.Types.ObjectId.isValid(String(v || ''));
@@ -24,6 +28,7 @@ const canManage = (user) => {
   const role = String(user?.role || '').toLowerCase();
   if (role === 'admin' || role === 'manager' || role === 'hr') return true;
   if (user?.isDepartmentHead) return true;
+  if (isArtistHead(user)) return true;
   const perms = user?.permissions || [];
   return perms.includes('lms') || perms.includes('staff');
 };
@@ -134,10 +139,15 @@ const getModuleVideo = asyncHandler(async (req, res) => {
 
 const NEXT = { assigned: 'in_training', in_training: 'submitted', submitted: 'approved' };
 
-/// HR / dept head in scope of the trainee, or the trainer of this row.
+/// May assign / manage trainings of this employee: the Artist Head (anyone),
+/// HR, or a department head for their own staff.
+const mayTrain = async (req, employeeId) =>
+  isArtistHead(req.user) || (canManage(req.user) && (await canManageEmployee(req, employeeId, HR_KEYS)));
+
+/// HR / Artist Head / dept head in scope of the trainee, or the trainer of this row.
 const mayRun = async (req, row) => {
   if (myEmp(req) && String(row.trainerId) === myEmp(req)) return true;
-  return canManage(req.user) && (await canManageEmployee(req, row.traineeId, HR_KEYS));
+  return mayTrain(req, row.traineeId);
 };
 /// Approve a submitted training, or send one back: HR / a head over the trainee (the Artist Head) — never the trainer of this session
 /// (2026-12-08: she runs it from My Training; a fellow artist is not its quality check).
@@ -155,7 +165,9 @@ const rowOr404 = async (req, res) => {
 // GET /lms/training — HR: everyone in scope; others: trainings they give or take.
 const getTrainings = asyncHandler(async (req, res) => {
   let filter;
-  if (canManage(req.user)) {
+  if (isArtistHead(req.user)) {
+    filter = {};
+  } else if (canManage(req.user)) {
     const scope = await scopeFilter(req, HR_KEYS, 'traineeId');
     filter = myEmp(req) && Object.keys(scope).length ? { $or: [scope, { trainerId: myEmp(req) }] } : scope;
   } else if (myEmp(req)) {
@@ -195,7 +207,7 @@ const createTrainings = asyncHandler(async (req, res) => {
   if (!course) { res.status(404); throw new Error('Course not found'); }
   if (!trainer) { res.status(404); throw new Error('Trainer not found'); }
   for (const t of trainees) {
-    if (!(await canManageEmployee(req, t._id, HR_KEYS))) {
+    if (!(await mayTrain(req, t._id))) {
       res.status(403); throw new Error(`${t.name} is not in your department`);
     }
   }
@@ -287,8 +299,8 @@ const removeTrainingPhoto = asyncHandler(async (req, res) => {
 // DELETE /lms/training/:id
 const deleteTraining = asyncHandler(async (req, res) => {
   const row = await rowOr404(req, res);
-  if (!(canManage(req.user) && (await canManageEmployee(req, row.traineeId, HR_KEYS)))) {
-    res.status(403); throw new Error('Only HR can delete a training');
+  if (!(await mayTrain(req, row.traineeId))) {
+    res.status(403); throw new Error('Only HR or the Artist Head can delete a training');
   }
   await row.deleteOne();
   for (const p of row.photos || []) await destroyLmsFile(p.url);
@@ -349,7 +361,7 @@ const assignPath = asyncHandler(async (req, res) => {
   ]);
   if (!trainer) { res.status(404); throw new Error('Trainer not found'); }
   for (const t of trainees) {
-    if (!(await canManageEmployee(req, t._id, HR_KEYS))) { res.status(403); throw new Error(`${t.name} is not in your department`); }
+    if (!(await mayTrain(req, t._id))) { res.status(403); throw new Error(`${t.name} is not in your department`); }
   }
   const byId = new Map(courses.map((c) => [String(c._id), c]));
   const ordered = path.courseIds.map((id) => byId.get(String(id))).filter(Boolean);

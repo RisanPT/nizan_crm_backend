@@ -193,6 +193,14 @@ const reviewSchema = mongoose.Schema(
     reviewPosted: { type: Boolean, default: false },
     referralOpportunity: { type: Boolean, default: false },
     managerComments: { type: String, default: '' },
+
+    // ── Team N website ──
+    // Staff approve a testimonial for the public website. Only allowed when
+    // the review is submitted, has a testimonial and the client ticked
+    // marketingConsent (checked in updateReview and again in the public query).
+    showOnWebsite: { type: Boolean, default: false, index: true },
+    websiteApprovedAt: { type: Date, default: null },
+    websiteApprovedByName: { type: String, default: '' },
   },
   { timestamps: true },
 );

@@ -79,8 +79,10 @@ export const syncBookingAdvance = async (booking, previousAdvance, userId = null
   const set = {};
   if (status !== (booking.advanceStatus || '')) set.advanceStatus = status;
   // Sales confirm an advance before converting the lead, so when Accounts has
-  // chosen where advances land, a pending one is recorded there right away.
-  if (status === 'pending') {
+  // chosen where advances land, a pending one is recorded there right away —
+  // except an advance the client reported herself on her booking confirmation
+  // form (with a payment screenshot): Accounts always check that one.
+  if (status === 'pending' && booking.origin !== 'client_form') {
     const target = await defaultAdvanceAccount();
     if (target) {
       status = 'verified';
@@ -247,7 +249,7 @@ export const getBookingAdvances = async (req, res) => {
     const rows = await Booking.find(q)
       .select(
         'bookingNumber customerName phone advanceAmount totalPrice createdAt createdByName status ' +
-          'advanceStatus advanceMode advancePaymentRef advanceMoneyAccount advanceVerifiedAt'
+          'advanceStatus advanceMode advancePaymentRef advanceMoneyAccount advanceVerifiedAt advanceScreenshotUrl'
       )
       .populate('advanceMoneyAccount', 'name kind')
       .sort({ createdAt: -1, _id: -1 })
@@ -315,7 +317,7 @@ export const verifyBookingAdvance = async (req, res) => {
     await safePost(() => postDoc('BookingAdvance', fresh, req.user?._id || null));
     await ensureInvoiceNumber(booking._id);
     const out = await Booking.findById(booking._id)
-      .select('bookingNumber customerName advanceAmount createdAt advanceStatus advanceMode advancePaymentRef advanceMoneyAccount advanceVerifiedAt')
+      .select('bookingNumber customerName advanceAmount createdAt advanceStatus advanceMode advancePaymentRef advanceMoneyAccount advanceVerifiedAt advanceScreenshotUrl')
       .populate('advanceMoneyAccount', 'name kind')
       .lean();
     res.json(out);

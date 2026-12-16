@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import EmployeeAsset, { EMPLOYEE_ASSET_CATEGORIES, EMPLOYEE_ASSET_STATUSES } from '../models/EmployeeAsset.js';
 import Employee from '../models/Employee.js';
 import { getHrScope, scopeFilter, canManageEmployee, isHrWide } from '../utils/hrDeptScope.js';
+import { cleanAssetDetails, buildAssetName, missingAccessories } from '../utils/employeeAssetFields.js';
 
 // Employee assets (laptop / phone / kit / uniform / ID card / SIM…).
 //   • HR-wide (admin/manager, 'staff' module, head of HR): every employee.
@@ -20,6 +21,27 @@ const dateOrNull = (v) => {
   return Number.isNaN(d.getTime()) ? null : d;
 };
 const cleanCategory = (v) => (EMPLOYEE_ASSET_CATEGORIES.includes(str(v)) ? str(v) : 'other');
+
+// Throws the 400 from cleanAssetDetails through express-async-handler.
+const detailsOrFail = (res, body) => {
+  try {
+    return cleanAssetDetails(body);
+  } catch (e) {
+    res.status(e.statusCode || 400);
+    throw e;
+  }
+};
+
+// A SIM can point at one of the SAME employee's phones / tablets; anything
+// else is dropped (null). '' / null clears the link.
+const resolveLinkedAsset = async (value, employeeId) => {
+  const id = str(value);
+  if (!id || !isId(id)) return null;
+  const target = await EmployeeAsset.findById(id).select('employeeId category').lean();
+  if (!target || String(target.employeeId) !== String(employeeId)) return null;
+  if (!['phone', 'tablet'].includes(target.category)) return null;
+  return target._id;
+};
 
 const loadInScope = async (req, res) => {
   if (!isId(req.params.id)) { res.status(404); throw new Error('Asset not found'); }
@@ -69,7 +91,9 @@ const getEmployeeAssets = asyncHandler(async (req, res) => {
 const issueEmployeeAsset = asyncHandler(async (req, res) => {
   const b = req.body || {};
   const employeeId = str(b.employeeId);
-  const item = str(b.item);
+  const category = cleanCategory(b.category);
+  const details = detailsOrFail(res, b);
+  const item = str(b.item) || buildAssetName(category, details);
   if (!employeeId || !isId(employeeId)) { res.status(400); throw new Error('An employee is required'); }
   if (!item) { res.status(400); throw new Error('Please describe the item'); }
   const employee = await Employee.findById(employeeId).select('name department');
@@ -84,8 +108,10 @@ const issueEmployeeAsset = asyncHandler(async (req, res) => {
     employeeName: employee.name || '',
     department: employee.department || '',
     item,
-    category: cleanCategory(b.category),
+    category,
     serialNo: str(b.serialNo),
+    ...details,
+    linkedAssetId: category === 'sim' ? await resolveLinkedAsset(b.linkedAssetId, employee._id) : null,
     issuedOn: dateOrNull(b.issuedOn) || new Date(),
     issuedBy: req.user?._id || null,
     issuedByName: req.user?.name || '',
@@ -100,11 +126,19 @@ const issueEmployeeAsset = asyncHandler(async (req, res) => {
 const updateEmployeeAsset = asyncHandler(async (req, res) => {
   const row = await loadInScope(req, res);
   const b = req.body || {};
-  if (b.item !== undefined) {
-    if (!str(b.item)) { res.status(400); throw new Error('Please describe the item'); }
-    row.item = str(b.item);
-  }
   if (b.category !== undefined) row.category = cleanCategory(b.category);
+  const details = detailsOrFail(res, b);
+  Object.assign(row, details);
+  if (b.item !== undefined) {
+    const item = str(b.item) || buildAssetName(row.category, row);
+    if (!item) { res.status(400); throw new Error('Please describe the item'); }
+    row.item = item;
+  }
+  if (b.linkedAssetId !== undefined || row.category !== 'sim') {
+    row.linkedAssetId = row.category === 'sim'
+      ? await resolveLinkedAsset(b.linkedAssetId ?? row.linkedAssetId, row.employeeId)
+      : null;
+  }
   if (b.serialNo !== undefined) row.serialNo = str(b.serialNo);
   if (b.issuedOn !== undefined) row.issuedOn = dateOrNull(b.issuedOn) || row.issuedOn;
   if (b.condition !== undefined) row.condition = str(b.condition);
@@ -114,7 +148,7 @@ const updateEmployeeAsset = asyncHandler(async (req, res) => {
   res.json(row);
 });
 
-// @route POST /api/employee-assets/:id/return  { returnedOn?, returnCondition?, notes? }
+// @route POST /api/employee-assets/:id/return  { returnedOn?, returnCondition?, notes?, returnedAccessories? }
 const returnEmployeeAsset = asyncHandler(async (req, res) => {
   const row = await loadInScope(req, res);
   if (row.status === 'returned') { res.status(400); throw new Error('This item is already marked returned'); }
@@ -125,6 +159,9 @@ const returnEmployeeAsset = asyncHandler(async (req, res) => {
   row.returnedToName = req.user?.name || '';
   if (b.returnCondition !== undefined) row.returnCondition = str(b.returnCondition);
   if (b.notes !== undefined && str(b.notes)) row.notes = str(b.notes);
+  // returnedAccessories = the accessories ticked as handed back. Not sent
+  // (older app, "Return all") → everything counted as returned.
+  row.missingAccessories = missingAccessories(row.accessories, b.returnedAccessories);
   await row.save();
   res.json(row);
 });
