@@ -11,6 +11,8 @@ import { getCrmSettings } from '../services/crmSettings.js';
 import { mayReadClientReviews, mayReadReviewAnalytics, mayReadArtistReviews, maySendReviewLink, reviewForStaff } from '../utils/reviewAccess.js';
 import { resendReviewRequest } from '../services/reviewResend.js';
 import { clientMediaUrlForBooking } from './clientMediaController.js';
+import { websiteBlockReason } from '../utils/websiteReviews.js';
+import { clearPublicCache } from './website/publicController.js';
 
 // ── Snapshot helpers ─────────────────────────────────────────────────────────
 
@@ -610,7 +612,25 @@ export const updateReview = async (req, res) => {
     }
     if (b.managerComments !== undefined) review.managerComments = String(b.managerComments);
 
+    // Team N website: staff approve a consented testimonial (or take it down).
+    let websiteChanged = false;
+    if (b.showOnWebsite !== undefined) {
+      const next = b.showOnWebsite === true || b.showOnWebsite === 'true';
+      if (next && !review.showOnWebsite) {
+        const reason = websiteBlockReason(review);
+        if (reason) return res.status(422).json({ message: reason });
+        review.websiteApprovedAt = now;
+        review.websiteApprovedByName = req.user?.name ?? '';
+      }
+      if (Boolean(review.showOnWebsite) !== next) {
+        review.flagHistory.push({ field: 'showOnWebsite', value: next, by: req.user?._id ?? null, byName: req.user?.name ?? '', at: now });
+        websiteChanged = true;
+      }
+      review.showOnWebsite = next;
+    }
+
     await review.save();
+    if (websiteChanged) clearPublicCache(); // the website shows the change at once
     // a complaint / follow-up just switched on becomes a CRM case (once per review and kind)
     try {
       await openReviewCases(review, flippedCaseKinds(before, review), req.user);

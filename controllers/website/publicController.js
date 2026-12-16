@@ -10,6 +10,7 @@ import WebsiteSection from '../../models/WebsiteSection.js';
 import WebsiteGalleryItem from '../../models/WebsiteGalleryItem.js';
 import Region from '../../models/Region.js';
 import District from '../../models/District.js';
+import Review from '../../models/Review.js';
 import { GALLERY_CATEGORIES, SECTION_KEYS } from '../../config/websiteSections.js';
 import { todayIst } from '../../utils/istDate.js';
 import { createTtlCache } from '../../utils/ttlCache.js';
@@ -26,6 +27,11 @@ import {
   toPublicLocations,
   toPublicPackage,
 } from '../../utils/websitePublic.js';
+import {
+  WEBSITE_REVIEW_FILTER,
+  WEBSITE_REVIEWS_LIMIT,
+  toPublicReview,
+} from '../../utils/websiteReviews.js';
 
 const DEFAULT_CAPACITY = { morning: 3, evening: 3 }; // same fallback as the CRM
 const GALLERY_LIMIT = 200;
@@ -81,6 +87,24 @@ export const getGallery = async (req, res) => {
     .lean();
   cacheFor(res);
   res.json({ categories: GALLERY_CATEGORIES, items: items.map(toPublicGalleryItem) });
+};
+
+// @route GET /api/website/public/reviews
+// Client testimonials staff approved in the CRM (Client Reviews → Show on website).
+// { reviews: [{ id, name, rating, month, text }] } — no contact or booking details.
+export const getReviews = async (req, res) => {
+  let body = contentCache.get('reviews');
+  if (!body) {
+    const rows = await Review.find(WEBSITE_REVIEW_FILTER)
+      .sort({ websiteApprovedAt: -1, submittedAt: -1 })
+      .limit(WEBSITE_REVIEWS_LIMIT)
+      .select('brideName overall weddingDate testimonial')
+      .lean();
+    body = { reviews: rows.map(toPublicReview) };
+    contentCache.set('reviews', body);
+  }
+  cacheFor(res);
+  res.json(body);
 };
 
 // @route GET /api/website/public/packages

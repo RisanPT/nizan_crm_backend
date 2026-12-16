@@ -78,6 +78,13 @@ export const parseStatusFilter = (value) =>
 export const isFullAccessRole = (role) =>
   ['admin', 'manager'].includes(String(role ?? '').trim().toLowerCase());
 
+/// A role that is an actual stylist (key or label says "stylist": Stylist,
+/// Stylist Lead, Bridal Stylist…). Only these people are offered when a call or
+/// client is assigned — not admins/managers or other roles that merely have
+/// access to the stylist module (2026-12-11).
+export const isStylistRoleName = (key, label = '') =>
+  /stylist/i.test(String(key ?? '')) || /stylist/i.test(String(label ?? ''));
+
 export const permissionGranted = (permissions, key) => {
   const list = Array.isArray(permissions) ? permissions : [];
   const parent = String(key).split('.')[0];

@@ -18,6 +18,7 @@ import {
   historyEntry,
   initialRemindersSent,
   isFullAccessRole,
+  isStylistRoleName,
   needingOutcome,
   normalizeMeetingLink,
   parseSchedule,
@@ -352,21 +353,22 @@ export const getSummary = async (req, res) => {
 };
 
 // ── GET /api/consultations/stylists ─────────────────────────────────────────
-// Users that can be assigned a consultation (any role with a consultations
-// permission, plus admin/manager). Stylists get their own entry only.
+// The people offered in the "Stylist" pickers: active users whose role is a
+// stylist role (key or label contains "stylist"). Admins, managers and other
+// roles that only have access to the module are left out (2026-12-11).
+// Assigning is still validated by isEligibleStylist, so calls already on an
+// admin stay valid. Stylists get their own entry only.
 export const getStylists = async (req, res) => {
   try {
     if (!req.consultAccess.viewAll) {
       return res.json([{ _id: req.user._id, name: req.user.name, role: req.user.role }]);
     }
-    const roles = await Role.find({
+    const roles = await Role.find({ active: { $ne: false } }).select('key label').lean();
+    const keys = roles.filter((r) => isStylistRoleName(r.key, r.label)).map((r) => r.key);
+    const users = await User.find({
       active: { $ne: false },
-      permissions: { $regex: /^consultations(\.|$)/ },
+      $or: [{ role: { $in: keys } }, { role: { $regex: /stylist/i } }],
     })
-      .select('key')
-      .lean();
-    const keys = [...new Set([...roles.map((r) => r.key), 'admin', 'manager'])];
-    const users = await User.find({ role: { $in: keys }, active: { $ne: false } })
       .select('name role')
       .sort({ name: 1 })
       .lean();

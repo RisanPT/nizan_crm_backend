@@ -44,6 +44,23 @@ export const pingWhatsApp = async (req, res) => {
  *   • invoice   → bookingId; reference / name / phone / date are read from the booking
  *   • quotation → reference, customer_name, phone
  */
+// @route POST /api/whatsapp/pdf  (auth)   body: { html }
+// Renders the CRM's print page (e.g. "Client PDF") to the same PDF that
+// WhatsApp sends, and returns it — for the Windows / mobile app's Print/Share,
+// which has no browser print. Nothing is sent or saved.
+export const renderPrintPdf = async (req, res) => {
+  const html = typeof req.body?.html === 'string' ? req.body.html : '';
+  if (!html.trim()) return res.status(400).json({ ok: false, error: 'No page to render.' });
+  try {
+    const pdf = await htmlToPdf(html);
+    res.set('Content-Type', 'application/pdf');
+    return res.send(pdf);
+  } catch (err) {
+    console.error('htmlToPdf failed:', err.message);
+    return res.status(500).json({ ok: false, error: 'Could not create the PDF on the server.' });
+  }
+};
+
 export const sendWhatsAppDocument = async (req, res) => {
   const mode = req.params.mode === 'send' ? 'send' : 'handover';
   const kind = String(req.body.kind || '').toLowerCase();
