@@ -238,6 +238,80 @@ await check('a past month reads at its end; a month to come and bad days are ref
   assert.equal((await get(head, '/finance-head/departments', { from: addDays(T, -400), to: T })).status, 400);
 });
 
+// ── a range of the user's own (2026-12-15) ──────────────────────────────────────────────────────────────────────────────────────
+await check('a range: this month so far = the month\'s figures, set against the same days of last month; bank against the day before', async () => {
+  const { status, body } = await get(head, '/finance-head/summary', { from: `${M}-01`, to: lastDayKey(M) });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.equal(body.custom, true);
+  assert.equal(body.to, T, 'a last day to come is cut to today');
+  assert.equal(body.compare, 'last month');
+  assert.deepEqual(body.previous, { from: `${P}-01`, to: `${P}-${T.slice(8) > lastDayKey(P).slice(8) ? lastDayKey(P).slice(8) : T.slice(8)}` });
+  const month = await get(head, '/finance-head/summary', { month: M });
+  assert.equal(body.cards.revenue.value, month.body.cards.revenue.value);
+  assert.equal(body.cards.expenses.value, month.body.cards.expenses.value);
+  // last month's entries are on the 15th: in "the same days" only once this month has reached the 15th
+  const reached = Number(T.slice(8)) >= 15;
+  assert.deepEqual(body.cards.revenue, { value: 500000, previous: reached ? 400000 : 0 });
+  assert.deepEqual(body.cards.expenses, { value: 101000, previous: reached ? 30000 : 0 });
+  assert.equal(body.opening, lastDayKey(P));
+  assert.deepEqual(body.cards.bank, { value: -635000, previous: -500000 });
+  assert.deepEqual(body.cards.cash, { value: 764000, previous: 700000 });
+  assert.equal(body.trend.months.length, 12, 'the chart stays the financial year');
+});
+
+await check('a range over two months adds them up, and Department-wise Expenses over it adds up to its Total Expenses', async () => {
+  const q = { from: `${P}-01`, to: T };
+  const { body } = await get(head, '/finance-head/summary', q);
+  assert.equal(body.compare, 'previous 2 months');
+  assert.deepEqual([body.cards.revenue.value, body.cards.expenses.value], [900000, 131000]);
+  const dept = await get(head, '/finance-head/departments', q);
+  assert.equal(dept.body.total, body.cards.expenses.value);
+  const ledger = await get(accounts, '/finance-head/summary', { from: T, to: T });
+  assert.equal(ledger.status, 200);
+  assert.equal(ledger.body.compare, T.endsWith('-01') ? 'last month' : 'the day before');
+  assert.equal(ledger.body.cards.revenue.value, 500000);
+});
+
+await check('Sales Overview and Receivables over the last 7 days: by day, set against the 7 days before', async () => {
+  const { status, body } = await get(head, '/finance-head/activity', { from: addDays(T, -6), to: T, view: 'monthly' });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.equal(body.view, 'custom', 'a range ignores the view');
+  assert.equal(body.unit, 'day');
+  // (on the 7th the range starts on the 1st, and is set against the same days of last month instead)
+  if (addDays(T, -6).endsWith('-01')) return;
+  assert.equal(body.compare, 'previous 7 days');
+  assert.equal(body.buckets.length, 7);
+  assert.ok(body.buckets.every((b) => !b.future));
+  assert.deepEqual(body.sales.current, { customers: 2, advance: 27500, packageAmount: 170000, balance: 142500 });
+  assert.deepEqual(body.sales.previous, { customers: 1, advance: 6000, packageAmount: 40000, balance: 34000 }, 'Hiba, booked 7 days ago');
+  assert.deepEqual(body.receivables.current, { customers: 1, collected: 30000, balance: 55000 + 15000 + 42500 + 24000 });
+  assert.deepEqual(body.receivables.previous, { customers: 1, collected: 10000, balance: 24000 });
+  assert.equal(body.buckets.at(-1).customers, 2);
+  const long = await get(head, '/finance-head/activity', { from: addDays(T, -200), to: T });
+  assert.equal(long.body.unit, 'month');
+  assert.ok(long.body.sales.current.customers >= 3);
+  const mid = await get(head, '/finance-head/activity', { from: addDays(T, -60), to: T });
+  assert.equal(mid.body.unit, 'week');
+});
+
+await check('a range: the first day after the last, a first day to come, more than a year, a bad or missing day are refused', async () => {
+  const bad = [
+    { from: T, to: addDays(T, -1) },
+    { from: addDays(T, 1), to: addDays(T, 3) },
+    { from: addDays(T, -400), to: T },
+    { from: 'soon', to: T },
+    { from: T },
+    { to: T },
+  ];
+  for (const q of bad) {
+    for (const path of ['/finance-head/summary', '/finance-head/activity']) {
+      const r = await get(head, path, q);
+      assert.equal(r.status, 400, `${path} ${JSON.stringify(q)}`);
+      assert.ok(r.body.message, 'says what is wrong');
+    }
+  }
+});
+
 await check('who may: the finance head and Accounts read it; an artist and the leadership do not (department totals carry pay)', async () => {
   assert.equal((await get(accounts, '/finance-head/summary')).status, 200);
   for (const who of [artist, leader]) {

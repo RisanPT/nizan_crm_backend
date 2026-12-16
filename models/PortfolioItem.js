@@ -23,6 +23,9 @@ const portfolioItemSchema = new mongoose.Schema(
           at: { type: Date, default: null },
           by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
           byName: { type: String, default: '' },
+          // where it was when rejected: a put-back returns it there (an artist's video waiting for / sent back by the Creative Director
+          // goes back to that — never straight into the gallery); '' = an older one → the gallery
+          fromStatus: { type: String, enum: ['', 'published', 'submitted', 'returned'], default: '' },
         },
         { _id: false },
       ),

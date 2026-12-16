@@ -10,6 +10,9 @@ export const mayReadFinanceHead = (u) => !!u && READERS.includes(String(u.role ?
 
 const refuse = (res) => res.status(403).json({ message: 'The Finance Head dashboard is for the finance team.' });
 
+/** ?from=&to= (both IST days) = a range of the user's own; a bad day reaches the rules as '' and is refused there. */
+const rangeOf = (q) => (q.from != null || q.to != null ? { from: parseDayParam(q.from) ?? '', to: parseDayParam(q.to) ?? '' } : {});
+
 const send = async (res, work) => {
   try {
     res.json(await work());
@@ -19,16 +22,16 @@ const send = async (res, work) => {
   }
 };
 
-// @route GET /api/finance-head/summary?month=YYYY-MM — the 4 cards and Revenue vs Expenses
+// @route GET /api/finance-head/summary?month=YYYY-MM | ?from=YYYY-MM-DD&to=YYYY-MM-DD — the 4 cards and Revenue vs Expenses
 export const getFinanceHeadSummary = asyncHandler(async (req, res) => {
   if (!mayReadFinanceHead(req.user)) return refuse(res);
-  await send(res, () => financeHeadSummary({ month: req.query.month }));
+  await send(res, () => financeHeadSummary({ month: req.query.month, ...rangeOf(req.query) }));
 });
 
-// @route GET /api/finance-head/activity?month=YYYY-MM&view=daily|weekly|monthly — Sales Overview and Receivables
+// @route GET /api/finance-head/activity?month=YYYY-MM&view=daily|weekly|monthly | ?from=&to= — Sales Overview and Receivables
 export const getFinanceHeadActivity = asyncHandler(async (req, res) => {
   if (!mayReadFinanceHead(req.user)) return refuse(res);
-  await send(res, () => financeHeadActivity({ month: req.query.month, view: String(req.query.view ?? 'daily') }));
+  await send(res, () => financeHeadActivity({ month: req.query.month, view: String(req.query.view ?? 'daily'), ...rangeOf(req.query) }));
 });
 
 // @route GET /api/finance-head/departments?from=YYYY-MM-DD&to=YYYY-MM-DD — Department-wise Expenses (at most a year)

@@ -128,7 +128,7 @@ export const getMyWork = asyncHandler(async (req, res) => {
   const booking = await myBooking(req, res, me);
   const days = eventDaysOf(booking);
   const today = todayIst();
-  const [w] = await myWorks(me, { from: days[0], to: days[days.length - 1], today });
+  const [w] = await myWorks(me, { from: days[0], to: days[days.length - 1], today, bookingId: idOf(booking._id) });
   if (!w) bad(res, 'This work\'s day has not come yet.', 409);
   res.json(w);
 });

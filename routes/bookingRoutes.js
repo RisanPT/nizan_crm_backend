@@ -10,6 +10,7 @@ import {
 } from '../controllers/bookingController.js';
 import { protect, attachRolePermissions } from '../middleware/authMiddleware.js';
 import { getPostConsent, putPostConsent } from '../controllers/postConsentController.js';
+import { getClientMedia, getClientMediaFile, getRecentClientMedia, postClientMediaLink } from '../controllers/clientMediaController.js';
 import { getSalesExcludedCreatorsHandler } from '../utils/salesRules.js';
 import { getBookingMap } from '../controllers/bookingMapController.js';
 import { getNextWorkHints, getMyWorks } from '../controllers/artistDayController.js';
@@ -32,12 +33,17 @@ router.get('/map', getBookingMap);
 router.get('/next-work', getNextWorkHints);
 // An artist's works, one row per work day, in date order — upcoming / completed (before '/:id').
 router.get('/my-works', getMyWorks);
+// The brides who sent their own photos / videos through the upload link, newest first (before '/:id').
+router.get('/client-media', attachRolePermissions, getRecentClientMedia);
 // A driver / vehicle that is already on another work then (or unavailable) needs a confirmation.
 // An artist put on a NEW booking who is already on another work then, on leave, or out of slots needs one too (artistAssignmentGuard).
 router.route('/').get(getBookings).post(fleetAssignmentGuard, artistAssignmentGuard, createBooking);
 // A salesperson changes a booking's artists only at booking time (artistEditPermission) — after that, CRM / the Artist Head.
 // "Client OK to post": may we post the bride's photos / videos (controllers/postConsentController.js)
 router.route('/:id/post-consent').get(attachRolePermissions, getPostConsent).put(attachRolePermissions, putPostConsent);
+// The bride's own photos / videos of her day: a Dropbox upload link into the work's folder (controllers/clientMediaController.js)
+router.route('/:id/client-media').get(attachRolePermissions, getClientMedia).post(attachRolePermissions, postClientMediaLink);
+router.get('/:id/client-media/file', attachRolePermissions, getClientMediaFile);
 router.route('/:id').get(getBookingById).put(artistEditPermission, fleetAssignmentGuard, artistAssignmentGuard, updateBooking).delete(deleteBooking);
 
 export default router;

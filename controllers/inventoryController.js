@@ -11,6 +11,7 @@ import { notifyRoles } from '../utils/notify.js';
 import { postDoc, unpostDoc, safePost } from '../services/posting.js';
 import { applyMoneyAccount } from '../utils/moneyAccount.js';
 import { rangeCondition } from '../utils/istDate.js';
+import { readsOpsReports } from '../utils/opsReportReaders.js';
 
 const STUDIO_ROLES = ['inventory_manager', 'admin', 'manager'];
 
@@ -152,7 +153,7 @@ const cleanProduct = (body) => ({
 // ── Products ───────────────────────────────────────────────────────────────
 
 export const getProducts = async (req, res) => {
-  if (!hasInventoryAccess(req.user)) {
+  if (!hasInventoryAccess(req.user) && !readsOpsReports(req.user)) {
     return res.status(403).json({ message: 'No inventory access' });
   }
   try {
@@ -764,11 +765,12 @@ const attachKitUsage = async (kits) => {
 const withUsage = async (kit) => (await attachKitUsage([kit]))[0];
 
 export const getKits = async (req, res) => {
-  if (!canAccessKits(req.user)) {
+  const reader = readsOpsReports(req.user); // the CRM Head's Kit Assigned report: every kit, read only
+  if (!canAccessKits(req.user) && !reader) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
-    const kits = await StaffKit.find(kitScope(req.user)).sort({ name: 1 });
+    const kits = await StaffKit.find(reader && !canManageStudio(req.user) ? {} : kitScope(req.user)).sort({ name: 1 });
     res.json(await attachKitUsage(kits));
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -914,7 +916,8 @@ export const deleteKit = async (req, res) => {
 // Assignment history (newest first). Managers see every kit; an artist sees
 // only movements on their own kits. Supports type, from, to (IST days), limit.
 export const getKitMovements = async (req, res) => {
-  if (!canAccessKits(req.user)) {
+  const reader = readsOpsReports(req.user); // the CRM Head's Kit Assigned report: every kit's history, read only
+  if (!canAccessKits(req.user) && !reader) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
@@ -930,7 +933,7 @@ export const getKitMovements = async (req, res) => {
     if (req.query.type && KIT_MOVEMENT_TYPES.includes(String(req.query.type))) {
       filter.type = String(req.query.type);
     }
-    if (!canManageStudio(req.user)) filter.employeeId = req.user.employeeId ?? null;
+    if (!canManageStudio(req.user) && !reader) filter.employeeId = req.user.employeeId ?? null;
     const limit = Math.min(2000, Math.max(1, Number.parseInt(req.query.limit, 10) || 200));
     const rows = await KitMovement.find(filter).sort({ createdAt: -1 }).limit(limit).lean();
     const empIds = [...new Set(rows.map((r) => idStr(r.employeeId)).filter((id) => mongoose.Types.ObjectId.isValid(id)))];
@@ -1215,7 +1218,7 @@ const toNum = (v, def = 0) => {
 };
 
 export const getPurchases = async (req, res) => {
-  if (!canViewPurchases(req.user)) {
+  if (!canViewPurchases(req.user) && !readsOpsReports(req.user)) {
     return res.status(403).json({ message: 'No access' });
   }
   try {

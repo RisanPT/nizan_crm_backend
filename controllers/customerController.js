@@ -1,6 +1,7 @@
 import Customer from '../models/Customer.js';
 import Booking from '../models/Booking.js';
 import { geoInputsChanged, geographyOf } from '../services/geographySnapshot.js';
+import { attachBrideTeams } from '../services/brideRecord.js';
 
 const _last10 = (v) => String(v ?? '').replace(/\D/g, '').slice(-10);
 
@@ -215,8 +216,10 @@ export const getCustomers = async (req, res) => {
       if (!Number.isFinite(page) && !Number.isFinite(limit)) {
         return res.json(rows);
       }
+      const pageRows = rows.slice(start, start + currentLimit);
+      await attachBrideTeams(pageRows); // the bride's team on her card and row (services/brideRecord.js)
       return res.json({
-        items: rows.slice(start, start + currentLimit),
+        items: pageRows,
         page: currentPage,
         limit: currentLimit,
         totalItems: rows.length,
@@ -240,6 +243,7 @@ export const getCustomers = async (req, res) => {
         _statusCounts(req.query),
       ]);
       await attachBookingEventDates(items);
+      await attachBrideTeams(items); // the bride's team on her card and row (services/brideRecord.js)
 
       return res.json({
         items,

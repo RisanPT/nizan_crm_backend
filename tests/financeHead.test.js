@@ -14,7 +14,10 @@ import {
   ledgerByMonth,
   outstandingAt,
   prevMonthKey,
+  previousPeriod,
+  rangeWindow,
   resolveMonth,
+  resolveRange,
   salesFigures,
 } from '../utils/financeHead.js';
 
@@ -174,4 +177,82 @@ test('department rows: merged whatever their case, biggest first, each with its 
     { department: 'IT', amount: 20000, pct: 20 },
   ]);
   assert.deepEqual(departmentRows([]), { total: 0, rows: [] });
+});
+
+// ── a range of the user's own (2026-12-15) ──────────────────────────────────────────────────────────────────────────────────────
+test('a range from the 1st is set against the same days of the months before; any other against the days just before', () => {
+  assert.deepEqual(previousPeriod('2026-12-01', '2026-12-15'), { from: '2026-11-01', to: '2026-11-15', compare: 'last month' });
+  assert.deepEqual(previousPeriod('2026-11-01', '2026-11-30'), { from: '2026-10-01', to: '2026-10-31', compare: 'last month' }, 'a whole month: the whole month before');
+  assert.deepEqual(previousPeriod('2026-03-01', '2026-03-31'), { from: '2026-02-01', to: '2026-02-28', compare: 'last month' });
+  assert.deepEqual(previousPeriod('2026-03-01', '2026-03-30'), { from: '2026-02-01', to: '2026-02-28', compare: 'last month' }, 'no 30 Feb');
+  assert.deepEqual(previousPeriod('2026-10-01', '2026-12-15'), { from: '2026-07-01', to: '2026-09-15', compare: 'previous 3 months' });
+  assert.deepEqual(previousPeriod('2026-04-01', '2027-03-31'), { from: '2025-04-01', to: '2026-03-31', compare: 'last year' }, 'a financial year: the one before');
+  assert.deepEqual(previousPeriod('2026-12-05', '2026-12-14'), { from: '2026-11-25', to: '2026-12-04', compare: 'previous 10 days' });
+  assert.deepEqual(previousPeriod('2026-12-09', '2026-12-09'), { from: '2026-12-08', to: '2026-12-08', compare: 'the day before' });
+  assert.deepEqual(previousPeriod('2026-01-10', '2026-01-12'), { from: '2026-01-07', to: '2026-01-09', compare: 'previous 3 days' });
+});
+
+test('a range: a last day still to come is cut to today; bad days, days to come and more than a year are refused', () => {
+  const r = resolveRange('2026-12-01', '2026-12-31', TODAY);
+  assert.deepEqual(r, {
+    from: '2026-12-01',
+    to: TODAY,
+    month: '2026-12',
+    anchor: TODAY,
+    current: true,
+    days: 7,
+    compare: 'last month',
+    previous: { from: '2026-11-01', to: '2026-11-07' },
+    opening: '2026-11-30',
+  });
+  const past = resolveRange('2026-10-01', '2026-11-30', TODAY);
+  assert.equal(past.current, false);
+  assert.equal(past.days, 61);
+  assert.deepEqual(past.previous, { from: '2026-08-01', to: '2026-09-30' });
+  assert.equal(resolveRange('2026-12-08', '2026-12-20', TODAY).error, 'future');
+  assert.equal(resolveRange('2026-12-07', '2026-12-01', TODAY).error, 'days');
+  assert.equal(resolveRange('2026-13-01', '2026-12-01', TODAY).error, 'days');
+  assert.equal(resolveRange('', TODAY, TODAY).error, 'days');
+  assert.equal(resolveRange('2025-12-01', TODAY, TODAY).error, 'long');
+  assert.equal(resolveRange('2025-12-06', TODAY, TODAY).error, undefined, 'a year (366 days on) is fine');
+  assert.equal(resolveRange('2025-04-01', '2026-03-31', TODAY).compare, 'last year');
+});
+
+test('a range\'s line: by day up to a month, by week up to 3 months, else by month — the figures add up the range', () => {
+  const days = rangeWindow(resolveRange('2026-11-20', '2026-12-05', TODAY));
+  assert.equal(days.unit, 'day');
+  assert.equal(days.buckets.length, 16);
+  assert.deepEqual([days.buckets[0].label, days.buckets.at(-1).label], ['20 Nov', '5 Dec']);
+  assert.ok(days.buckets.every((b) => !b.future && b.from === b.to));
+  assert.deepEqual(days.window, { from: '2026-11-20', to: '2026-12-05' });
+  assert.deepEqual(days.previous, { from: '2026-11-04', to: '2026-11-19' });
+  assert.equal(days.compare, 'previous 16 days');
+
+  const weeks = rangeWindow(resolveRange('2026-10-01', TODAY, TODAY));
+  assert.equal(weeks.unit, 'week');
+  assert.deepEqual(weeks.buckets.slice(0, 2).map((b) => [b.label, b.from, b.to]), [['1–7 Oct', '2026-10-01', '2026-10-07'], ['8–14 Oct', '2026-10-08', '2026-10-14']]);
+  assert.deepEqual(weeks.buckets.find((b) => b.from === '2026-10-29').label, '29 Oct–4 Nov');
+  assert.equal(weeks.buckets.at(-1).to, TODAY, 'the last week ends on the range\'s last day');
+
+  const months = rangeWindow(resolveRange('2026-04-01', TODAY, TODAY));
+  assert.equal(months.unit, 'month');
+  assert.deepEqual(months.buckets.map((b) => b.label), ['Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
+  assert.deepEqual([months.buckets.at(-1).from, months.buckets.at(-1).to], ['2026-12-01', TODAY]);
+  const across = rangeWindow(resolveRange('2025-12-10', '2026-03-05', TODAY));
+  assert.equal(across.unit, 'week', '86 days');
+  const year = rangeWindow(resolveRange('2025-12-10', TODAY, TODAY));
+  assert.deepEqual([year.buckets[0].label, year.buckets[0].from, year.buckets.at(-1).label], ['Dec 25', '2025-12-10', 'Dec 26']);
+
+  // the figures: only what falls in the range, set against its previous period
+  const sold = [
+    { phone: '9847000001', totalPrice: 100, advanceAmount: 10, day: '2026-11-20' },
+    { phone: '9847000002', totalPrice: 50, advanceAmount: 5, day: '2026-12-05' },
+    { phone: '9847000003', totalPrice: 40, advanceAmount: 4, day: '2026-11-19' },
+    { phone: '9847000004', totalPrice: 30, advanceAmount: 3, day: '2026-12-06' },
+  ];
+  const f = salesFigures(sold, days);
+  assert.deepEqual(f.current, { customers: 2, advance: 15, packageAmount: 150, balance: 135 });
+  assert.deepEqual(f.previous, { customers: 1, advance: 4, packageAmount: 40, balance: 36 });
+  assert.equal(f.series[0], 1);
+  assert.equal(f.series.at(-1), 1);
 });

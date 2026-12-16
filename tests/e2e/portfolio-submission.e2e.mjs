@@ -480,6 +480,20 @@ await check('reject for training straight from the list still tells HR; it leave
   assert.ok(!(await call('GET', '/manage/submissions', cd)).body.items.some((i) => i.id === s.body.id));
 });
 
+await check('put back after a reject for training: an artist\'s video the CD never approved goes back to her list — not into Reels', async () => {
+  const s = await call('POST', `/works/${B1}/submit`, nihala, { day: yesterday, editedUploadId: await edited(), rawUploadIds: [await rawClip()] });
+  assert.equal(s.status, 201, JSON.stringify(s.body));
+  assert.equal((await call('PUT', `/manage/items/${s.body.id}/outcome`, admin, { outcome: 'rejected', reasons: ['editing'] })).status, 200);
+  const back = await call('PUT', `/manage/items/${s.body.id}/outcome`, admin, { outcome: 'approved' });
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  assert.equal(back.body.status, 'submitted', 'where it was');
+  const it = await Item.findById(s.body.id).lean();
+  assert.equal(it.liveAt ?? null, null, 'never went live');
+  assert.ok((await call('GET', '/manage/submissions', cd)).body.items.some((i) => i.id === s.body.id), 'waiting for the CD again');
+  assert.ok(!(await call('GET', '/reels', fida)).body.posts?.some((p) => p.id === s.body.id), 'not in anyone\'s Reels');
+  await call('DELETE', `/items/${s.body.id}/submission`, nihala); // tidy: she takes it back
+});
+
 await check('stuck videos: one waiting 2+ days → the CDs (one notice, not admin); one sent back 3+ days → its artists — once each', async () => {
   dropboxOn();
   const { runStuckVideoReminders } = await import(new URL('services/portfolioReminders.js', root));
@@ -525,6 +539,23 @@ await check('stuck videos: one waiting 2+ days → the CDs (one notice, not admi
   const last = (await notes(cd, 'portfolio_submitted')).at(-1);
   assert.equal(last.title, '3 videos from artists waiting 2+ days');
   assert.match(last.body, /^Amina K "Waits" \(since [^)]+\), /, 'the longest waiting first');
+});
+
+// audit 2026-12-15: two sends at the same moment — the loser gave back by time, and in the same millisecond that freed the WINNER's
+// files too (they could then be sent again). Now each send gives back only what it took.
+await check('a double tap on Submit: ONE goes in; its files stay taken by it (the other send gives back nothing of its)', async () => {
+  const e = await edited();
+  const r = await rawClip();
+  const body = { day: yesterday, editedUploadId: e, rawUploadIds: [r], title: 'Double tap' };
+  const sends = await Promise.all(Array.from({ length: 6 }, () => call('POST', `/works/${B1}/submit`, nihala, body)));
+  const codes = sends.map((x) => x.status).sort();
+  assert.deepEqual(codes, [201, 409, 409, 409, 409, 409], JSON.stringify(sends.map((x) => x.body.message ?? x.status)));
+  const ups = await Upload.find({ _id: { $in: [e, r] } }).lean();
+  assert.ok(ups.every((u) => u.usedAt), 'both still taken');
+  assert.equal(new Set(ups.map((u) => u.usedBy)).size, 1, 'by the same send');
+  assert.ok(ups[0].usedBy);
+  assert.equal((await call('POST', `/works/${B1}/submit`, nihala, body)).status, 409, 'and cannot be sent again');
+  assert.equal(await Item.countDocuments({ title: 'Double tap' }), 1);
 });
 
 noCloudinary();

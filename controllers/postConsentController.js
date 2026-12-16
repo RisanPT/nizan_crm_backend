@@ -19,7 +19,7 @@ const BOOKING_ROLES = ['crm', 'sales', 'accounts', 'artist_head'];
 export const mayRecordConsent = (u) => !isLeadership(u) && (isFullAccess(u) || BOOKING_ROLES.includes(lc(u?.role)) || hasModule(u, 'bookings'));
 
 /** Reads it: those, and whoever may take a video out of the app (the Creative Director, Marketing, leadership). */
-const mayReadConsent = async (u) => mayRecordConsent(u) || opensPortfolioOutside(u, { creative: await canEnterCreative(u) });
+export const mayReadConsent = async (u) => mayRecordConsent(u) || opensPortfolioOutside(u, { creative: await canEnterCreative(u) });
 
 const bookingOr404 = async (res, id) => {
   if (!mongoose.isValidObjectId(id)) {

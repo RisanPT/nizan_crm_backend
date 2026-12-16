@@ -89,6 +89,93 @@ export const activityWindow = (view, anchor) => {
   return { view: 'daily', compare: 'last week', buckets, window: { from: start, to: anchor }, previous: { from: addDays(start, -7), to: addDays(anchor, -7) } };
 };
 
+// ── A range of days of the user's own (2026-12-15) ────────────────────────────────────────────────────────────────────────────
+const DAY_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const dayNum = (day) => Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8, 10))) / 86400000;
+const dayOf = (n) => new Date(n * 86400000).toISOString().slice(0, 10);
+const shiftMonth = (month, n) => new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1 + n, 1)).toISOString().slice(0, 7);
+const monthsSpanned = (from, to) =>
+  Number(to.slice(0, 4)) * 12 + Number(to.slice(5, 7)) - (Number(from.slice(0, 4)) * 12 + Number(from.slice(5, 7))) + 1;
+/** A range may be a year at most (as Department-wise Expenses): its last day at most 366 days after its first. */
+export const FH_MAX_RANGE_SPAN = 366;
+
+/**
+ * The days a range is set against, like for like:
+ *  • one that starts on the 1st — the same days as many months before (1–15 Dec → 1–15 Nov; Oct–Dec → Jul–Sep; a month's last day
+ *    → that month's last day), "vs last month" / "vs previous 3 months" / "vs last year" (12 months)
+ *  • any other — the same number of days just before it, "vs previous 10 days" ("vs the day before" for one day)
+ */
+export const previousPeriod = (from, to) => {
+  if (from.endsWith('-01')) {
+    const months = monthsSpanned(from, to);
+    const toMonth = shiftMonth(to.slice(0, 7), -months);
+    const toLast = lastDayKey(toMonth);
+    const end = to === lastDayKey(to.slice(0, 7)) ? toLast : `${toMonth}-${pad(Math.min(Number(to.slice(8)), Number(toLast.slice(8))))}`;
+    const compare = months === 1 ? 'last month' : months === 12 ? 'last year' : `previous ${months} months`;
+    return { from: `${shiftMonth(from.slice(0, 7), -months)}-01`, to: end, compare };
+  }
+  const days = dayNum(to) - dayNum(from) + 1;
+  return { from: dayOf(dayNum(from) - days), to: dayOf(dayNum(from) - 1), compare: days === 1 ? 'the day before' : `previous ${days} days` };
+};
+
+/**
+ * The days asked ('YYYY-MM-DD' both ends, inclusive) as the dashboard reads them: a last day still to come is cut to today (so "this
+ * month" is the month so far, set against the same days of last month). Refused: bad days or the first after the last
+ * ({ error: 'days' }), a first day still to come ('future'), more than a year ('long').
+ */
+export const resolveRange = (from, to, todayKey) => {
+  if (!DAY_RE.test(String(from ?? '')) || !DAY_RE.test(String(to ?? '')) || from > to) return { error: 'days' };
+  if (from > todayKey) return { error: 'future' };
+  const end = to > todayKey ? todayKey : to;
+  if (dayNum(end) - dayNum(from) > FH_MAX_RANGE_SPAN) return { error: 'long' };
+  const p = previousPeriod(from, end);
+  return {
+    from,
+    to: end,
+    month: end.slice(0, 7),
+    anchor: end,
+    current: end === todayKey,
+    days: dayNum(end) - dayNum(from) + 1,
+    compare: p.compare,
+    previous: { from: p.from, to: p.to },
+    // the day before it: the bank and cash it is set against
+    opening: dayOf(dayNum(from) - 1),
+  };
+};
+
+/**
+ * Sales Overview / Receivables over a range ([r] from resolveRange): the figures add up the range and are set against its previous
+ * period; the line is drawn by day (up to a month), by week (up to 3 months — sevens from the first day) or by month (the range's
+ * part of each).
+ */
+export const rangeWindow = (r) => {
+  const unit = r.days <= 31 ? 'day' : r.days <= 92 ? 'week' : 'month';
+  const mon = (day) => MONTHS[Number(day.slice(5, 7)) - 1];
+  const dd = (day) => Number(day.slice(8));
+  const buckets = [];
+  if (unit === 'day') {
+    for (let n = dayNum(r.from); n <= dayNum(r.to); n += 1) {
+      const d = dayOf(n);
+      buckets.push({ key: d, label: `${dd(d)} ${mon(d)}`, from: d, to: d, future: false });
+    }
+  } else if (unit === 'week') {
+    for (let n = dayNum(r.from); n <= dayNum(r.to); n += 7) {
+      const from = dayOf(n);
+      const to = dayOf(Math.min(n + 6, dayNum(r.to)));
+      const label = from.slice(0, 7) === to.slice(0, 7) ? `${dd(from)}–${dd(to)} ${mon(to)}` : `${dd(from)} ${mon(from)}–${dd(to)} ${mon(to)}`;
+      buckets.push({ key: from, label, from, to, future: false });
+    }
+  } else {
+    const twoYears = r.from.slice(0, 4) !== r.to.slice(0, 4);
+    for (let m = r.from.slice(0, 7); m <= r.to.slice(0, 7); m = shiftMonth(m, 1)) {
+      const from = `${m}-01` < r.from ? r.from : `${m}-01`;
+      const to = lastDayKey(m) > r.to ? r.to : lastDayKey(m);
+      buckets.push({ key: m, label: twoYears ? `${mon(from)} ${m.slice(2, 4)}` : mon(from), from, to, future: false });
+    }
+  }
+  return { view: 'custom', unit, compare: r.compare, buckets, window: { from: r.from, to: r.to }, previous: r.previous };
+};
+
 /** Which bucket a day falls in (-1 = none). */
 export const bucketOf = (buckets, day) => buckets.findIndex((b) => !b.future && day >= b.from && day <= b.to);
 const inWindow = (w, day) => day >= w.from && day <= w.to;

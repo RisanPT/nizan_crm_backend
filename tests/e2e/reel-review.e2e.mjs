@@ -323,6 +323,30 @@ await check('a reel taken out or rejected: its open reviews stop', async () => {
   assert.deepEqual([...new Set((await tasksOf(b)).map((t) => t.status))], ['cancelled']);
 });
 
+// audit 2026-12-15: one who had reviewed a reel and was credited on it afterwards could still edit that review — rating her own part
+await check('a reviewer credited on a reel AFTER she reviewed it: her review stays as given, but she can no longer change it', async () => {
+  const v = await addVideo();
+  await call('POST', '/reel-reviews/send', cd, { itemIds: [v], reviewers: [fida.id] });
+  const task = await Task.findOne({ itemId: v, reviewer: fida.user._id }).lean();
+  assert.equal((await call('PUT', `/reel-reviews/tasks/${task._id}`, fida, { overall: 4 })).status, 200);
+  assert.equal((await call('PUT', `/artist-portfolio/manage/items/${v}/credits`, cd, { credits: [...credits, { employeeId: fida.empId, part: 'draping' }] })).status, 200);
+  await settle();
+  const edit = await call('PUT', `/reel-reviews/tasks/${task._id}`, fida, { overall: 5, parts: [{ part: 'draping', stars: 5 }] });
+  assert.equal(edit.status, 409, edit.text);
+  assert.match(edit.body.message, /credited on this reel/);
+  const kept = await Task.findById(task._id).lean();
+  assert.deepEqual([kept.status, kept.review.overall], ['done', 4], 'what she gave before stays');
+  assert.ok(!kept.review.artistIds.map(String).includes(fida.empId), 'it never counts as a review of her own part');
+  await Task.deleteMany({ itemId: v }); // out of the later counts (the quality report)
+});
+
+// audit 2026-12-15: a number where an id goes passed mongoose's check and failed later with a 500
+await check('a number for a person or a reel is "not found", not a server error', async () => {
+  assert.equal((await call('POST', '/reel-reviews/panel/exclude', cd, { userId: 6 })).status, 404);
+  assert.equal((await call('POST', '/reel-reviews/panel/pause', cd, { userId: 6, until: addDays(today, 1) })).status, 404);
+  assert.equal((await call('POST', '/reel-reviews/send', cd, { itemIds: [6] })).status, 404);
+});
+
 await check('a reviewer newly credited on a reel stops reviewing it', async () => {
   const v = await addVideo();
   await call('POST', '/reel-reviews/send', cd, { itemIds: [v], reviewers: [fida.id] });

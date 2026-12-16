@@ -17,6 +17,9 @@ export const NOTIFICATION_TYPES = {
   LEAD_WAITING: 'lead_waiting',
   // An artist put a work's footage in Dropbox: Marketing is told it is ready to edit.
   FOOTAGE_UPLOADED: 'footage_uploaded',
+  // The bride sent her own photos / videos of the day through the upload link: Marketing is told, with her "OK to post"
+  // (controllers/clientMediaController.js)
+  CLIENT_MEDIA_RECEIVED: 'client_media_received',
   // The artists' portfolio: the Artist Head reviewed an artist's work / a work day's photos and videos are not in Dropbox yet.
   ARTIST_WORK_REVIEWED: 'artist_work_reviewed',
   ARTIST_CONTENT_DUE: 'artist_content_due',

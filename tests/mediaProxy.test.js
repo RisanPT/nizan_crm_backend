@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import crypto from 'node:crypto';
 import { classifyUpstream, dropboxFileUrl, isAllowedMediaHost, signMediaToken, verifyMediaToken, videoTypeFor, directPlayable, fromPhoneApp, PORTFOLIO_TOKEN_TTL_MS } from '../utils/mediaProxy.js';
 
 test('only Dropbox\'s own hosts are fetched from', () => {
@@ -124,4 +125,19 @@ test('who is the phone app: it says ?player=app, or (a copy installed before) Da
   assert.equal(fromPhoneApp(req({ player: 'web' })), false);
   assert.equal(fromPhoneApp(req({ player: ['app', 'app'] })), false, 'only the one plain value');
   assert.equal(fromPhoneApp(undefined), false);
+});
+
+test('a play address does not carry the Dropbox link in readable form; an older (plain, signed) one still plays until it runs out', () => {
+  const now = 1_700_000_000_000;
+  const url = 'https://www.dropbox.com/scl/fi/abc123/Anjali_bridal.mp4?rlkey=secretkey&raw=1';
+  const token = signMediaToken(url, { secret: 's3', now, viewer: 'u1' });
+  const decoded = Buffer.from(token.split('.')[0], 'base64url').toString('latin1');
+  for (const bit of ['dropbox', 'Anjali', 'rlkey', 'secretkey', 'u1']) assert.ok(!decoded.includes(bit), bit);
+  assert.deepEqual(verifyMediaToken(token, { secret: 's3', now }), { url, expiresAt: now + 12 * 3600 * 1000, viewer: 'u1' });
+  assert.notEqual(signMediaToken(url, { secret: 's3', now }), signMediaToken(url, { secret: 's3', now }), 'a fresh iv each time');
+  assert.equal(verifyMediaToken(token, { secret: 'other', now }).error, 'bad', 'another secret');
+  // made before the change: plain JSON under the same signature
+  const payload = Buffer.from(JSON.stringify({ u: url, e: now + 1000 })).toString('base64url');
+  const sig = crypto.createHmac('sha256', crypto.createHmac('sha256', 's3').update('media-stream:v1').digest()).update(payload).digest('base64url');
+  assert.equal(verifyMediaToken(`${payload}.${sig}`, { secret: 's3', now }).url, url);
 });

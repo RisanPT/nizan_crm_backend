@@ -34,8 +34,12 @@ const bad = (res, message, status = 400) => {
   res.status(status);
   throw new Error(message);
 };
+// a 24-hex id in a string — not mongoose.isValidObjectId, which says yes to a number (6), that then fails as an ObjectId with a 500
+// (audit 2026-12-15)
+const OBJECT_ID = /^[a-f\d]{24}$/i;
+const isId = (v) => typeof v === 'string' && OBJECT_ID.test(v);
 const validId = (res, v, what = 'That') => {
-  if (!mongoose.isValidObjectId(v)) bad(res, `${what} was not found.`, 404);
+  if (!isId(v)) bad(res, `${what} was not found.`, 404);
   return String(v);
 };
 const dayOf = (d) => (d ? istDayKey(new Date(d)) : '');
@@ -105,6 +109,11 @@ export const putReview = asyncHandler(async (req, res) => {
   if (!item) bad(res, 'This video is no longer in the gallery.', 409);
   const { creditsOf } = await creditsWithSkills([item]);
   const credits = creditsOf(item);
+  // credited on it since it was given to her: never reviews (or edits a review of) her own work — an open one moves to someone else
+  // when the credits change (services/reelReview.js onReelCreditsChanged); a done one stays as it was given (audit 2026-12-15)
+  if (task.reviewerEmployeeId && creditIds(credits).includes(String(task.reviewerEmployeeId))) {
+    bad(res, 'You are now credited on this reel, so you cannot review it.', 409);
+  }
   const v = cleanPanelReview(req.body, reelParts(credits));
   if (!v.ok) bad(res, v.message);
   const now = new Date();
@@ -314,7 +323,7 @@ export const sendReels = asyncHandler(async (req, res) => {
   let ids;
   if (Array.isArray(b.itemIds) && b.itemIds.length) {
     if (b.itemIds.length > SEND_MAX) bad(res, `At most ${SEND_MAX} at a time.`);
-    if (b.itemIds.some((id) => !mongoose.isValidObjectId(id))) bad(res, 'That reel was not found.', 404);
+    if (b.itemIds.some((id) => !isId(id))) bad(res, 'That reel was not found.', 404);
     ids = b.itemIds.map(String);
   } else {
     const n = Number(b.next);

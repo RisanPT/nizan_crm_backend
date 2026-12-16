@@ -40,6 +40,9 @@ const portfolioUploadSchema = new mongoose.Schema(
     },
     // a finished raw / submission file taken into a submission (once only)
     usedAt: { type: Date, default: null },
+    // which send took it (a random id per send): only that send may give it back — two sends in the same millisecond have the same
+    // usedAt, and the loser freeing by time would free the winner's files too (audit 2026-12-15)
+    usedBy: { type: String, default: '' },
     expiresAt: { type: Date, required: true },
   },
   { timestamps: true }

@@ -34,6 +34,7 @@ import { SALES_TARGET_ROLES } from '../utils/salesAchievement.js';
 import { slotAvailability, blockedDatesAmong, blockedDatesMessage } from './slotController.js';
 import { dayKey } from '../utils/slots.js';
 import { ensureReviewForBooking, reviewFormUrl } from './reviewController.js';
+import { clientMediaUrlFor } from './clientMediaController.js';
 import { ensureInvoiceNumber } from '../utils/invoiceNumber.js';
 import { istStart, istEnd, istMonthBounds, rangeCondition } from '../utils/istDate.js';
 import { secondLookCondition } from '../utils/secondLook.js';
@@ -2095,6 +2096,8 @@ export const updateBooking = async (req, res) => {
     // URL so the app can append it to the completion WhatsApp message. Idempotent
     // (one review per booking), so re-saving a completed booking reuses it.
     let reviewUrl = '';
+    // and a link for her own photos / videos of the day (Dropbox's upload page; '' when Dropbox is off or refuses — never fails the save)
+    let clientMediaUrl = '';
     if (String(updatedBooking.status ?? '').toLowerCase() === 'completed') {
       try {
         const review = await ensureReviewForBooking(updatedBooking, req.user);
@@ -2102,6 +2105,7 @@ export const updateBooking = async (req, res) => {
       } catch (reviewErr) {
         console.error('Failed to ensure review request:', reviewErr.message);
       }
+      clientMediaUrl = await clientMediaUrlFor(updatedBooking, req.user);
     }
 
     res.json({
@@ -2109,6 +2113,7 @@ export const updateBooking = async (req, res) => {
       invoiceEmailSent,
       completionInvoiceEmailSent,
       reviewUrl,
+      clientMediaUrl,
       driverDay,
       ...(allocation ? { allocation } : {}),
     });

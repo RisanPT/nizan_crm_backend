@@ -1,0 +1,314 @@
+import PDFDocument from 'pdfkit';
+import { BRAND } from './crmReportExport.js';
+
+// ONE WEEK'S "ADD WEEKLY CRM SUPPORT DATA" FORM AS ENTERED, as a file (the weekly form's "Download"):
+//   PDF   A4 portrait: the week, prepared / reviewed by, its status, then the thirteen numbered sections — every count as it stands (a
+//         figure typed over the registers' one says so, with the registers' figure beside it), the Auto figures, the notes typed in, and
+//         the week's rows (negative reviews, pending forms and photos, outsource, shoots, leave, cancelled / postponed, staff requests)
+//   Excel the same form on one sheet (section · field · value · registers · typed?), then one sheet per list
+// In the app's own brand colours (services/crmReportExport.js BRAND).
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const day = (d, year = false) => {
+  if (!d) return '';
+  const [y, m, dd] = String(d).slice(0, 10).split('-').map(Number);
+  if (!y || !m || !dd) return String(d);
+  return `${String(dd).padStart(2, '0')} ${MONTHS[m - 1]}${year ? ` ${y}` : ''}`;
+};
+const str = (v) => (v == null ? '' : String(v).trim());
+// the Excel sheet of each list (a sheet name is at most 31 letters)
+const SHEETS = {
+  pendingForms: 'Pending forms',
+  negativeReviews: 'Negative reviews',
+  pendingPhotos: 'Pending photos',
+  outsource: 'Outsource',
+  shoots: 'Shoots',
+  leave: 'Leave',
+  changes: 'Cancelled and postponed',
+  staff: 'Staff requests',
+};
+const STATUS = { draft: 'Draft', submitted: 'Submitted · waiting for approval', approved: 'Approved · locked' };
+
+/// The form, section by section, from a week's view (services/crmReport.js weekViewFor). Pure — shared by the PDF and the Excel.
+/// → [{ n, title, fields: [{ label, value, auto, typed, records }], notes: [{ label, text }], lists: [{ title, head, rows }] }]
+export const weekFormSections = (v) => {
+  const eff = v.effective ?? {};
+  const rec = v.records ?? {};
+  const ov = v.typed?.overrides ?? {};
+  const notes = v.typed?.notes ?? {};
+  const a = v.auto ?? {};
+  const L = v.lists ?? {};
+  const count = (k, label) => ({ label, value: eff[k] ?? 0, typed: ov[k] != null, records: rec[k] ?? 0 });
+  const auto = (label, value) => ({ label: `${label} (Auto)`, value: value == null || value === '' ? '—' : value, auto: true });
+  const note = (k, label) => ({ label, text: str(notes[k]) });
+  const cells = (k) => (L[k] ?? []).map((r) => r.cells ?? {});
+  const list = (title, head, k, row) => ({ title, sheet: SHEETS[k] ?? title, head, rows: cells(k).map(row) });
+  const allocated = str(v.typed?.staffAllocatedUpTo) || str(a.staffAllocatedUpTo);
+  return [
+    {
+      n: 1,
+      title: 'Clients handled this week',
+      fields: [count('newClients', 'New clients'), count('followUpClients', 'Follow-up clients'), count('supportClients', 'Support / issue clients'), auto('Total clients handled', eff.clientsTotal)],
+    },
+    {
+      n: 2,
+      title: 'Trials',
+      fields: [
+        count('trialsBooked', 'Trials booked this week'),
+        auto(`Trials booked this month${a.monthLabel ? ` (${a.monthLabel})` : ''}`, a.trialsBookedMonth),
+        count('trialsCompleted', 'Trials completed'),
+        count('trialsPostponed', 'Trials postponed'),
+        count('trialsCancelled', 'Trials cancelled'),
+        count('trialComplaints', 'Trial complaints'),
+      ],
+      notes: [note('complaintDetails', 'Complaint details and action taken')],
+    },
+    {
+      n: 3,
+      title: 'Verification forms',
+      fields: [count('formsSent', 'Forms sent'), count('formsFilled', 'Forms filled'), auto('Forms pending', eff.formsPending), auto('Latest form sent date', day(a.latestFormSentOn, true))],
+      notes: [note('formsPendingReason', 'Reason for pending forms')],
+      lists: [list('Forms not filled yet', ['Client', 'Sent on', 'Pending reason'], 'pendingForms', (c) => [str(c.client), day(c.sentOn), str(c.pendingReason)])],
+    },
+    {
+      n: 4,
+      title: 'Reviews',
+      fields: [count('reviewsReceived', 'Reviews received'), auto('Average star rating', a.averageRating), count('negativeComments', 'Negative comments')],
+      notes: [note('negativeAction', 'Negative comment text and action taken')],
+      lists: [list('Negative comments by team member', ['Client', 'Stars', 'Team member', 'Comment', 'Action'], 'negativeReviews', (c) => [str(c.client), str(c.stars), str(c.member), str(c.comment), str(c.action)])],
+    },
+    {
+      n: 5,
+      title: 'Works completed and booked',
+      fields: [
+        count('completedNizan', 'Completed: Nizan'),
+        count('completedTeam', 'Completed: Team'),
+        auto('Total completed', eff.completedTotal),
+        count('bookedNizan', 'Booked: Nizan'),
+        count('bookedTeam', 'Booked: Team'),
+        auto('Total booked', eff.bookedTotal),
+      ],
+    },
+    { n: 6, title: 'Starting messages sent', fields: [count('sentNizan', 'Sent: Nizan'), count('sentTeam', 'Sent: Team'), auto('Total sent', eff.sentTotal)] },
+    {
+      n: 7,
+      title: 'Photo collection from brides',
+      fields: [
+        count('photosDue', 'Brides due to send photos'),
+        count('photosSent', 'Brides who already sent'),
+        auto('Brides pending', eff.photosPending),
+        { label: 'Main pending reason', value: str(v.typed?.mainPendingReason) || str(a.mainPendingReason) || '—' },
+      ],
+      notes: [note('photosPendingDetails', 'Reason for each pending bride')],
+      lists: [list('Brides who have not sent photos', ['Bride', 'Work date', 'Pending reason'], 'pendingPhotos', (c) => [str(c.bride), day(c.workDate), str(c.pendingReason)])],
+    },
+    {
+      n: 8,
+      title: 'Outsource artists',
+      fields: [count('outsourceWhole', 'Whole works assigned'), count('outsourcePartial', 'Partial works assigned'), auto('Total outsourced', eff.outsourceTotal)],
+      lists: [list('Artist name and part given', ['Work date', 'Client', 'Artist', 'Whole / partial', 'Part given'], 'outsource', (c) => [day(c.workDate), str(c.client), str(c.artist), str(c.scope), str(c.part)])],
+    },
+    {
+      n: 9,
+      title: 'Shoots conducted',
+      fields: [count('shoots', 'Number of shoots')],
+      lists: [list('Shoots', ['Shoot date', 'Type', 'Client / brand', 'Status'], 'shoots', (c) => [day(c.date), str(c.type), str(c.client), str(c.status)])],
+    },
+    {
+      n: 10,
+      title: 'Leave applied and HR decision',
+      fields: [auto('Total applied this week', a.leaveApplied)],
+      notes: [note('leaveComment', 'Leave reason / HR comment')],
+      lists: [list('Leave', ['Applied by', 'From', 'To', 'Reason', 'HR decision'], 'leave', (c) => [str(c.appliedBy), day(c.from), day(c.to), str(c.reason), str(c.decision)])],
+    },
+    {
+      n: 11,
+      title: 'Cancelled and postponed works',
+      fields: [count('cancelled', 'Cancelled works'), count('postponed', 'Postponed works')],
+      notes: [note('changesReasons', 'Reasons')],
+      lists: [
+        list('Cancelled and postponed', ['Client', 'Type', 'Original date', 'New date', 'Reason'], 'changes', (c) => [
+          str(c.client),
+          str(c.type),
+          day(c.originalDate),
+          str(c.newDate) ? day(c.newDate) : c.type === 'Postponed' ? (c.dateNotFixed === true ? 'Not fixed' : 'Needed') : '',
+          str(c.reason),
+        ]),
+      ],
+    },
+    {
+      n: 12,
+      title: 'Staff allocation and requirement',
+      fields: [{ label: 'Staff allocated up to', value: allocated ? day(allocated, true) : '—', typed: !!str(v.typed?.staffAllocatedUpTo), records: day(a.staffAllocatedUpTo, true) }],
+      notes: [note('staffWhy', 'Why more staff are needed')],
+      lists: [list('Open staff requests', ['Raised on', 'Role', 'Number', 'Reason', 'Needed by'], 'staff', (c) => [day(c.raisedOn), str(c.role), str(c.count), str(c.reason), day(c.neededBy)])],
+    },
+    { n: 13, title: 'Remarks', fields: [], notes: [note('remarks', 'Remarks')] },
+  ].map((s) => ({ fields: [], notes: [], lists: [], ...s }));
+};
+
+// ── PDF ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const PW = 595.28;
+const PH = 841.89;
+const PM = 32;
+const BOTTOM = PH - 40;
+
+/// The weekly form as a PDF document (call .end() after piping it). [v] = the week's view; [meta] = { exportedOn, exportedBy }.
+export const crmWeekPdf = (v, meta = {}) => {
+  const doc = new PDFDocument({ size: 'A4', margin: 0, bufferPages: true, info: { Title: `CRM Weekly Report ${v.week?.label ?? ''}`, Author: 'Team N Makeovers' } });
+  const width = PW - 2 * PM;
+  const page = () => {
+    doc.rect(0, 0, PW, PH).fill(BRAND.bg);
+  };
+  const ensure = (h) => {
+    if (doc.y + h > BOTTOM) {
+      doc.addPage({ size: 'A4', margin: 0 });
+      page();
+      doc.y = PM;
+    }
+  };
+  const text = (t, x, y, w, o = {}) =>
+    doc
+      .font(o.bold ? 'Helvetica-Bold' : 'Helvetica')
+      .fontSize(o.size ?? 9)
+      .fillColor(o.color ?? BRAND.ink)
+      // one line, cut with "…" (pdfkit cuts only inside a height); notes wrap
+      .text(t, x, y, o.wrap === true ? { width: w, align: o.align ?? 'left' } : { width: w, height: (o.size ?? 9) * 1.25, lineBreak: false, ellipsis: true, align: o.align ?? 'left' });
+
+  // the header band
+  page();
+  doc.rect(0, 0, PW, 74).fill(BRAND.maroon);
+  text('Team N Makeovers · Weekly CRM Support Data', PM, 18, width, { bold: true, size: 16, color: '#FFFFFF' });
+  text(`${v.week?.label ?? ''}  ·  ${STATUS[v.status] ?? v.status}`, PM, 44, width, { size: 9, color: BRAND.goldText });
+  // the four header fields
+  const boxes = [
+    ['Week start date', day(v.week?.from, true)],
+    ['Week end date', day(v.week?.to, true)],
+    ['Prepared by (CRM)', str(v.preparedBy) || '—'],
+    ['Reviewed by (manager)', str(v.reviewedBy) || '—'],
+  ];
+  const bw = (width - 3 * 8) / 4;
+  boxes.forEach(([l, val], i) => {
+    const x = PM + i * (bw + 8);
+    doc.save().roundedRect(x, 88, bw, 42, 6).fill(BRAND.panel).restore();
+    text(l, x + 8, 95, bw - 16, { bold: true, size: 7.5, color: BRAND.muted });
+    text(val, x + 8, 110, bw - 16, { size: 10 });
+  });
+  text(`Exported ${day(meta.exportedOn, true)}${meta.exportedBy ? ` by ${meta.exportedBy}` : ''}`, PM, 136, width, { size: 7.5, color: BRAND.muted });
+  doc.y = 156;
+
+  for (const s of weekFormSections(v)) {
+    const rowsH = Math.ceil(s.fields.length / 3) * 34;
+    ensure(30 + Math.min(rowsH, 120));
+    // the numbered title
+    const y0 = doc.y;
+    doc.save().circle(PM + 9, y0 + 9, 9).fill(BRAND.maroon).restore();
+    text(String(s.n), PM, y0 + 4.5, 18, { bold: true, size: 8.5, color: '#FFFFFF', align: 'center' });
+    text(s.title, PM + 26, y0 + 3, width - 26, { bold: true, size: 11.5 });
+    doc.y = y0 + 26;
+    // the fields, three to a row
+    const fw = (width - 2 * 10) / 3;
+    for (let i = 0; i < s.fields.length; i += 3) {
+      ensure(36);
+      const y = doc.y;
+      s.fields.slice(i, i + 3).forEach((f, j) => {
+        const x = PM + j * (fw + 10);
+        doc.save().roundedRect(x, y, fw, 30, 5).lineWidth(0.7).fillAndStroke(f.auto ? BRAND.panel : '#FFFFFF', f.auto ? BRAND.gold : BRAND.border).restore();
+        text(f.label, x + 7, y + 4, fw - 14, { size: 7, color: BRAND.muted });
+        text(String(f.value ?? '—'), x + 7, y + 15, fw - 14, { bold: true, size: 10 });
+        if (f.typed) text(`typed · registers ${f.records ?? '—'}`, x + 7, y + 17.5, fw - 14, { size: 6.5, color: BRAND.maroon, align: 'right' });
+      });
+      doc.y = y + 36;
+    }
+    // the notes typed in
+    for (const nt of s.notes.filter((x) => x.text)) {
+      doc.font('Helvetica').fontSize(8.5);
+      const h = doc.heightOfString(nt.text, { width: width - 16 });
+      ensure(h + 26);
+      const y = doc.y;
+      text(nt.label, PM, y, width, { bold: true, size: 7.5, color: BRAND.muted });
+      doc.save().roundedRect(PM, y + 11, width, h + 10, 5).lineWidth(0.7).fillAndStroke('#FFFFFF', BRAND.border).restore();
+      text(nt.text, PM + 8, y + 16, width - 16, { size: 8.5, wrap: true });
+      doc.y = y + h + 28;
+    }
+    // the week's rows
+    for (const l of s.lists.filter((x) => x.rows.length)) {
+      ensure(40);
+      const ly = doc.y;
+      text(l.title, PM, ly, width, { bold: true, size: 7.5, color: BRAND.muted });
+      doc.y = ly + 11;
+      const cw = width / l.head.length;
+      const headRow = () => {
+        const y = doc.y;
+        doc.rect(PM, y, width, 15).fill(BRAND.panel);
+        l.head.forEach((hd, j) => text(hd, PM + j * cw + 5, y + 4, cw - 10, { bold: true, size: 7.5 }));
+        doc.y = y + 15;
+      };
+      headRow();
+      for (const r of l.rows) {
+        if (doc.y + 15 > BOTTOM) {
+          ensure(40);
+          headRow();
+        }
+        const y = doc.y;
+        r.forEach((c, j) => text(c || '-', PM + j * cw + 5, y + 4, cw - 10, { size: 7.5 }));
+        doc.moveTo(PM, y + 15).lineTo(PM + width, y + 15).lineWidth(0.5).strokeColor(BRAND.border).stroke();
+        doc.y = y + 15;
+      }
+      doc.y += 8;
+    }
+    if (!s.fields.length && !s.notes.some((x) => x.text)) {
+      const ny = doc.y;
+      text('Nothing typed.', PM, ny, width, { size: 8.5, color: BRAND.muted });
+      doc.y = ny + 14;
+    }
+    doc.y += 10;
+  }
+
+  const range = doc.bufferedPageRange();
+  for (let i = range.start; i < range.start + range.count; i++) {
+    doc.switchToPage(i);
+    text(`CRM Weekly Report · ${v.week?.label ?? ''} · Team N Makeovers · Page ${i + 1} of ${range.count}`, 0, PH - 22, PW, { size: 7, color: BRAND.muted, align: 'center' });
+  }
+  return doc;
+};
+
+// ── Excel ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/// The weekly form as an Excel workbook: the form on one sheet, then one sheet per list of the week's rows. → Buffer
+export const crmWeekXlsx = async (v, meta = {}) => {
+  const { default: XLSX } = await import('xlsx');
+  const wb = XLSX.utils.book_new();
+  const sections = weekFormSections(v);
+  const aoa = [
+    ['Team N Makeovers — Weekly CRM Support Data'],
+    ['Week', v.week?.label ?? '', `${v.week?.from ?? ''} to ${v.week?.to ?? ''}`],
+    ['Status', STATUS[v.status] ?? v.status],
+    ['Prepared by (CRM)', str(v.preparedBy) || '—'],
+    ['Reviewed by (manager)', str(v.reviewedBy) || '—'],
+    ['Exported', meta.exportedOn ?? '', meta.exportedBy ?? ''],
+    [],
+    ['Section', 'Field', 'Value', 'From the registers', 'Typed by hand?'],
+  ];
+  for (const s of sections) {
+    const title = `${s.n}. ${s.title}`;
+    s.fields.forEach((f, i) => aoa.push([i === 0 ? title : '', f.label, f.value ?? '', f.auto ? '' : f.records ?? '', f.auto ? 'Auto' : f.typed ? 'Yes' : '']));
+    s.notes.forEach((nt, i) => aoa.push([!s.fields.length && i === 0 ? title : '', nt.label, nt.text, '', '']));
+  }
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{ wch: 34 }, { wch: 40 }, { wch: 50 }, { wch: 18 }, { wch: 14 }];
+  XLSX.utils.book_append_sheet(wb, ws, 'Weekly form');
+  const used = new Set(['Weekly form']);
+  for (const s of sections) {
+    for (const l of s.lists) {
+      let name = l.sheet.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31);
+      while (used.has(name)) name = `${name.slice(0, 28)} ${used.size}`;
+      used.add(name);
+      const sheet = XLSX.utils.aoa_to_sheet([l.head, ...l.rows]);
+      sheet['!cols'] = l.head.map(() => ({ wch: 22 }));
+      XLSX.utils.book_append_sheet(wb, sheet, name);
+    }
+  }
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+};

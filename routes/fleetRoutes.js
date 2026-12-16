@@ -18,6 +18,7 @@ import {
 import { getDriverDaySheet, getManagerDaySheet } from "../controllers/fleetDayController.js";
 import { fleetRolesOnly } from "../controllers/vehicleEfficiencyController.js";
 import { protect } from "../middleware/authMiddleware.js";
+import { readsOpsReports } from "../utils/opsReportReaders.js";
 
 const router = express.Router();
 
@@ -45,7 +46,8 @@ router.post("/review", protect, submitDriverReview);
 router.get("/manager/reviews", protect, fleetManagerOrAdmin, getDriverReviews);
 router.get("/manager/accidents", protect, fleetManagerOrAdmin, getAccidentReports);
 router.get("/manager/completed-works", protect, fleetManagerOrAdmin, getCompletedWorks);
-router.get("/manager/km-report", protect, fleetManagerOrAdmin, getKmReport);
+// the CRM Head downloads the Km Report too (read only — utils/opsReportReaders.js)
+router.get("/manager/km-report", protect, (req, res, next) => (readsOpsReports(req.user) ? next() : fleetManagerOrAdmin(req, res, next)), getKmReport);
 // fleet_manager / admin / manager — same set as the vehicle efficiency endpoints.
 router.get("/manager/day-sheet", protect, fleetRolesOnly, getManagerDaySheet);
 router.get("/manager/service-reminders", protect, fleetManagerOrAdmin, getServiceReminders);

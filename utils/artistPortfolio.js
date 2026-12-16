@@ -10,6 +10,7 @@ import { footageState } from './workFootage.js';
 import { addDays } from './istDate.js';
 import { LOOK_NAMES } from './workTags.js';
 import { PARTS, PART_LABELS, effectiveCredits, partsOf } from './workParts.js';
+import { isAllowedMediaHost } from './mediaProxy.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const lc = (v) => String(v ?? '').trim().toLowerCase();
@@ -98,13 +99,14 @@ export const othersPostView = (p, names = new Map(), { myReviews = [], withWork 
   // the reviews the viewer wrote of this post's artists (her own; nobody else's)
   myReviews,
   source: sourceOf(p),
-  fileName: p.fileName ?? '',
   // a Dropbox video Marketing posted on Instagram: the post's (public) link — utils/readyToPost.js
   instagram: p.post?.state === 'posted' ? p.post.permalink ?? '' : '',
   // the Artist Gallery's own view only (never an artist's Other Artists): the work it shows ("More from this work"), its bride
   // ([clients] = Map(booking id → name)) and, for a Dropbox work, its own name ("Full film") and day
   ...(withWork
     ? {
+        // the file's own name may carry the bride's ("Anjali_bridal_0412.jpg"): the gallery's own view only
+        fileName: p.fileName ?? '',
         bookingId: p.bookingId ? idOf(p.bookingId) : '',
         client: p.bookingId ? clients.get(idOf(p.bookingId)) ?? '' : '',
         title: sourceOf(p) === 'dropbox' ? p.title ?? '' : '',
@@ -165,7 +167,17 @@ export const withoutDropboxLinks = (body, depth = 0) => {
   if (out.source === 'dropbox') {
     if ('permalink' in out) out.permalink = '';
     if ('link' in out) out.link = '';
+    // a photo whose copy to our own store failed keeps its Dropbox address as its picture: that is the file's own public link too
+    if (typeof out.picture === 'string' && isDropboxAddress(out.picture)) out.picture = '';
   }
   return out;
+};
+
+const isDropboxAddress = (v) => {
+  try {
+    return isAllowedMediaHost(new URL(v).hostname);
+  } catch {
+    return false;
+  }
 };
 

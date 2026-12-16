@@ -89,6 +89,8 @@ import chatRoutes from './routes/chatRoutes.js';
 import mailRoutes from './routes/mailRoutes.js';
 import staffClientRoutes from './routes/staffClientRoutes.js';
 import crmRoutes from './routes/crmRoutes.js';
+import crmReportRoutes from './routes/crmReportRoutes.js';
+import { brideRecordRoutes, calendarMarksRoutes } from './routes/brideCalendarRoutes.js';
 import allocationRoutes from './routes/allocationRoutes.js';
 import leaveCoverRoutes from './routes/leaveCoverRoutes.js';
 import artistTeamRoutes from './routes/artistTeamRoutes.js';
@@ -415,6 +417,9 @@ app.use('/api/allocation', allocationRoutes);          // smart booking allocati
 app.use('/api/leave-cover', leaveCoverRoutes);         // works that need another artist (an artist's leave — an emergency one at once)
 app.use('/api/artist-teams', artistTeamRoutes);       // Artist Management: the in-house teams (main artist, assistants, places, rotation)
 app.use('/api/crm', crmRoutes);                       // CRM team: queue, assigning work, cases, re-engagement, settings
+app.use('/api/crm-report', crmReportRoutes);           // CRM Weekly & Monthly Report: dashboard, registers, weekly form, export
+app.use('/api/bride-record', brideRecordRoutes);        // the bride record: typed fields, review / photo status, her team
+app.use('/api/calendar-marks', calendarMarksRoutes);    // calendar shoots + approved leave + work teams, leave clashes, calendar export
 app.use('/api/website/public', websitePublicRoutes); // Public website: content, packages, availability (read-only, no login)
 app.use('/api/website/admin', websiteAdminRoutes);   // Team N Website menu (staff, 'website' permission)
 

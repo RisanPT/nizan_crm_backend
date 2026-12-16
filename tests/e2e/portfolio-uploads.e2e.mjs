@@ -412,6 +412,35 @@ await check('a pasted link marked Rejected is kept out too; the same file again 
   assert.deepEqual([removed.status, removed.body.status], [200, 'removed'], 'a rejected one can be removed for good');
 });
 
+// audit 2026-12-15: a work cancelled while its film was still being sent left the upload "finishing" for good — never tried again
+// nor cancelled
+await check('the work cancelled while the film was sent: the finish says why and the upload ends Failed (not stuck "finishing")', async () => {
+  const B5 = await raw({ bookingNumber: 'BK-5', customerName: 'Late Cancel', service: 'Bridal Makeup', selectedDates: [yesterday], assignedStaff: [staff(nihala, 'artist')] });
+  const start = await call('POST', '/manage/uploads', cd, { bookingId: String(B5), day: yesterday, fileName: 'late.jpg', size: 1200 });
+  assert.equal(start.status, 201, start.text);
+  const bytes = photo(1200);
+  assert.equal((await piece(cd, start.body.id, 0, bytes)).status, 200);
+  await Booking.updateOne({ _id: B5 }, { $set: { status: 'cancelled' } });
+  const done = await call('POST', `/uploads/${start.body.id}/finish`, cd);
+  assert.equal(done.status, 409, done.text);
+  assert.match(done.body.message, /cancelled/);
+  const up = await Upload.findById(start.body.id).lean();
+  assert.equal(up.state, 'failed');
+  assert.ok(up.savedPath, 'where Dropbox kept it is noted');
+  assert.equal((await Item.countDocuments({ bookingId: B5 })), 0, 'nothing in the gallery');
+  // no longer a Creative Director when it finishes: refused, ended too
+  const s2 = await call('POST', '/manage/uploads', cd, { bookingId: String(B1), day: yesterday, fileName: 'gone.jpg', size: 1200 });
+  assert.equal((await piece(cd, s2.body.id, 0, photo(1200))).status, 200);
+  await User.updateOne({ _id: cd.user._id }, { $set: { creativeDirector: false } });
+  try {
+    const f2 = await call('POST', `/uploads/${s2.body.id}/finish`, cd);
+    assert.equal(f2.status, 403, f2.text);
+    assert.equal((await Upload.findById(s2.body.id).lean()).state, 'failed');
+  } finally {
+    await User.updateOne({ _id: cd.user._id }, { $set: { creativeDirector: true } });
+  }
+});
+
 await check('cancelling an upload; nobody else can', async () => {
   const s = await call('POST', `/works/${B1}/videos`, nihala, { day: yesterday, fileName: 'b.mp4', size: 100 });
   assert.equal((await call('DELETE', `/uploads/${s.body.id}`, fida)).status, 404);

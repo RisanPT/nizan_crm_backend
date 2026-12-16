@@ -1055,6 +1055,7 @@ export const handleExternalLeaveRequest = async (req, res) => {
         status: 'active',
         employmentStatus: 'confirmed',
         category: 'administrative',
+        artistRole: 'staff', // office staff, not an artist (artistRole defaults to 'artist')
         salaryType: 'fixed_monthly',
       });
       console.log(`[Leave Webhook] Auto-provisioned CRM Employee ${crmEmp.name} (id: ${crmEmp._id}) for Timebox ID: ${tbEmpId}`);

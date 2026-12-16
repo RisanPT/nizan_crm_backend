@@ -81,8 +81,12 @@ const rawOf = (booking, day, rec, today) => ({
  * Her works with a day in [from]..[to] (up to [today]), newest first: each with its days' raw files, the posts credited to her, the
  * client's review (without the team's notes), the head's review of it, and — while it is open — its rejection.
  */
-export const myWorks = async (employeeId, { from, to, today }) => {
-  const bookings = (await bookingsOf(employeeId, { from, to })).map((b) => ({ b, days: myWorkDays(b, employeeId, { today, from, to }) })).filter((w) => w.days.length);
+export const myWorks = async (employeeId, { from, to, today, bookingId = '' }) => {
+  // [bookingId]: that one work only — another of hers on the same days (a morning and an evening work) is not it
+  const bookings = (await bookingsOf(employeeId, { from, to }))
+    .filter((b) => !bookingId || idOf(b._id) === String(bookingId))
+    .map((b) => ({ b, days: myWorkDays(b, employeeId, { today, from, to }) }))
+    .filter((w) => w.days.length);
   if (!bookings.length) return [];
   const ids = bookings.map((w) => w.b._id);
   const [posts, keptOut, footage, reviews, mine, rejected, emp] = await Promise.all([

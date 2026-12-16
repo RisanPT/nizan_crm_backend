@@ -84,9 +84,9 @@ test('a stream token can name a file inside a folder; a file token is unchanged;
   const plain = signMediaToken('https://www.dropbox.com/scl/fi/a/c.mp4?raw=1', { secret });
   assert.equal(verifyMediaToken(plain, { secret }).path, undefined);
   // the path is inside the signed part: changing it breaks the signature
-  const [payload, sig] = t.split('.');
-  const body = JSON.parse(Buffer.from(payload, 'base64url').toString());
-  const forged = `${Buffer.from(JSON.stringify({ ...body, p: '/other.mp4' })).toString('base64url')}.${sig}`;
+  const [, sig] = t.split('.');
+  const body = verifyMediaToken(t, { secret });
+  const forged = `${Buffer.from(JSON.stringify({ u: body.url, p: '/other.mp4', e: body.expiresAt })).toString('base64url')}.${sig}`;
   assert.equal(verifyMediaToken(forged, { secret }).error, 'bad');
 });
 

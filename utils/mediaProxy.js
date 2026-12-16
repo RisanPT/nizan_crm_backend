@@ -77,14 +77,39 @@ export const PORTFOLIO_TOKEN_TTL_MS = 2 * 3600 * 1000;
 const b64 = (buf) => Buffer.from(buf).toString('base64url');
 const keyOf = (secret) => crypto.createHmac('sha256', String(secret)).update('media-stream:v1').digest();
 const sigOf = (payload, secret) => b64(crypto.createHmac('sha256', keyOf(secret)).update(payload).digest());
+const sealKeyOf = (secret) => crypto.createHmac('sha256', String(secret)).update('media-stream:seal:v1').digest();
+/// JSON text → iv (12) · ciphertext · tag (16).
+const sealBody = (text, secret) => {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', sealKeyOf(secret), iv);
+  const out = Buffer.concat([c.update(text, 'utf8'), c.final()]);
+  return Buffer.concat([iv, out, c.getAuthTag()]);
+};
+/// → the JSON text, or null when it is not one we sealed. A token made before the contents were sealed (plain JSON, signed) is still read
+/// until it runs out (at most 12 hours after the change).
+const openBody = (buf, secret) => {
+  if (buf.length > 28) {
+    try {
+      const d = crypto.createDecipheriv('aes-256-gcm', sealKeyOf(secret), buf.subarray(0, 12));
+      d.setAuthTag(buf.subarray(buf.length - 16));
+      return Buffer.concat([d.update(buf.subarray(12, buf.length - 16)), d.final()]).toString('utf8');
+    } catch {
+      // not sealed — an older token
+    }
+  }
+  const plain = buf.toString('utf8');
+  return plain.startsWith('{') ? plain : null;
+};
 
 /// A stream token for [url] (the file address — or, with [path], a shared FOLDER link and the file inside it), good for [ttlMs]. It is
 /// the only thing the <video> tag sends — never the login token. [viewer] (a user id): whose it is — the stream then also checks that
 /// login is still on (controllers/marketingMediaController.js).
+/// The token's contents are ENCRYPTED (AES-256-GCM), not just signed: a viewer who decodes the address must not find the file's own
+/// Dropbox link in it — that link is public, never expires and is not bound to anyone (the portfolio blanks it for artists).
 export const signMediaToken = (url, { secret, now = Date.now(), ttlMs = MEDIA_TOKEN_TTL_MS, path = '', viewer = '' } = {}) => {
   if (!secret) throw new Error('No secret to sign media links with.');
   const body = { u: url, ...(path ? { p: path } : {}), e: now + ttlMs, ...(viewer ? { v: String(viewer) } : {}) };
-  const payload = b64(JSON.stringify(body));
+  const payload = b64(sealBody(JSON.stringify(body), secret));
   return `${payload}.${sigOf(payload, secret)}`;
 };
 
@@ -97,7 +122,7 @@ export const verifyMediaToken = (token, { secret, now = Date.now() } = {}) => {
   if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return { error: 'bad' };
   let body;
   try {
-    body = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    body = JSON.parse(openBody(Buffer.from(payload, 'base64url'), secret) ?? '');
   } catch {
     return { error: 'bad' };
   }

@@ -10,6 +10,7 @@ import { openReviewCases } from '../services/crmCases.js';
 import { getCrmSettings } from '../services/crmSettings.js';
 import { mayReadClientReviews, mayReadReviewAnalytics, mayReadArtistReviews, maySendReviewLink, reviewForStaff } from '../utils/reviewAccess.js';
 import { resendReviewRequest } from '../services/reviewResend.js';
+import { clientMediaUrlForBooking } from './clientMediaController.js';
 
 // ── Snapshot helpers ─────────────────────────────────────────────────────────
 
@@ -199,10 +200,12 @@ export const getReviewForm = async (req, res) => {
     return res.status(404).send(pageShell('Link not found',
       '<h2>Link not found</h2><p>This review link is invalid or has expired.</p>'));
   }
+  // her photos / videos upload link (Dropbox's page) — on the thank-you screen; '' when Dropbox is off
+  const photosUrl = await clientMediaUrlForBooking(review.booking);
   if (review.status === 'submitted') {
-    return res.send(pageShell('Thank you', thankYouInner()));
+    return res.send(pageShell('Thank you', thankYouInner(photosUrl)));
   }
-  return res.send(renderForm(review));
+  return res.send(renderForm(review, { photosUrl }));
 };
 
 // @route POST /api/reviews/submit/:token  (public)
@@ -751,6 +754,9 @@ textarea:focus,input[type=text]:focus{outline:none;border-color:var(--brand);box
 .ty .big{width:84px;height:84px;margin:0 auto 18px;border-radius:50%;display:grid;place-items:center;font-size:40px;background:#fff;box-shadow:0 10px 30px rgba(74,11,20,.12)}
 .ty h2{color:var(--brand);margin:0 0 8px;font-size:28px}
 .ty p{max-width:420px;margin:0 auto;color:var(--muted)}
+.ty-photos{margin:28px auto 0;max-width:420px;padding:20px;border-radius:18px;background:#fff;box-shadow:0 10px 30px rgba(74,11,20,.08)}
+.ty-photos p{color:var(--ink);margin-bottom:14px}
+.ty-btn{display:inline-block;text-decoration:none;background:var(--brand);color:#fff}
 
 @media (min-width:560px){
   .step{padding:24px 24px 22px}
@@ -769,11 +775,18 @@ textarea:focus,input[type=text]:focus{outline:none;border-color:var(--brand);box
 </style></head><body>${inner}</body></html>`;
 }
 
-function thankYouInner() {
+function thankYouInner(photosUrl = '') {
+  // the bride's own photos / videos of the day, straight to the team (controllers/clientMediaController.js)
+  const photos = /^https:\/\//.test(photosUrl)
+    ? `<div class="ty-photos">
+    <p><b>Have photos or videos of your look?</b><br>Share them with us — no app or sign-in needed.</p>
+    <a class="btn ty-btn" href="${esc(photosUrl)}" target="_blank" rel="noopener">📸 Share your photos &amp; videos</a>
+  </div>`
+    : '';
   return `<div class="wrap"><div class="ty">
     <div class="big">💖</div>
     <h2>Thank you!</h2>
-    <p>Your feedback has been received. It means the world to the Team N Makeovers family.</p>
+    <p>Your feedback has been received. It means the world to the Team N Makeovers family.</p>${photos}
   </div></div>`;
 }
 
@@ -832,7 +845,7 @@ function choices(name, options) {
     .join('')}</div>`;
 }
 
-export function renderForm(review) {
+export function renderForm(review, { photosUrl = '' } = {}) {
   const wed = review.weddingDate
     ? new Date(review.weddingDate).toLocaleDateString('en-IN', {
         day: 'numeric',
@@ -1045,7 +1058,7 @@ export function renderForm(review) {
     fetch('/api/reviews/submit/'+TOKEN,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
       .then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});})
       .then(function(res){
-        if(res.ok){document.body.innerHTML=${JSON.stringify(thankYouInner())};window.scrollTo(0,0);}
+        if(res.ok){document.body.innerHTML=${JSON.stringify(thankYouInner(photosUrl))};window.scrollTo(0,0);}
         else{btn.disabled=false;btn.textContent='Submit review';alert((res.j&&res.j.message)||'Could not submit. Please try again.');}
       })
       .catch(function(){btn.disabled=false;btn.textContent='Submit review';alert('Network error. Please try again.');});

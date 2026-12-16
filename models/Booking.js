@@ -523,6 +523,22 @@ const bookingSchema = mongoose.Schema(
       ],
       default: undefined,
     },
+    // Which of the two companies the work is for: Nizan or Team N ('' = Team N). Set by the CRM in the CRM report's bookings register.
+    company: { type: String, enum: ['', 'nizan', 'team_n'], default: '' },
+    // The bride record's own fields (services/brideRecord.js; written there only). parts: who does makeup / hair / draping when the CRM
+    // overrides the allocation's guess — NO default: absent = the guess, [] = nobody (utils/brideTeam.js).
+    brideRecord: {
+      instagramId: { type: String, default: undefined },
+      outfitLink: { type: String, default: undefined },
+      ornamentsLink: { type: String, default: undefined },
+      parts: {
+        makeup: { type: [mongoose.Schema.Types.ObjectId], default: undefined },
+        hair: { type: [mongoose.Schema.Types.ObjectId], default: undefined },
+        draping: { type: [mongoose.Schema.Types.ObjectId], default: undefined },
+      },
+      updatedAt: { type: Date, default: undefined },
+      updatedByName: { type: String, default: undefined },
+    },
     cancelledAt: { type: Date, default: null },
     cancelReason: { type: String, enum: ['', 'price', 'date_changed', 'competitor', 'family', 'other'], default: '' },
     statusHistory: {

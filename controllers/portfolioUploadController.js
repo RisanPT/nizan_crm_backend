@@ -27,7 +27,7 @@ import {
 } from '../services/dropbox.js';
 import { PORTFOLIO_BOOKING_FIELDS } from '../services/artistPortfolio.js';
 import { footageRecordFor, syncWorkFolder } from './workFootageController.js';
-import { addItemsToWork, creditsFor, itemView, workDayFor, workFor } from './artistGalleryController.js';
+import { addItemsToWork, creditsFor, itemView, notOwnWork, workDayFor, workFor } from './artistGalleryController.js';
 import { finishStoryUpload } from './artistStoryController.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
@@ -125,6 +125,8 @@ export const startEditedUpload = asyncHandler(async (req, res) => {
   const outcome = cleanOutcome(req.body);
   if (!outcome.ok) bad(res, outcome.message, outcome.status);
   const credits = req.body?.credits == null ? null : await creditsFor(res, on, req.body.credits);
+  // never her own work (a Creative Director who is an artist too): credited as asked, else the day's team
+  notOwnWork(req, res, credits ? credits.map((c) => c.employeeId) : (on.team ?? []).map((m) => m.id), 'add it to the gallery');
   const file = cleanUploadFile('edited', req.body);
   if (!file.ok) bad(res, file.message, file.status);
   if (!dropboxEnabled()) bad(res, NO_DROPBOX, 409);
@@ -197,6 +199,19 @@ export const finishUpload = asyncHandler(async (req, res) => {
   // claimed once: a second tap finds it no longer open
   const up = await PortfolioUpload.findOneAndUpdate({ _id: req.upload._id, state: 'open', offset: req.upload.size }, { $set: { state: 'finishing' } }, { new: true }).lean();
   if (!up) bad(res, 'That file is being saved already.', 409);
+  const at = {};
+  try {
+    return await finishClaimed(req, res, up, at);
+  } catch (e) {
+    // anything that went wrong once it was claimed (the work cancelled or its team changed during an upload of up to 2 days, …): it
+    // ends Failed, never stuck "finishing" — that could not be tried again nor cancelled (audit 2026-12-15). Where it was saved is kept.
+    await PortfolioUpload.updateOne({ _id: up._id, state: 'finishing' }, { $set: { state: 'failed', ...(at.savedPath ? { savedPath: at.savedPath } : {}) } });
+    throw e;
+  }
+});
+
+/** finishUpload once THIS request holds it ("finishing"); [at].savedPath = where Dropbox saved it. */
+const finishClaimed = async (req, res, up, at) => {
   let saved;
   try {
     saved = await finishUploadSession(up.sessionId, up.size, up.path);
@@ -205,6 +220,7 @@ export const finishUpload = asyncHandler(async (req, res) => {
     await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: gone ? 'failed' : 'open' } });
     dropboxFailed(res, e);
   }
+  at.savedPath = saved.path;
   // an artist's story / profile photo (controllers/artistStoryController.js)
   if (up.kind === 'story' || up.kind === 'profile') return finishStoryUpload(req, res, up, saved);
   if (up.kind === 'raw') {
@@ -251,6 +267,8 @@ export const finishUpload = asyncHandler(async (req, res) => {
     await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'failed', savedPath: saved.path } });
     bad(res, `The file is in Dropbox (${saved.path}) but could not be added: ${item.error}`, 502);
   }
+  // still the Creative Director / admin? (it may have taken days to send)
+  if (!mayManageGallery(req.user)) bad(res, 'Only the Creative Director or admin can add works to the gallery.', 403);
   const work = await workFor(res, up.bookingId);
   const on = workDayFor(res, work, up.day);
   const { added, skipped } = await addItemsToWork({
@@ -259,8 +277,8 @@ export const finishUpload = asyncHandler(async (req, res) => {
     credits: up.credits?.length ? await creditsFor(res, on, up.credits.map((c) => ({ employeeId: String(c.employeeId), part: c.part ?? '' })), { alsoAllowed: up.credits.map((c) => c.employeeId) }) : null,
   });
   await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'done', savedPath: saved.path, itemId: added[0]?._id ?? null } });
-  res.status(201).json({ kind: 'edited', added: added.map(itemView), skipped });
-});
+  return res.status(201).json({ kind: 'edited', added: added.map(itemView), skipped });
+};
 
 // @route DELETE /api/artist-portfolio/uploads/:id — stop sending a file (what reached Dropbox is dropped with its session)
 export const cancelUpload = asyncHandler(async (req, res) => {

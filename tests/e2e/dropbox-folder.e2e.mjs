@@ -15,6 +15,7 @@ import { readdirSync } from 'node:fs';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
+import { verifyMediaToken } from '../../utils/mediaProxy.js';
 
 process.env.JWT_SECRET = 'e2e-secret';
 // NOTHING leaves this machine: every outbound key is blanked (the code loads the real .env, which never overrides a set variable)
@@ -251,9 +252,9 @@ await check('a file the app cannot show, one not there, and a forged path are re
   const locked = await call('GET', `/marketing/media/link?${q({ url: PRIVATE, path: '/C0002.MP4', probe: '1' })}`, { token: mkt.token });
   assert.deepEqual([locked.body.ok, locked.body.code], [false, 'private']);
   // the path is signed: another path on the same token is not a token the server made
-  const [payload, sig] = clip.split('/').pop().split('.');
-  const body = JSON.parse(Buffer.from(payload, 'base64url').toString());
-  const forged = `${Buffer.from(JSON.stringify({ ...body, p: '/C0010.MP4' })).toString('base64url')}.${sig}`;
+  const [, sig] = clip.split('/').pop().split('.');
+  const body = verifyMediaToken(clip.split('/').pop(), { secret: process.env.MEDIA_STREAM_SECRET || process.env.JWT_SECRET });
+  const forged = `${Buffer.from(JSON.stringify({ u: body.url, p: '/C0010.MP4', e: body.expiresAt })).toString('base64url')}.${sig}`;
   assert.equal((await call('GET', `/marketing/media/stream/${forged}`)).status, 403);
 });
 await check('a clip played in full is kept on disk: the next play does not reach Dropbox', async () => {

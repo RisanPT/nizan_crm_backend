@@ -31,7 +31,9 @@ import {
   ledgerByMonth,
   outstandingAt,
   prevMonthKey,
+  rangeWindow,
   resolveMonth,
+  resolveRange,
   salesFigures,
 } from '../utils/financeHead.js';
 
@@ -51,6 +53,17 @@ const monthOrThrow = (month, now) => {
   return r;
 };
 
+/** A range of the user's own (utils/financeHead.js resolveRange), or a 400 that says what is wrong. */
+const rangeOrThrow = (from, to, now) => {
+  const r = resolveRange(from, to, istDayKey(now));
+  if (r.error === 'future') throw new FinanceHeadError('Those days have not come yet.');
+  if (r.error === 'long') throw new FinanceHeadError('Choose a year or less.');
+  if (r.error) throw new FinanceHeadError('Choose the days to show.');
+  return r;
+};
+/** from / to given (even empty) = a range of the user's own; neither = the month. */
+const isRange = (from, to) => from != null || to != null;
+
 /** Income and expense per IST month between two days, from the posted journal. */
 const ledgerMonths = async (from, to) => {
   const rows = await JournalEntry.aggregate([
@@ -68,15 +81,67 @@ const ledgerMonths = async (from, to) => {
   return ledgerByMonth(rows, new Map(accounts.map((a) => [String(a._id), a.nature])));
 };
 
-/** The 4 cards and Revenue vs Expenses for [month] ('YYYY-MM'). */
-export const financeHeadSummary = async ({ month, now = new Date() } = {}) => {
+/** Income and expense between two days, from the posted journal (the months above, added up). */
+const ledgerTotal = async (from, to) => {
+  let income = 0;
+  let expense = 0;
+  for (const v of (await ledgerMonths(from, to)).values()) {
+    income += v.income;
+    expense += v.expense;
+  }
+  return { income: Math.round(income * 100) / 100, expense: Math.round(expense * 100) / 100 };
+};
+
+/**
+ * The 4 cards and Revenue vs Expenses for a range of days: revenue and expenses over it against its previous period (the same days
+ * of the months before when it starts on the 1st, else the days just before); bank and cash at its end against the day before it
+ * began; the chart = the financial year of its last day.
+ */
+const summaryForRange = async (from, to, now) => {
+  const r = rangeOrThrow(from, to, now);
+  const today = istDayKey(now);
+  const fy = fiscalYearOf(r.to, FH_FY_START);
+  const [cur, before, byMonth, money, moneyBefore] = await Promise.all([
+    ledgerTotal(r.from, r.to),
+    ledgerTotal(r.previous.from, r.previous.to),
+    ledgerMonths(fy.from, fy.to),
+    cashBankTotalsAt(r.current ? null : istEnd(r.to)),
+    cashBankTotalsAt(istEnd(r.opening)),
+  ]);
+  const comparable = moneyBefore.missing === 0 && moneyBefore.count > 0;
+  return {
+    custom: true,
+    month: r.month,
+    from: r.from,
+    to: r.to,
+    anchor: r.anchor,
+    current: r.current,
+    today,
+    compare: r.compare,
+    previous: r.previous,
+    opening: r.opening,
+    cards: {
+      bank: { value: money.bank, previous: comparable ? moneyBefore.bank : null },
+      cash: { value: money.cash, previous: comparable ? moneyBefore.cash : null },
+      revenue: { value: cur.income, previous: before.income },
+      expenses: { value: cur.expense, previous: before.expense },
+      accountsMissing: money.missing,
+      accounts: money.count,
+    },
+    trend: fyTrend(r.month, byMonth, today.slice(0, 7)),
+  };
+};
+
+/** The 4 cards and Revenue vs Expenses for [month] ('YYYY-MM'), or for the days [from]–[to] when either is given. */
+export const financeHeadSummary = async ({ month, from, to, now = new Date() } = {}) => {
+  if (isRange(from, to)) return summaryForRange(from, to, now);
   const r = monthOrThrow(month, now);
   const today = istDayKey(now);
   const fy = fiscalYearOf(`${r.month}-01`, FH_FY_START);
   const prev = prevMonthKey(r.month);
-  const from = `${prev}-01` < fy.from ? `${prev}-01` : fy.from;
+  const start = `${prev}-01` < fy.from ? `${prev}-01` : fy.from;
   const [byMonth, money, moneyBefore] = await Promise.all([
-    ledgerMonths(from, fy.to),
+    ledgerMonths(start, fy.to),
     // live while the month runs (the Bank & Cash Balance screen's figure), else at its end
     cashBankTotalsAt(r.current ? null : istEnd(r.to)),
     cashBankTotalsAt(istEnd(lastDayKey(prev))),
@@ -103,10 +168,20 @@ export const financeHeadSummary = async ({ month, now = new Date() } = {}) => {
   };
 };
 
-/** Sales Overview and Receivables for [month] in [view] (daily | weekly | monthly). */
-export const financeHeadActivity = async ({ month, view, now = new Date() } = {}) => {
-  const r = monthOrThrow(month, now);
-  const w = activityWindow(['daily', 'weekly', 'monthly'].includes(view) ? view : 'daily', r.anchor);
+/**
+ * Sales Overview and Receivables for [month] in [view] (daily | weekly | monthly) — or, when [from] / [to] are given, over those days
+ * against their previous period, the line by day / week / month as the range's length suits ([view] then ignored).
+ */
+export const financeHeadActivity = async ({ month, view, from, to, now = new Date() } = {}) => {
+  let r;
+  let w;
+  if (isRange(from, to)) {
+    r = rangeOrThrow(from, to, now);
+    w = rangeWindow(r);
+  } else {
+    r = monthOrThrow(month, now);
+    w = activityWindow(['daily', 'weekly', 'monthly'].includes(view) ? view : 'daily', r.anchor);
+  }
   const spanFrom = w.previous.from < w.buckets[0].from ? w.previous.from : w.buckets[0].from;
   const spanTo = r.anchor;
   const countsTowardSales = await makeCountsTowardSales();
@@ -145,6 +220,8 @@ export const financeHeadActivity = async ({ month, view, now = new Date() } = {}
   return {
     month: r.month,
     view: w.view,
+    // a range's line: 'day' | 'week' | 'month'
+    ...(w.unit ? { unit: w.unit, from: r.from, to: r.to } : {}),
     anchor: r.anchor,
     compare: w.compare,
     fy: w.fy ?? null,

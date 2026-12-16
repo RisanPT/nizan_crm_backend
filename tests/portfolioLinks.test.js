@@ -72,5 +72,6 @@ test('a gallery work says where it came from: a Dropbox work, else an Instagram 
   assert.equal(myPostView({ _id: 'a', source: 'dropbox', fileName: 'x.jpg', portfolioThumbUrl: 'https://res.cloudinary.com/x.jpg' }).source, 'dropbox');
   const o = othersPostView({ _id: 'b', mediaType: 'video', fileName: 'r.mp4', source: 'dropbox', artistIds: [] });
   assert.equal(o.source, 'dropbox');
-  assert.equal(o.fileName, 'r.mp4');
+  assert.equal('fileName' in o, false, 'never on Other Artists — it may carry the bride\'s name');
+  assert.equal(othersPostView({ _id: 'b', mediaType: 'video', fileName: 'r.mp4', source: 'dropbox', artistIds: [] }, new Map(), { withWork: true, clients: new Map() }).fileName, 'r.mp4', 'the gallery');
 });

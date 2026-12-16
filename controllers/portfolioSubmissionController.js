@@ -2,6 +2,7 @@
 // controllers/portfolioUploadController.js) — and the CD approves it into the gallery and Reels, or SENDS IT BACK to re-edit; a video
 // already in Reels can be sent back too. A sent-back video is seen ONLY by its artists, locked, with why, till a new version is approved
 // (user, 2026-12-10). Rules: utils/portfolioSubmission.js; notices: services/portfolioSubmission.js. Under /api/artist-portfolio.
+import { randomUUID } from 'node:crypto';
 import asyncHandler from 'express-async-handler';
 import mongoose from 'mongoose';
 import Booking from '../models/Booking.js';
@@ -60,9 +61,13 @@ const takeUploads = async (res, { req, value, bookingId, day }) => {
   const uploads = await PortfolioUpload.find({ _id: { $in: ids } }).lean();
   const refusal = uploadsRefusal({ uploads, editedId: value.editedUploadId, rawIds: value.rawUploadIds, userId: req.user._id, bookingId, day });
   if (refusal) bad(res, refusal.message, refusal.status);
-  const at = new Date();
-  const claimed = await PortfolioUpload.updateMany({ _id: { $in: ids }, userId: req.user._id, state: 'done', usedAt: null }, { $set: { usedAt: at } });
-  const release = () => PortfolioUpload.updateMany({ _id: { $in: ids }, usedAt: at }, { $set: { usedAt: null } });
+  // this send's own mark: release() gives back only what THIS send took (never another send's, even in the same millisecond)
+  const claim = randomUUID();
+  const claimed = await PortfolioUpload.updateMany(
+    { _id: { $in: ids }, userId: req.user._id, state: 'done', usedAt: null },
+    { $set: { usedAt: new Date(), usedBy: claim } }
+  );
+  const release = () => PortfolioUpload.updateMany({ _id: { $in: ids }, usedBy: claim }, { $set: { usedAt: null, usedBy: '' } });
   if ((claimed.modifiedCount ?? 0) !== ids.length) {
     await release();
     bad(res, 'Those files were sent already.', 409);

@@ -20,7 +20,7 @@ import User from '../models/User.js';
 import { WORK_BOOKING_FIELDS } from '../services/workQuality.js';
 import { manualCredit } from '../utils/postCredit.js';
 import { isPortfolioWork } from '../utils/artistPortfolio.js';
-import { canHeadReview, canOpenPortfolio, isGalleryViewer, mayManageGallery, maySetSkills } from '../utils/portfolioAccess.js';
+import { canHeadReview, canOpenPortfolio, isGalleryViewer, isPortfolioArtist, mayManageGallery, maySetSkills } from '../utils/portfolioAccess.js';
 import { cleanCredits, cleanSkills, creditIds, creditsFromTeam, effectiveCredits } from '../utils/workParts.js';
 import { fillUnsetParts } from '../services/postCredit.js';
 import { ITEM_REJECTION_REASONS, cleanOutcome, itemRejectionView } from '../utils/portfolioRejection.js';
@@ -57,6 +57,18 @@ const lc = (v) => String(v ?? '').trim().toLowerCase();
 const bad = (res, message, status = 400) => {
   res.status(status);
   throw new Error(message);
+};
+
+/**
+ * The Creative Director never decides on her OWN work — a CD who is an artist too (or an admin on the team) does not add, credit, remove,
+ * approve or send back a work she is on; an admin or another Creative Director does. [ids]: the people the work is (or would be)
+ * credited to → 403 when one is her.
+ */
+export const notOwnWork = (req, res, ids, what) => {
+  const me = idOf(req.user?.employeeId);
+  if (me && (ids ?? []).some((a) => idOf(a?.employeeId ?? a) === me)) {
+    bad(res, `You are on this work, so you cannot ${what} — an admin or another Creative Director does.`, 403);
+  }
 };
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const dayOf = (d) => {
@@ -262,12 +274,13 @@ export const getInstagramPosts = asyncHandler(async (req, res) => {
 export const creditInstagramPost = asyncHandler(async (req, res) => {
   await managerOnly(req, res);
   if (!mongoose.isValidObjectId(req.params.postId)) bad(res, 'That post was not found.', 404);
-  const post = await ContentItem.findById(req.params.postId).select('platform status igMediaId igPictureUrl thumbUrl portfolioThumbUrl publishedDate scheduledDate brand title hashtags').lean();
+  const post = await ContentItem.findById(req.params.postId).select('platform status igMediaId igPictureUrl thumbUrl portfolioThumbUrl publishedDate scheduledDate brand title hashtags artistIds').lean();
   // the Meta way in: a post the Instagram sync brought in (a post typed in by hand is credited from the post editor)
   if (!post || post.platform !== 'instagram' || post.status !== 'published' || !post.igMediaId) bad(res, 'That is not a published Instagram post from the sync.', 404);
   const work = await workFor(res, req.body?.bookingId);
   const on = workDayFor(res, work, req.body?.day);
   const credits = await creditsFor(res, on, req.body?.credits);
+  notOwnWork(req, res, [...(post.artistIds ?? []), ...creditIds(credits)], 'credit it');
   const credit = creditFor(post, work, on, credits);
   await ContentItem.updateOne({ _id: post._id }, { $set: { bookingId: credit.bookingId ? new mongoose.Types.ObjectId(credit.bookingId) : null, artistIds: credit.artistIds.map((id) => new mongoose.Types.ObjectId(id)), credits: creditDocs(credits), creditSource: credit.creditSource, workTags: credit.workTags } });
   // its picture kept, as for every credited post (Instagram's own links expire) — a failure leaves Instagram's link for the next sync
@@ -451,6 +464,7 @@ export const addDropboxWorks = asyncHandler(async (req, res) => {
   if (!items.length && !refused.length) bad(res, 'Paste the Dropbox links of the photos or videos.');
   const title = String(req.body?.title ?? '').trim().slice(0, 120);
   const credits = await creditsFor(res, on, req.body?.credits);
+  notOwnWork(req, res, creditIds(credits), 'add it to the gallery');
   const { added, skipped } = await addItemsToWork({ work, on, entries: items.map((it) => ({ item: it, title: nameOf.get(it.raw) || title })), outcome: outcome.value, user: req.user, credits });
   // who it went to: the people credited (someone not on the booking too)
   const artists = [...new Set((await namedCredits(credits)).map((c) => c.name).filter(Boolean))];
@@ -461,6 +475,8 @@ export const addDropboxWorks = asyncHandler(async (req, res) => {
 export const removeDropboxWork = asyncHandler(async (req, res) => {
   await managerOnly(req, res);
   if (!mongoose.isValidObjectId(req.params.id)) bad(res, 'That work was not found.', 404);
+  const on = await PortfolioItem.findById(req.params.id).select('artistIds').lean();
+  if (on) notOwnWork(req, res, on.artistIds, 'take it out of the gallery');
   const it = await PortfolioItem.findOneAndUpdate(
     { _id: req.params.id, status: { $in: ['published', 'rejected', ...SUBMISSION_STATES] } },
     { $set: { status: 'removed', removedAt: new Date(), removedByName: req.user?.name ?? '' } },
@@ -492,10 +508,12 @@ export const setItemCredits = asyncHandler(async (req, res) => {
     it = await ContentItem.findOne({ _id: req.params.id, platform: 'instagram', status: 'published' }).lean();
   }
   if (!it) bad(res, 'That work is not in the gallery.', 404);
+  notOwnWork(req, res, it.artistIds, 'change who did it');
   const work = it.bookingId ? await Booking.findById(it.bookingId).select(GALLERY_WORK_FIELDS).lean() : null;
   const day = Model === PortfolioItem ? String(it.workDay ?? '') : '';
   const team = work ? (day && workDaysOf(work).includes(day) ? dayTeamOf(work, day) : teamOfBooking(work)) : [];
   const credits = await creditsFor(res, { day, team }, req.body?.credits, { alsoAllowed: it.artistIds ?? [] });
+  notOwnWork(req, res, creditIds(credits), 'credit yourself on it');
   const before = new Set((it.artistIds ?? []).map(idOf));
   const set = { credits: creditDocs(credits), artistIds: creditIds(credits).map((id) => new mongoose.Types.ObjectId(id)) };
   if (Model === ContentItem) set.creditSource = 'manual'; // the automatic credit never changes it back
@@ -549,9 +567,13 @@ export const setItemOutcome = asyncHandler(async (req, res) => {
   if (me && (current.artistIds ?? []).some((a) => idOf(a) === me)) bad(res, 'You cannot reject or put back your own work.', 403);
   const { rejected, reasons, note } = outcome.value;
   if (!rejected && current.status !== 'rejected') bad(res, 'That one is in the gallery already.', 409);
+  // where it goes back to on a put-back: where it was when rejected — an artist's video the Creative Director has not approved (waiting,
+  // or sent back to her) goes back to that, never straight into the gallery
+  const fromStatus = current.status === 'rejected' ? current.rejection?.fromStatus || '' : current.status;
+  const back = SUBMISSION_STATES.includes(fromStatus) ? fromStatus : 'published';
   const update = rejected
-    ? { $set: { status: 'rejected', rejection: { reasons, note, at: new Date(), by: req.user?._id ?? null, byName: req.user?.name ?? '' } } }
-    : { $set: { status: 'published', liveAt: new Date() }, $unset: { rejection: 1 } };
+    ? { $set: { status: 'rejected', rejection: { reasons, note, at: new Date(), by: req.user?._id ?? null, byName: req.user?.name ?? '', fromStatus } } }
+    : { $set: { status: back, ...(back === 'published' ? { liveAt: new Date() } : {}) }, $unset: { rejection: 1 } };
   // only from the state it was read in — two heads at once: the second is told
   const it = await PortfolioItem.findOneAndUpdate({ _id: current._id, status: current.status }, update, { new: true }).lean();
   if (!it) bad(res, 'Someone changed this one just now. Look again.', 409);
@@ -559,7 +581,7 @@ export const setItemOutcome = asyncHandler(async (req, res) => {
   if (current.status !== it.status && rejected) await notifyTrainingNeeded({ items: [it], actor: req.user });
   // the review panel: a rejected reel's open reviews stop; one put back goes to the panel if it never went
   if (rejected) await cancelReelTasks(it._id, 'rejected').catch(() => {});
-  else queueReelReviews([it], { by: req.user?._id ?? null });
+  else if (it.status === 'published') queueReelReviews([it], { by: req.user?._id ?? null });
   res.json(itemView(it));
 });
 
@@ -619,6 +641,22 @@ export const getTraining = asyncHandler(async (req, res) => {
 
 const secret = () => process.env.MEDIA_STREAM_SECRET || process.env.JWT_SECRET || '';
 
+/**
+ * What a viewer is told about one work when it opens ([hasTask]: she has a review-panel task for it).
+ * - A panel reviewer (not the Creative Director / admin, and not on the work): BLIND — no names, bride, booking or file name; only what
+ *   plays. Even when she can also see the gallery (an artist, the Artist Head, Marketing): the panel never shows who did it.
+ * - Its own artists, the Creative Director / admin and the gallery's wide viewers (Marketing, leadership, HR — not artists): all of it.
+ * - Any other artist (a colleague's work): no file name, name or booking — they may carry the bride's name (Other Artists never shows it).
+ */
+export const mediaViewFor = (user, it, { hasTask = false } = {}) => {
+  const full = itemView(it);
+  const manager = mayManageGallery(user);
+  const own = isCreditedOn(it, user?.employeeId);
+  if (hasTask && !manager && !own) return { id: full.id, source: 'dropbox', mediaType: it.mediaType, picture: full.picture, workDay: full.workDay, link: '' };
+  if (manager || own || !isPortfolioArtist(user)) return full;
+  return { ...full, fileName: '', title: '', bookingId: '' };
+};
+
 // @route GET /api/artist-portfolio/items/:id/media — where the app shows / plays a Dropbox work: a signed stream address through our
 // server (pictures and videos), a 4-hour direct Dropbox link first when the file is in the connected account, and the link to open it
 // in Dropbox. Anyone who may see the gallery (the artists, the reviewers, Marketing, the Creative Director). A photo / video kept out
@@ -627,10 +665,10 @@ const secret = () => process.env.MEDIA_STREAM_SECRET || process.env.JWT_SECRET |
 export const getItemMedia = asyncHandler(async (req, res) => {
   const inGallery = canOpenPortfolio(req.user) || isGalleryViewer(req.user) || (await canEnterCreative(req.user));
   // a reviewer of the review panel (any department) opens the reel given to them — that one only, and blind (services/reelReview.js)
-  const reviewing =
-    !inGallery &&
+  const hasTask =
     mongoose.isValidObjectId(req.params.id) &&
     !!(await ReelReviewTask.exists({ itemId: req.params.id, reviewer: req.user._id, status: { $in: ['open', 'done'] } }));
+  const reviewing = !inGallery && hasTask;
   if (!inGallery) {
     // these routes do not load the role's permissions (routes/artistPortfolioRoutes.js) — HR's come from them
     if (!Array.isArray(req.user?.permissions)) await new Promise((next) => attachRolePermissions(req, res, next));
@@ -650,10 +688,7 @@ export const getItemMedia = asyncHandler(async (req, res) => {
         : inGallery || reviewing);
   if (!allowed) bad(res, 'That work is not in the gallery.', 404);
   if (it.mediaType === 'video' && !it.portfolioThumbUrl) queueVideoThumbs([it]); // one that has none yet (it failed earlier, or is older)
-  // blind for a panel reviewer: no name, bride, booking or file name — only what plays
-  const out = inGallery || !reviewing
-    ? { ...itemView(it), stream: null, direct: null }
-    : { id: idOf(it), source: 'dropbox', mediaType: it.mediaType, picture: itemView(it).picture, workDay: itemView(it).workDay, link: '', stream: null, direct: null };
+  const out = { ...mediaViewFor(req.user, it, { hasTask }), stream: null, direct: null };
   if (secret()) {
     // bound to this login, for 2 hours: a copied address stops when the login does (utils/mediaProxy.js)
     const token = signMediaToken(it.fileUrl, { secret: secret(), viewer: idOf(req.user), ttlMs: PORTFOLIO_TOKEN_TTL_MS });

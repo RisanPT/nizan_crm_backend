@@ -170,3 +170,13 @@ test('protected viewers: every Dropbox work goes out without its link, however d
   assert.equal('link' in withoutDropboxLinks({ source: 'dropbox', permalink: 'p' }), false, 'no field added');
 });
 
+
+test('a colleague\'s work: its file name (it may carry the bride\'s) goes only to the gallery\'s own view; a Dropbox picture is never handed to a protected viewer', () => {
+  const names = new Map([['e1', 'Nihala']]);
+  const p = { _id: 'p1', source: 'dropbox', mediaType: 'image', fileName: 'Anjali_bridal_0412.jpg', title: 'Reel', bookingId: 'b1', artistIds: ['e1'], workTags: [] };
+  assert.equal('fileName' in othersPostView(p, names), false, 'Other Artists');
+  assert.equal(othersPostView(p, names, { withWork: true, clients: new Map() }).fileName, 'Anjali_bridal_0412.jpg', 'the Creative Director\'s gallery');
+  const raw = 'https://www.dropbox.com/scl/fi/a/Anjali.jpg?rlkey=k&raw=1';
+  const out = withoutDropboxLinks({ posts: [{ source: 'dropbox', picture: raw }, { source: 'dropbox', picture: 'https://res.cloudinary.com/x/t.jpg' }, { source: 'instagram', picture: 'https://scontent.cdninstagram.com/p.jpg' }] });
+  assert.deepEqual(out.posts.map((x) => x.picture), ['', 'https://res.cloudinary.com/x/t.jpg', 'https://scontent.cdninstagram.com/p.jpg']);
+});
