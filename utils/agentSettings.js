@@ -2,6 +2,7 @@
 // (manual, hybrid, automatic) of marketing and of sales in each market, with the admin stop. The rules are here; the database side is
 // services/agentSettings.js. Everything starts on the safe side: manual mode, nothing stopped.
 import { checkEffort, checkLanguages, checkModel, checkPackageIds } from './agentModelConfig.js';
+import { DEFAULT_CALLING_HOURS, MAX_CALL_ATTEMPTS_DEFAULT, MAX_CALL_ATTEMPTS_LIMITS, checkHhmm, checkMarketingMode, checkOfferPresets } from './agentCallsMarketingConfig.js';
 
 export const MARKETS = ['kerala', 'bangalore', 'chennai'];
 export const FUNCTIONS = ['marketing', 'sales'];
@@ -44,6 +45,12 @@ export const DEFAULT_AGENT_SETTINGS = {
   // Option B: a lead without a market. 'manual' = staff reply by hand (today's behaviour); 'hybrid' = the AI may DRAFT (the city question),
   // staff approve. Quotes and sent messages stay refused for such a lead whatever this says (no market = no price, no send).
   marketlessLeadMode: 'manual',
+  // Calls and marketing (utils/agentCallsMarketingConfig.js). OFF: no outbound call in any market, marketing mode off, no approved offer.
+  callsEnabled: perMarket(false),
+  callingHours: Object.fromEntries(MARKETS.map((m) => [m, { ...DEFAULT_CALLING_HOURS }])),
+  maxCallAttempts: perMarket(MAX_CALL_ATTEMPTS_DEFAULT),
+  marketingMode: 'off',
+  marketingOfferPresets: [],
 };
 
 export const DUTY_KEYS = ['payment_alert_owner', 'payment_alert_backup', 'refund_approver'];
@@ -109,6 +116,11 @@ const ruleOf = (path) => {
   if (a === 'enabledLanguages' && MARKETS.includes(b) && !c) return { kind: 'check', check: checkLanguages, says: 'null (the service default) or a non-empty list of different codes from en, ml, ta, kn, hi, te' };
   if (path === 'quotePackageIds') return { kind: 'check', check: checkPackageIds, says: 'a list of 0 to 20 different package ids' };
   if (path === 'marketlessLeadMode') return { kind: 'marketless' };
+  if (a === 'callsEnabled' && MARKETS.includes(b) && !c) return { kind: 'bool' };
+  if (a === 'callingHours' && MARKETS.includes(b) && ['start', 'end'].includes(c)) return { kind: 'check', check: checkHhmm, says: 'a time as HH:MM (24 hours, Indian time)' };
+  if (a === 'maxCallAttempts' && MARKETS.includes(b) && !c) return { kind: 'int', limits: MAX_CALL_ATTEMPTS_LIMITS };
+  if (path === 'marketingMode') return { kind: 'check', check: checkMarketingMode, says: 'off or drafts' };
+  if (path === 'marketingOfferPresets') return { kind: 'check', check: checkOfferPresets, says: 'a list of 0 to 20 different offer texts, each 3 to 200 characters' };
   if (LIMITS[path]) return { kind: 'int', limits: LIMITS[path] };
   return null;
 };

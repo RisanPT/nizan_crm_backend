@@ -112,8 +112,8 @@ test('the diff of a change shows the old and new value, a list in another order 
 
 test('the bot config: null means the service default; mode is the effective one; while stopped both switches read false', () => {
   const s = mergeSettings({ model: { bangalore: 'claude-sonnet-5-5' }, effort: { bangalore: 'high' }, enabledLanguages: { bangalore: ['en', 'kn'] }, modes: { sales: { bangalore: 'hybrid' } }, quotesEnabled: { bangalore: true }, sendEnabled: { bangalore: true } });
-  assert.deepEqual(botConfigOf(s, 'bangalore'), { market: 'bangalore', model: 'claude-sonnet-5-5', effort: 'high', enabledLanguages: ['en', 'kn'], mode: 'hybrid', quotesEnabled: true, sendEnabled: true, stopped: false });
-  assert.deepEqual(botConfigOf(s, 'chennai'), { market: 'chennai', model: null, effort: null, enabledLanguages: null, mode: 'manual', quotesEnabled: false, sendEnabled: false, stopped: false });
+  assert.deepEqual(botConfigOf(s, 'bangalore'), { market: 'bangalore', model: 'claude-sonnet-5-5', effort: 'high', enabledLanguages: ['en', 'kn'], mode: 'hybrid', quotesEnabled: true, sendEnabled: true, stopped: false, callsEnabled: false, callingHours: { start: '09:00', end: '21:00' }, maxCallAttempts: 3 });
+  assert.deepEqual(botConfigOf(s, 'chennai'), { market: 'chennai', model: null, effort: null, enabledLanguages: null, mode: 'manual', quotesEnabled: false, sendEnabled: false, stopped: false, callsEnabled: false, callingHours: { start: '09:00', end: '21:00' }, maxCallAttempts: 3 });
   const stopped = applyChanges(s, { 'stopped.sales': true });
   const c = botConfigOf(stopped, 'bangalore');
   assert.deepEqual([c.mode, c.quotesEnabled, c.sendEnabled, c.stopped], ['manual', false, false, true]);

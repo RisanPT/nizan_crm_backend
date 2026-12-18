@@ -24,6 +24,7 @@ import asyncHandler from 'express-async-handler';
 import { botFunctionRunning, botRateLimit, botScope, protectBot } from '../middleware/botAuthMiddleware.js';
 import { decideRoute, getAvailability, getLeadHistory, login, postAlert, postHandover, postMessage, upsertLead } from '../controllers/botController.js';
 import { getAgentConfig, getBotQuote, postQuote } from '../controllers/botQuoteController.js';
+import botCallsMarketingRoutes from './botCallsMarketingRoutes.js'; // calls and marketing (off by default): /calls, /leads/:id/calls, /marketing/...
 
 const router = express.Router();
 
@@ -42,5 +43,6 @@ router.post('/messages', botScope('messages:write'), asyncHandler(postMessage));
 router.post('/quotes', botScope('quotes:write'), asyncHandler(botFunctionRunning('sales', 'bot.quotes.create')), asyncHandler(postQuote));
 router.get('/quotes/:id', botScope('quotes:write'), asyncHandler(botFunctionRunning('sales', 'bot.quotes.read')), asyncHandler(getBotQuote));
 router.get('/agent-config', botScope('settings:read'), asyncHandler(getAgentConfig));
+router.use(botCallsMarketingRoutes);
 
 export default router;

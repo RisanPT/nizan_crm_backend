@@ -160,6 +160,7 @@ export const LEADERSHIP_READ_OK_MOUNTS = [
   // which leadership already reads; pay and bank data are not here.
   '/api/agent-handovers', '/api/agent-conversations', '/api/agent-messages', '/api/agent-leads', // /api/bot is the bot's own login, never a staff session
   '/api/agent-quotes', // Phase B: the bot's quotes (CRM package prices already readable at /api/packages); read-only for leadership like the rest
+  '/api/agent-calls', '/api/agent-marketing', // calls and marketing: call records, ad briefs and drafts, demand counts; read-only for leadership
   '/api', '/api/account-reports', '/api/accounting', '/api/addon-services', '/api/admin-expenses', '/api/app-clients',
   '/api/allocation', '/api/approvals', '/api/artist-payouts', '/api/artist-portfolio', '/api/artist-teams', '/api/assets', '/api/associate-works', '/api/attendances', '/api/auth', '/api/blocked-dates',
   '/api/booking-advances', '/api/bookings', '/api/budgets', '/api/cash-transactions', '/api/ceo', '/api/ceo-books', '/api/chat', '/api/client',

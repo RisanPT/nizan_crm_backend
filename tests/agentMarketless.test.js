@@ -112,7 +112,7 @@ test('agent-config: market=unknown answers for a market-less lead; a missing mar
   assert.equal(validateConfigQuery({ market: 'mysore' }).ok, false);
   assert.match(validateConfigQuery({ market: 'mysore' }).errors[0], /unknown/);
 
-  const off = { market: 'unknown', model: null, effort: null, enabledLanguages: null, mode: 'manual', quotesEnabled: false, sendEnabled: false, stopped: false };
+  const off = { market: 'unknown', model: null, effort: null, enabledLanguages: null, mode: 'manual', quotesEnabled: false, sendEnabled: false, stopped: false, callsEnabled: false, callingHours: null, maxCallAttempts: null };
   assert.deepEqual(botConfigOf(s(), 'unknown'), off);
   assert.deepEqual(botConfigOf(hybridLess(), 'unknown'), { ...off, mode: 'hybrid' });
   // every market switched on and automatic: a market-less lead still has no quotes, no sending, no model of its own, never automatic

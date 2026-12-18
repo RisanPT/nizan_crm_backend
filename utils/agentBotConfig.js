@@ -17,8 +17,9 @@ export const validateConfigQuery = (q = {}) => {
 export const botConfigOf = (settings, market) => {
   const stopped = getPath(settings, 'stopped.sales') === true;
   if (market === UNKNOWN_MARKET) {
-    return { market, model: null, effort: null, enabledLanguages: null, mode: leadSalesMode(settings, ''), quotesEnabled: false, sendEnabled: false, stopped };
+    return { market, model: null, effort: null, enabledLanguages: null, mode: leadSalesMode(settings, ''), quotesEnabled: false, sendEnabled: false, stopped, callsEnabled: false, callingHours: null, maxCallAttempts: null };
   }
+  const hours = getPath(settings, `callingHours.${market}`);
   const langs = getPath(settings, `enabledLanguages.${market}`);
   return {
     market,
@@ -29,5 +30,9 @@ export const botConfigOf = (settings, market) => {
     quotesEnabled: !stopped && getPath(settings, `quotesEnabled.${market}`) === true,
     sendEnabled: !stopped && getPath(settings, `sendEnabled.${market}`) === true,
     stopped,
+    // Calls step: outbound calls read off while stopped (inbound calls are always recorded by the CRM).
+    callsEnabled: !stopped && getPath(settings, `callsEnabled.${market}`) === true,
+    callingHours: hours ? { start: hours.start, end: hours.end } : null,
+    maxCallAttempts: getPath(settings, `maxCallAttempts.${market}`) ?? null,
   };
 };
