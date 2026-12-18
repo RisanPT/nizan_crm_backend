@@ -7,6 +7,7 @@ import { escapeRegex } from '../utils/escapeRegex.js';
 import TrainingAssignment from '../models/TrainingAssignment.js';
 import LearningPath from '../models/LearningPath.js';
 import { dropboxFileUrl } from '../utils/mediaProxy.js';
+import { isYoutubeHost, youtubeVideoUrl } from '../utils/youtubeLink.js';
 
 // Course catalogue fields added for Training & LMS (2026-12-04).
 const cleanModules = (mods) => {
@@ -18,11 +19,18 @@ const cleanModules = (mods) => {
     }))
     .filter((m) => m.title)
     .slice(0, 60);
-  // A module video must be a Dropbox link to the video file itself (2026-12-04).
+  // A module video is a Dropbox link to the video file itself (2026-12-04) or,
+  // since 2026-12-17, a YouTube video link (saved as https://www.youtube.com/watch?v=ID).
   for (const m of list) {
     if (!m.videoUrl) continue;
+    if (isYoutubeHost(m.videoUrl)) {
+      const y = youtubeVideoUrl(m.videoUrl);
+      if (y.error) throw `"${m.title}": ${y.error}`;
+      m.videoUrl = y.url;
+      continue;
+    }
     const f = dropboxFileUrl(m.videoUrl);
-    if (f.error) throw `"${m.title}": ${f.error}`;
+    if (f.error) throw `"${m.title}": ${f.error === 'Only Dropbox links are played through the app.' ? 'Use a YouTube video link or a Dropbox link to the video file.' : f.error}`;
   }
   return list;
 };

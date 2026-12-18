@@ -17,7 +17,10 @@ export const cleanCoupon = (body = {}) => {
   }
   const status = body.status === 'inactive' ? 'inactive' : 'active';
   const description = String(body.description ?? '').trim().slice(0, 200);
-  return { coupon: { code, percent: Math.round(percent * 100) / 100, description, status } };
+  const packageIds = [...new Set(
+    (Array.isArray(body.packageIds) ? body.packageIds : []).map((x) => String(x ?? '').trim()).filter(Boolean)
+  )];
+  return { coupon: { code, percent: Math.round(percent * 100) / 100, description, status, packageIds } };
 };
 
 // @route GET /api/coupons            all coupons, newest first

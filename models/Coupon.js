@@ -18,6 +18,8 @@ const couponSchema = mongoose.Schema(
       min: 1,
       max: 100,
     },
+    // Packages (Services ids) the coupon works on. Empty = every package.
+    packageIds: { type: [String], default: [] },
     description: { type: String, default: '', trim: true, maxlength: 200 },
     status: { type: String, enum: ['active', 'inactive'], default: 'active' },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

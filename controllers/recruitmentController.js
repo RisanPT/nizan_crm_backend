@@ -28,6 +28,15 @@ import { notify, NOTIFICATION_TYPES } from '../utils/notify.js';
 import { needsLeadership } from '../utils/decisionRules.js';
 import { escalate, getPolicy, hasLeadership, supersedeFor, withdrawFor } from '../services/decisions.js';
 
+// Offer probation (2026-12-16): 0 = none; not sent → 3 months (old default).
+const cleanProbationMonths = (v, fallback = 3) => {
+  if (v === undefined || v === null || v === '') return fallback;
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(Math.max(n, 0), 24) : fallback;
+};
+const cleanResponsibilities = (v) =>
+  (Array.isArray(v) ? v : []).map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 80);
+
 // Department-head scoping (owner decision 2026-11-06): HR-wide callers see and
 // manage everything; a department head only their own department's job posts,
 // hiring plans, offers and the candidates on those job posts.
@@ -159,16 +168,24 @@ const updateJobPost = asyncHandler(async (req, res) => {
 
 const deleteJobPost = asyncHandler(async (req, res) => {
   guard(req, res);
-  const existing = await JobPost.findById(req.params.id).select('department').lean();
-  if (existing) await assertDeptInScope(req, res, existing.department);
-  const inUse = await Candidate.countDocuments({ jobPostId: req.params.id });
-  if (inUse > 0) {
-    res.status(409);
-    throw new Error(`Cannot delete: ${inUse} candidate(s) are linked to this post`);
-  }
-  const post = await JobPost.findByIdAndDelete(req.params.id);
-  if (!post) { res.status(404); throw new Error('Job post not found'); }
-  res.json({ message: 'Job post removed', id: req.params.id });
+  const existing = await JobPost.findById(req.params.id).select('department title').lean();
+  if (!existing) { res.status(404); throw new Error('Job post not found'); }
+  await assertDeptInScope(req, res, existing.department);
+  // 2026-12-17 (user approved): a post with applicants can be deleted. The
+  // candidates and offers are kept, only unlinked; a candidate with no job
+  // title keeps the post's title so the role still shows.
+  const id = req.params.id;
+  const title = existing.title || '';
+  if (title) await Candidate.updateMany({ jobPostId: id, jobTitle: { $in: ['', null] } }, { $set: { jobTitle: title } });
+  const unlinked = await Candidate.updateMany({ jobPostId: id }, { $set: { jobPostId: null } });
+  await Offer.updateMany({ jobPostId: id }, { $set: { jobPostId: null } });
+  await JobPost.findByIdAndDelete(id);
+  const n = unlinked?.modifiedCount || 0;
+  res.json({
+    message: n ? `Job post removed · ${n} applicant(s) kept in Candidates` : 'Job post removed',
+    id,
+    unlinkedCandidates: n,
+  });
 });
 
 // ── Candidates ───────────────────────────────────────────────────────────────
@@ -417,7 +434,8 @@ export const linkHiredCandidateToOnboarding = async (candidate, userId = null, o
       ...(offer?.designationId ? { designationId: offer.designationId } : {}),
       ...(reportingManagerId ? { reportingManagerId } : {}),
       dateOfJoining: joiningDate,
-      employmentStatus: 'probation',
+      // No probation on the offer → confirmed from day one (2026-12-16).
+      employmentStatus: probationMonths > 0 ? 'probation' : 'confirmed',
       ...(probationEndDate ? { probationEndDate } : {}),
     });
   } else if (jobRole && !employee.jobRoleId) {
@@ -728,8 +746,9 @@ const createOffer = asyncHandler(async (req, res) => {
     incentive: Number(req.body.incentive) || 0,
     incentiveNote: String(req.body.incentiveNote || '').trim(),
     reportingTo: String(req.body.reportingTo || 'HR Manager').trim(),
-    probationMonths: Number(req.body.probationMonths) || 3,
-    responsibilities: Array.isArray(req.body.responsibilities) ? req.body.responsibilities : [],
+    probationMonths: cleanProbationMonths(req.body.probationMonths),
+    salaryAfterProbation: Math.max(Number(req.body.salaryAfterProbation) || 0, 0),
+    responsibilities: cleanResponsibilities(req.body.responsibilities),
     joiningDate: req.body.joiningDate ? new Date(req.body.joiningDate) : null,
     status: req.body.status || 'draft',
     letterUrl: String(req.body.letterUrl || '').trim(),
@@ -764,8 +783,9 @@ const updateOffer = asyncHandler(async (req, res) => {
   if (b.incentive !== undefined) offer.incentive = Number(b.incentive) || 0;
   if (b.incentiveNote !== undefined) offer.incentiveNote = String(b.incentiveNote).trim();
   if (b.reportingTo !== undefined) offer.reportingTo = String(b.reportingTo).trim();
-  if (b.probationMonths !== undefined) offer.probationMonths = Number(b.probationMonths) || 3;
-  if (b.responsibilities !== undefined && Array.isArray(b.responsibilities)) offer.responsibilities = b.responsibilities;
+  if (b.probationMonths !== undefined) offer.probationMonths = cleanProbationMonths(b.probationMonths, offer.probationMonths);
+  if (b.salaryAfterProbation !== undefined) offer.salaryAfterProbation = Math.max(Number(b.salaryAfterProbation) || 0, 0);
+  if (b.responsibilities !== undefined && Array.isArray(b.responsibilities)) offer.responsibilities = cleanResponsibilities(b.responsibilities);
   if (b.joiningDate !== undefined) offer.joiningDate = b.joiningDate ? new Date(b.joiningDate) : null;
   if (b.status !== undefined) offer.status = b.status;
   if (b.letterUrl !== undefined) offer.letterUrl = String(b.letterUrl).trim();

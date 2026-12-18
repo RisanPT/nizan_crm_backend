@@ -8,7 +8,7 @@ import mongoose from 'mongoose';
 const whatsAppSendSchema = mongoose.Schema(
   {
     mode: { type: String, enum: ['handover', 'send', 'template'], required: true },
-    kind: { type: String, enum: ['quotation', 'invoice', 'confirmation', 'review'], required: true },
+    kind: { type: String, enum: ['quotation', 'invoice', 'confirmation', 'review', 'training'], required: true },
     reference: { type: String, default: '', trim: true },
     bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', default: null },
     customerName: { type: String, default: '', trim: true },
