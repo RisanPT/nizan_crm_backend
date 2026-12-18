@@ -32,8 +32,8 @@ import { aggregatePortfolioPosts, countPortfolioPosts, findPortfolioPost, findPo
 import { canEnterCreative } from './contentController.js';
 import { cancelReelTasks, panelReviewsOf } from '../services/reelReview.js';
 import { syncWorkFolder, footageRecordFor } from './workFootageController.js';
-import { dropboxEnabled, dropboxRoot, DropboxProblem, ensureFolder, listFolder, uploadFile } from '../services/dropbox.js';
-import { footageFolderPath } from '../utils/workFootage.js';
+import { dropboxEnabled, DropboxProblem, ensureFolder, listFolder, uploadFile } from '../services/dropbox.js';
+import { workFolderOf } from '../services/shootDropbox.js';
 import { notify, NOTIFICATION_TYPES, getUserIdsByRoles } from '../utils/notify.js';
 import { cleanRejection, cleanNote, checkDecision, resubmitRefusal, rejectionView, reasonsText, hideRejectedFilter, isRejectedPost, OPEN_REJECTION_STATES } from '../utils/portfolioRejection.js';
 
@@ -165,7 +165,7 @@ export const uploadMyPhotos = asyncHandler(async (req, res) => {
   const notPhotos = typed.filter((t) => !t.type).map((t) => t.f.originalname || 'a file');
   if (notPhotos.length) bad(res, `Not a photo: ${notPhotos.slice(0, 3).join(', ')}${notPhotos.length > 3 ? '…' : ''}. Only JPEG, PNG, WebP or HEIC photos — nothing was added.`, 415);
   const rec = await footageRecordFor(booking, day);
-  const path = rec.folderPath || footageFolderPath(dropboxRoot(), booking, day);
+  const path = rec.folderPath || (await workFolderOf(booking, day)).path; // a Marketing shoot's makeup: its shoot's folder
   const me_ = await Employee.findById(me).select('name').lean();
   const who = safeName(String(me_?.name ?? req.user.name ?? '').split(/\s+/)[0]);
   try {

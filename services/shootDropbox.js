@@ -18,12 +18,12 @@ import Counter from '../models/Counter.js';
 import { MarketingTeamMember } from '../models/MarketingEod.js';
 import * as D from './dropbox.js';
 import * as F from '../utils/shootFolder.js';
-import { footageFolderPath } from '../utils/workFootage.js';
+import { footageFolderPath, shootOfMakeupBooking } from '../utils/workFootage.js';
 import { nextStatus } from '../utils/shootEdits.js';
 import { loadPortfolioSettings } from './portfolioSettings.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
-const BOOKING_FIELDS = 'bookingNumber customerName service';
+const BOOKING_FIELDS = 'bookingNumber customerName service workType shootId';
 const problemText = (e) => String(e?.message ?? e ?? 'Dropbox trouble').slice(0, 300);
 
 /** May the automation use Dropbox for [switchKey]? */
@@ -48,7 +48,9 @@ export const prepareShootFolder = async (shootOrId, { force = false } = {}) => {
   if (!D.dropboxEnabled()) return null;
   if (shoot.dropbox?.path && shoot.dropbox?.rawRequestUrl) return shoot.dropbox;
   try {
-    const booking = shoot.bookingId ? await Booking.findById(shoot.bookingId).select(BOOKING_FIELDS).lean() : null;
+    const work = shoot.bookingId ? await Booking.findById(shoot.bookingId).select(BOOKING_FIELDS).lean() : null;
+    // its own makeup booking is not a work it sits in — that booking's folder IS this one (workFolderOf)
+    const booking = work && !shootOfMakeupBooking(work) ? work : null;
     const base = shoot.dropbox?.path || F.shootFolderPath(D.dropboxRoot(), shoot, booking);
     for (const part of ['raw', 'edits', 'final']) await D.ensureFolder(F.subPath(base, part));
     const fr = shoot.dropbox?.rawRequestUrl ? { url: shoot.dropbox.rawRequestUrl, id: shoot.dropbox.rawRequestId } : await D.createFileRequest(F.subPath(base, 'raw'), `Raw · ${shoot.code} · ${shoot.title}`);
@@ -59,6 +61,23 @@ export const prepareShootFolder = async (shootOrId, { force = false } = {}) => {
     await MarketingShoot.updateOne({ _id: shoot._id }, { $set: { 'dropbox.problem': problemText(e) } });
     return null;
   }
+};
+
+/**
+ * A work day's Dropbox folder → { path, name }. A Marketing shoot's makeup booking has no folder of its own: its artists' footage and
+ * edits go in its SHOOT's folder — the one the shoot saved (so a renamed shoot is still one folder), else the one it will make.
+ * [booking] needs workType + shootId (and bookingNumber customerName service).
+ */
+export const workFolderOf = async (booking, day) => {
+  if (shootOfMakeupBooking(booking)) {
+    const shoot = await MarketingShoot.findById(booking.shootId).select('code title shootDate dropbox.path').lean();
+    if (shoot) {
+      const path = shoot.dropbox?.path || F.shootFolderPath(D.dropboxRoot(), shoot);
+      return { path, name: path.split('/').pop() };
+    }
+  }
+  const path = footageFolderPath(D.dropboxRoot(), booking ?? {}, day);
+  return { path, name: path.split('/').pop() };
 };
 
 /** The camera files in 01 Raw → the shoot's raw count, size, first-arrival time and one "Raw footage" asset. → { added, total } */

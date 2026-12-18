@@ -18,14 +18,14 @@ import { isPortfolioArtist, isWorkArtist, mayManageGallery } from '../utils/port
 import { isPortfolioWork, myWorkDays } from '../utils/artistPortfolio.js';
 import { cleanOutcome } from '../utils/portfolioRejection.js';
 import { parseDropboxMedia } from '../utils/portfolioLinks.js';
-import { footageFolderPath } from '../utils/workFootage.js';
+import { workFolderOf } from '../services/shootDropbox.js';
 import { workDaysOf } from '../utils/galleryWorks.js';
 import { todayIst } from '../utils/istDate.js';
 import {
   CHUNK_BYTES, MAX_OPEN_UPLOADS, UPLOAD_TTL_MS, cleanUploadFile, finishRefusal, pieceRefusal, rawVideoName, uploadView,
 } from '../utils/portfolioUpload.js';
 import {
-  DropboxProblem, appendUploadSession, dropboxEnabled, dropboxRoot, ensureFolder, finishUploadSession, sharedLinkFor, startUploadSession,
+  DropboxProblem, appendUploadSession, dropboxEnabled, ensureFolder, finishUploadSession, sharedLinkFor, startUploadSession,
 } from '../services/dropbox.js';
 import { PORTFOLIO_BOOKING_FIELDS } from '../services/artistPortfolio.js';
 import { footageRecordFor, syncWorkFolder } from './workFootageController.js';
@@ -110,7 +110,7 @@ const artistUploadDay = async (req, res, kind, notArtist) => {
   if (!dropboxEnabled()) bad(res, NO_DROPBOX, 409);
   await roomForAnother(res, req.user);
   const rec = await footageRecordFor(booking, day);
-  const folder = rec.folderPath || footageFolderPath(dropboxRoot(), booking, day);
+  const folder = rec.folderPath || (await workFolderOf(booking, day)).path; // a Marketing shoot's makeup: its shoot's folder
   const who = firstName((await Employee.findById(me).select('name').lean())?.name ?? req.user.name);
   try {
     await ensureFolder(folder);
@@ -160,7 +160,7 @@ export const startEditedUpload = asyncHandler(async (req, res) => {
   // the work day's folder (the booking's first day for a whole-booking film) → its "Edited" folder
   const folderDay = on.day || workDaysOf(work)[0] || todayIst();
   const rec = await footageRecordFor(work, folderDay);
-  const folder = `${rec.folderPath || footageFolderPath(dropboxRoot(), work, folderDay)}/Edited`;
+  const folder = `${rec.folderPath || (await workFolderOf(work, folderDay)).path}/Edited`;
   const up = await openUpload(res, {
     user: req.user,
     kind: 'edited',

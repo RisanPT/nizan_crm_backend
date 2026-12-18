@@ -108,7 +108,9 @@ const inRange = (day, { from, to }) => !!day && day >= from && day <= to;
 
 /**
  * The no-income works as cost rows (services/workProfit.js workProfitFor({ only: 'non_paying' }).works) →
- * [{ day, brand, cost, valueGiven, workType }]: day = the work's first day (India time), brand by its place.
+ * [{ day, brand, cost, valueGiven, workType, shootMakeup }]: day = the work's first day (India time), brand by its place.
+ * shootMakeup: a Marketing shoot's makeup booking — part of its SHOOT, not a free work of its own (user 2026-12-18): its cost is the
+ * shoot's (as in Shoot Reports) and it is not counted as a work given free.
  */
 export const freeWorkRows = (works = []) =>
   works.map(({ booking, row }) => ({
@@ -117,6 +119,7 @@ export const freeWorkRows = (works = []) =>
     cost: num(row?.costs?.total),
     valueGiven: num(row?.valueGiven),
     workType: booking.workType ?? '',
+    shootMakeup: String(booking.workType ?? '').toLowerCase() === 'marketing_shoot' && !!booking.shootId,
   }));
 
 /** What marketing spent in [range] → { adSpend, offlineEvents, shoots, freeWorks, total, shootsAwaiting, freeWorksCount, valueGiven }. */
@@ -145,6 +148,11 @@ export const marketingCosts = ({ metrics = [], campaignsById = new Map(), shoots
   for (const w of freeWorks) {
     if (!inRange(w.day, range)) continue;
     if (brand !== 'all' && w.brand !== brand) continue;
+    // a Marketing shoot's makeup booking: what it cost (artists, travel, vehicle) is the shoot's
+    if (w.shootMakeup) {
+      shootCost += num(w.cost);
+      continue;
+    }
     freeCost += num(w.cost);
     valueGiven += num(w.valueGiven);
     freeCount += 1;

@@ -81,7 +81,7 @@ export const WORKS_PAGE_SIZE = 30;
 const MAX_FINDER_BOOKINGS = 800;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 // a work's fields for the finder and the credit (WORK_BOOKING_FIELDS + what splits it into days and names its packages)
-const GALLERY_WORK_FIELDS = `${WORK_BOOKING_FIELDS} serviceStart bookingItems.packageName`;
+const GALLERY_WORK_FIELDS = `${WORK_BOOKING_FIELDS} serviceStart bookingItems.packageName workType shootId`; // a Marketing shoot's makeup files in its shoot's folder
 
 export { mayManageGallery };
 const managerOnly = async (req, res) => {

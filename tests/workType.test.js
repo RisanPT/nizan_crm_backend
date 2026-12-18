@@ -83,6 +83,18 @@ test('Marketing Revenue: what the no-income works cost is marketing cost (value 
   assert.deepEqual(c, { adSpend: 0, offlineEvents: 0, shoots: 0, freeWorks: 2300, total: 2300, shootsAwaiting: 0, freeWorksCount: 1, valueGiven: 45000 });
 });
 
+test("Marketing Revenue: a Marketing shoot's makeup booking is its shoot's — cost under Shoots, not a free work (user 2026-12-18)", () => {
+  const works = [
+    { booking: { serviceStart: new Date('2026-12-16T03:30:00Z'), workType: 'marketing_shoot', shootId: 's1' }, row: { costs: { total: 1800 }, valueGiven: 18000 } },
+    { booking: { serviceStart: new Date('2026-12-05T04:00:00Z'), workType: 'complimentary' }, row: { costs: { total: 700 }, valueGiven: 9000 } },
+  ];
+  const rows = freeWorkRows(works);
+  assert.deepEqual(rows.map((r) => r.shootMakeup), [true, false]);
+  const shoots = [{ shootDate: '2026-12-16', status: 'planned', approvedCost: 5000, brand: 'main' }];
+  const c = marketingCosts({ shoots, freeWorks: rows, range: { from: '2026-12-01', to: '2026-12-31', brand: 'all' } });
+  assert.deepEqual(c, { adSpend: 0, offlineEvents: 0, shoots: 6800, freeWorks: 700, total: 7500, shootsAwaiting: 0, freeWorksCount: 1, valueGiven: 9000 });
+});
+
 test('sales rules: no-income works are left out of every sales total, by their type or (fields not selected) by their id', async () => {
   const realFind = User.find;
   User.find = () => ({ select: () => ({ lean: async () => [] }) });

@@ -9,7 +9,8 @@ import PortfolioRejection from '../models/PortfolioRejection.js';
 import { WORK_BOOKING_FIELDS, reviewsOfBookings } from './workQuality.js';
 import { reviewView, workScore, teamOfBooking } from '../utils/workReview.js';
 import { myWorkDays, photosDue, artistSafeReview, myPostView } from '../utils/artistPortfolio.js';
-import { footageState, footageFiles, footageFolderName, footageFolderPath, sizeLabel } from '../utils/workFootage.js';
+import { footageState, footageFiles, footageFolderName, sizeLabel } from '../utils/workFootage.js';
+import { workFolderOf } from './shootDropbox.js';
 import { reviewOut } from '../utils/workReviewRules.js';
 import { OPEN_REJECTION_STATES, itemRejectionView, rejectionView } from '../utils/portfolioRejection.js';
 import { SUBMISSION_STATES, lookView, sentBackView } from '../utils/portfolioSubmission.js';
@@ -17,7 +18,7 @@ import { guessParts } from '../utils/workParts.js';
 import PortfolioItem from '../models/PortfolioItem.js';
 import { eventDaysOf } from '../utils/crmCare.js';
 import { istStart, istEnd } from '../utils/istDate.js';
-import { dropboxEnabled, dropboxRoot, listFolder, temporaryLink } from './dropbox.js';
+import { dropboxEnabled, listFolder, temporaryLink } from './dropbox.js';
 import { countPortfolioPosts, findPortfolioPosts } from './portfolioPosts.js';
 import { profilePhotoTokenOf } from '../utils/storyRules.js';
 
@@ -41,7 +42,7 @@ export const submissionReviewView = (p, me = '') => ({
   rawClips: (p.raw ?? []).length,
 });
 
-export const PORTFOLIO_BOOKING_FIELDS = `${WORK_BOOKING_FIELDS} serviceStart contentCreationRequired`;
+export const PORTFOLIO_BOOKING_FIELDS = `${WORK_BOOKING_FIELDS} serviceStart contentCreationRequired workType shootId`; // workType + shootId: a Marketing shoot's makeup files in its shoot's folder
 
 /** The IST time window of the days [from]..[to]. */
 export const dayRange = (from, to) => ({ $gte: istStart(from), $lte: istEnd(to) });
@@ -206,7 +207,7 @@ export const rawFilesOf = async (booking, day) => {
     links: (rec?.links ?? []).map((l) => ({ url: l.url, label: l.label ?? '', addedByName: l.addedByName ?? '', summary: l.summary ?? '', source: l.source ?? 'artist' })),
   };
   if (!out.dropbox) return out;
-  const path = rec?.folderPath || footageFolderPath(dropboxRoot(), booking, day);
+  const path = rec?.folderPath || (await workFolderOf(booking, day)).path; // a Marketing shoot's makeup: its shoot's folder
   const { files } = footageFiles(await listFolder(path));
   out.more = Math.max(0, files.length - MAX_LINKED_FILES);
   out.files = await limited(files.slice(0, MAX_LINKED_FILES), 6, async (f) => {

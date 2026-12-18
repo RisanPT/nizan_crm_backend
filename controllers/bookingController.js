@@ -35,6 +35,7 @@ import { moneyForWorkType, zeroItemCharges, isNonPayingWork, workTypeOf } from '
 import { influencerFields } from '../services/influencerLink.js';
 import { afterWorkDeleted, afterWorkSaved, checkShootChoice } from '../services/shootWork.js';
 import { isShootWorkType, MARKETING_SHOOT_FROM_PLANNER, shootOwnedEditMessage } from '../utils/shootWork.js';
+import { DELETE_MANAGERS_ONLY, mayDeleteBooking, shootMakeupDeleteMessage } from '../utils/bookingDelete.js';
 import { SALES_TARGET_ROLES } from '../utils/salesAchievement.js';
 import { slotAvailability, blockedDatesAmong, blockedDatesMessage } from './slotController.js';
 import { dayKey } from '../utils/slots.js';
@@ -2263,9 +2264,14 @@ export const updateBooking = async (req, res) => {
 
 export const deleteBooking = async (req, res) => {
   try {
+    // only a manager deletes (utils/bookingDelete.js) — everyone else cancels
+    if (!mayDeleteBooking(req.user)) return res.status(403).json({ message: DELETE_MANAGERS_ONLY });
     const booking = await Booking.findById(req.params.id);
 
     if (booking) {
+      // a Marketing shoot's makeup booking: its shoot made it and keeps it (removed from Marketing → Shoot Planner)
+      const shootOwned = shootMakeupDeleteMessage(booking);
+      if (shootOwned) return res.status(409).json({ message: shootOwned });
       const intelBefore = booking.toObject();
       await booking.deleteOne();
       // a shoot plan that named it lets go of it (services/shootWork.js)

@@ -28,7 +28,7 @@ import { addCost, newCosts, profitRow } from '../utils/workProfit.js';
 
 const PICK =
   'bookingNumber customerName service status serviceStart serviceEnd totalPrice discountAmount advanceAmount collectedAmount ' +
-  'createdBy driverId district region assignedStaff bookingItems.assignedStaff workType valueGiven';
+  'createdBy driverId district region assignedStaff bookingItems.assignedStaff workType valueGiven shootId';
 
 const id = (v) => (v == null ? '' : String(v._id ?? v));
 

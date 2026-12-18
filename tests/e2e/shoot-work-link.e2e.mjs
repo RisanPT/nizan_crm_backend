@@ -205,6 +205,23 @@ await check('the calendar shows it once — as its SHOOT ("SH-… · title"), ca
   await Booking.updateOne({ _id: b1._id }, { $set: { 'bookingItems.0.assignedStaff': [] } });
 });
 
+await check("one shoot, one Dropbox folder: its makeup booking's footage and edits go in the SHOOT's folder — the one it saved, if renamed since", async () => {
+  const { workFolderOf } = await mod('services/shootDropbox.js');
+  const { footageFolderPath } = await mod('utils/workFootage.js');
+  const { shootFolderPath } = await mod('utils/shootFolder.js');
+  const shoot = await shootOf(s1._id);
+  const work = await Booking.findById(b1._id).select('bookingNumber customerName service workType shootId').lean();
+  const own = shootFolderPath('/Team N Works', shoot);
+  assert.equal(own, `/Team N Works/Shoots/${D.slice(0, 7)}/${D} · ${s1.code} · Saree editorial`);
+  assert.deepEqual(await workFolderOf(work, D), { path: own, name: own.split('/').pop() });
+  assert.equal(footageFolderPath('/Team N Works', work, D), own, 'worked out from the booking alone: the same folder');
+  await MarketingShoot.updateOne({ _id: s1._id }, { $set: { 'dropbox.path': '/Team N Works/Shoots/x/Old name' } });
+  assert.equal((await workFolderOf(work, D)).path, '/Team N Works/Shoots/x/Old name', 'the folder the shoot made, even after a rename');
+  await MarketingShoot.updateOne({ _id: s1._id }, { $unset: { 'dropbox.path': 1 } });
+  const client = { bookingNumber: 'BK-1', customerName: 'Amina', service: 'Bridal', workType: 'client' };
+  assert.equal((await workFolderOf(client, D)).path, `/Team N Works/${D.slice(0, 7)}/${D} · BK-1 · Amina · Bridal`, 'a client work keeps its own');
+});
+
 await check('Manage Booking: an unchanged save, artists and notes are fine; the day, time, place, packages, type and cancelling are the shoot’s (409)', async () => {
   const same = await manage(b1._id, {});
   assert.equal(same.status, 200, `an unchanged save: ${same.text}`);
@@ -289,6 +306,10 @@ await check("the shoot shows its booking's cost (artists, freelancers — Work P
   const rep = await api('GET', `/marketing/portfolio/reports?from=${D3}&to=${D3}`, boss);
   assert.equal(rep.status, 200, rep.text);
   assert.equal(rep.body.results.cost, 3000, 'the shoot has no cost of its own: its booking’s');
+  // Revenue & ROI: the same — under Shoots, not a free work of its own (no count, no value given)
+  const { marketingRevenue } = await mod('services/marketingRevenue.js');
+  const roi = await marketingRevenue({ from: D3, to: D3, brand: 'all' });
+  assert.deepEqual([roi.costs.shoots, roi.costs.freeWorks, roi.costs.freeWorksCount, roi.costs.valueGiven], [3000, 0, 0, 0]);
 });
 
 let s2;
@@ -324,6 +345,25 @@ await check('the booking completed → the shoot’s production is ticked; a com
   const moved = await api('PUT', `/marketing/portfolio/shoots/${s2._id}`, boss, { shootDate: addDays(D2, 1) });
   assert.equal(moved.status, 200, moved.text);
   assert.deepEqual((await Booking.findById(b2._id).lean()).selectedDates, [D2], 'a done work keeps its day');
+});
+
+await check("only a manager deletes a booking; a Marketing shoot's live makeup booking is not deleted at all — it is removed from its shoot", async () => {
+  for (const who of [sales, head]) {
+    const r = await api('DELETE', `/bookings/${b1._id}`, who);
+    assert.equal(r.status, 403, r.text);
+    assert.match(r.body.message, /Only a manager deletes a booking/);
+  }
+  const r = await api('DELETE', `/bookings/${b1._id}`, admin);
+  assert.equal(r.status, 409, r.text);
+  assert.match(r.body.message, /Marketing shoot's makeup — it is removed in Marketing → Shoot Planner/);
+  assert.ok(await Booking.findById(b1._id).lean(), 'still there');
+  const s = await shootOf(s1._id);
+  assert.deepEqual([String(s.bookingId), s.makeup.needed], [String(b1._id), true], 'the shoot keeps its makeup');
+  const crmHead = await login('Chandni', 'crm_manager');
+  const old = await Booking.findOne({ workType: 'marketing_shoot', status: 'cancelled' }).lean();
+  assert.ok(old, 'the makeup booking cancelled when Makeup was turned off');
+  const gone = await api('DELETE', `/bookings/${old._id}`, crmHead);
+  assert.equal(gone.status, 200, `cancelled, the CRM Head may tidy it away: ${gone.text}`);
 });
 
 await check('the shoot cancelled → its makeup booking cancelled and the booking team told; a shoot deleted → its makeup booking cancelled', async () => {

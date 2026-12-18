@@ -7,7 +7,7 @@
 //       02 Edits/   every version of every edit ("Reel 1 v2 · Asha · 2026-12-21.mp4"); a file put here by hand attaches by its name
 //       03 Final/   each approved edit, copied by the server ("Reel 1 · Model lookbook.mp4")
 //   /Team N Works/Talent Docs/Models/<Name>/   signed releases and agreements — private, never shared
-import { footageFolderPath } from './workFootage.js';
+import { footageFolderPath, ownShootFolderPath } from './workFootage.js';
 
 const BAD = /[\\/:*?"<>|\u0000-\u001f]/g;
 export const SUB = { raw: '01 Raw', edits: '02 Edits', final: '03 Final' };
@@ -33,8 +33,7 @@ export const shootFolderPath = (root, shoot, booking = null) => {
   const code = shoot?.code || '';
   const title = clean(shoot?.title, 70) || 'Shoot';
   if (booking) return `${footageFolderPath(rootOf(root), booking, shoot.shootDate)}/${clean(['Shoot', code, title].filter(Boolean).join(' · '), 110)}`;
-  const day = String(shoot?.shootDate ?? '');
-  return `${rootOf(root)}/Shoots/${day.slice(0, 7)}/${clean([day, code, title].filter(Boolean).join(' · '), 120)}`;
+  return ownShootFolderPath(root, String(shoot?.shootDate ?? ''), code, shoot?.title);
 };
 
 export const subPath = (base, part) => `${base}/${SUB[part]}`;

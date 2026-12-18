@@ -20,19 +20,20 @@ import { eventDaysOf, isWork, worksBetween } from '../utils/crmCare.js';
 import { isWorkArtist } from '../utils/portfolioAccess.js';
 import { addDays, istEnd, istStart, todayIst } from '../utils/istDate.js';
 import { assetFromShoot, portfolioOfBrand } from '../utils/marketingSocialsInput.js';
-import { footageDue, footageFiles, footageFolderName, footageFolderPath, footageLinkInfo, footageState, sameFootageLink, sizeLabel } from '../utils/workFootage.js';
+import { footageDue, footageFiles, footageFolderName, footageLinkInfo, footageState, sameFootageLink, sizeLabel } from '../utils/workFootage.js';
 import { createFileRequest, dropboxEnabled, dropboxRoot, DropboxProblem, ensureFolder, listFolder, sharedLinkFor } from '../services/dropbox.js';
 import { readSharedFolder } from '../services/sharedFolder.js';
 import { dropboxFolderLink } from '../utils/dropboxFolder.js';
 import { getUserIdsByRoles, notify, NOTIFICATION_TYPES } from '../utils/notify.js';
 import { dropJobTask } from '../services/shootEdits.js';
+import { workFolderOf } from '../services/shootDropbox.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const bad = (res, message, status = 400) => {
   res.status(status);
   throw new Error(message);
 };
-export const FOOTAGE_BOOKING_FIELDS = 'bookingNumber customerName service status selectedDates bookingDate serviceStart bookingItems.selectedDates assignedStaff.employeeId assignedStaff.artistName assignedStaff.roleType bookingItems.assignedStaff.employeeId bookingItems.assignedStaff.artistName bookingItems.assignedStaff.roleType contentCreationRequired'; // roleType: a driver is not one of its artists
+export const FOOTAGE_BOOKING_FIELDS = 'bookingNumber customerName service status selectedDates bookingDate serviceStart bookingItems.selectedDates assignedStaff.employeeId assignedStaff.artistName assignedStaff.roleType bookingItems.assignedStaff.employeeId bookingItems.assignedStaff.artistName bookingItems.assignedStaff.roleType contentCreationRequired workType shootId'; // roleType: a driver is not one of its artists
 const MB = 1024 * 1024;
 
 const dropboxFailure = (res, e) => {
@@ -68,7 +69,7 @@ const dayOf = (req, res, booking) => {
 const shootOfBooking = (booking) => MarketingShoot.findOne({ bookingId: booking._id, status: { $ne: 'cancelled' } }).sort({ shootDate: 1 }).lean(); // never a cancelled one (audit CP-17)
 
 const recordFor = async (booking, day) =>
-  (await WorkFootage.findOne({ bookingId: booking._id, day })) ?? new WorkFootage({ bookingId: booking._id, day, folderName: footageFolderName(booking, day) });
+  (await WorkFootage.findOne({ bookingId: booking._id, day })) ?? new WorkFootage({ bookingId: booking._id, day, folderName: (await workFolderOf(booking, day)).name });
 
 const linkView = (l, me) => ({ id: idOf(l), url: l.url, label: l.label ?? '', provider: l.provider, kind: l.kind, source: l.source, addedByName: l.addedByName ?? '', addedAt: l.addedAt ?? null, summary: l.summary ?? '', mine: !!me && idOf(l.addedBy) === idOf(me) });
 
@@ -244,7 +245,7 @@ export const uploadPage = asyncHandler(async (req, res) => {
   const rec = await recordFor(a.booking, day);
   try {
     if (!rec.fileRequestUrl) {
-      const path = footageFolderPath(dropboxRoot(), a.booking, day);
+      const { path } = await workFolderOf(a.booking, day); // a Marketing shoot's makeup: its shoot's folder
       await ensureFolder(path);
       const fr = await createFileRequest(path, `Footage · ${rec.folderName}`);
       rec.folderPath = path;
@@ -281,7 +282,7 @@ export const checkUpload = asyncHandler(async (req, res) => {
  */
 export const syncWorkFolder = async (booking, day, user) => {
   const rec = await recordFor(booking, day);
-  const path = rec.folderPath || footageFolderPath(dropboxRoot(), booking, day);
+  const path = rec.folderPath || (await workFolderOf(booking, day)).path;
   const entries = await listFolder(path);
   const { files, totalBytes } = footageFiles(entries);
   // read before the new files are put on it: was nothing in?

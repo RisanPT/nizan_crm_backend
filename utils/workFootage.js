@@ -7,19 +7,54 @@ const lc = (v) => String(v ?? '').trim().toLowerCase();
 /** Characters Dropbox does not allow in a name, and runs of space. */
 const BAD = /[\\/:*?"<>|\u0000-\u001f]/g;
 
+/** [s] as a Dropbox name: no character Dropbox refuses, one space at a time, at most [max] characters, no trailing dot or space. */
+export const cleanName = (s, max = 80) =>
+  String(s ?? '')
+    .replace(BAD, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+    .replace(/[.\s]+$/, '');
+
+const rootOf = (root) => String(root || '/Team N Works').replace(/\/+$/, '');
+
+/** A shoot's own folder (utils/shootFolder.js): "/Team N Works/Shoots/2026-12/2026-12-20 · SH-0042 · Model lookbook". */
+export const ownShootFolderName = (day, code, title) => cleanName([day, code, cleanName(title, 70) || 'Shoot'].filter(Boolean).join(' · '), 120);
+export const ownShootFolderPath = (root, day, code, title) => `${rootOf(root)}/Shoots/${String(day ?? '').slice(0, 7)}/${ownShootFolderName(day, code, title)}`;
+
+/**
+ * A Marketing shoot's makeup booking (made by the shoot's Makeup part, named "SH-0042 · Title") has no folder of its own: its artists'
+ * footage and edits go in the SHOOT's folder — one shoot, one folder (user 2026-12-18). → { code, title } from its name, or null.
+ * (services/shootDropbox.js workFolderOf reads the shoot's own saved folder; this is the same folder worked out from the booking.)
+ */
+export const shootOfMakeupBooking = (booking) => {
+  if (lc(booking?.workType) !== 'marketing_shoot' || !booking?.shootId) return null;
+  const name = String(booking?.customerName ?? '').trim();
+  const m = /^(SH-\d+)\s*·\s*(.*)$/.exec(name);
+  return m ? { code: m[1], title: m[2] } : { code: '', title: name };
+};
+
 /**
  * The folder a work's footage goes in — the same for everyone, so the team always knows where to look:
  * "2026-11-18 · BK-1234 · Amina K · Bridal Makeup". At most 120 characters; no character Dropbox refuses; no trailing dot or space.
+ * A Marketing shoot's makeup booking: its shoot's folder ("2026-12-16 · SH-0001 · Saree editorial").
  */
 export const footageFolderName = (booking, day) => {
+  const shoot = shootOfMakeupBooking(booking);
+  if (shoot) return ownShootFolderName(day, shoot.code, shoot.title);
   const parts = [day, booking?.bookingNumber, booking?.customerName, booking?.service]
     .map((p) => String(p ?? '').replace(BAD, '-').replace(/\s+/g, ' ').trim())
     .filter(Boolean);
   return parts.join(' · ').slice(0, 120).replace(/[.\s]+$/, '') || 'Work';
 };
 
-/** The full Dropbox path of a work's folder under [root] ("/Team N Works"), filed by month: "/Team N Works/2026-11/…". */
-export const footageFolderPath = (root, booking, day) => `${String(root || '/Team N Works').replace(/\/+$/, '')}/${String(day).slice(0, 7)}/${footageFolderName(booking, day)}`;
+/** The full Dropbox path of a work's folder under [root] ("/Team N Works"), filed by month: "/Team N Works/2026-11/…". A Marketing shoot's
+ *  makeup booking: its shoot's folder, "/Team N Works/Shoots/2026-12/…". */
+export const footageFolderPath = (root, booking, day) => {
+  const shoot = shootOfMakeupBooking(booking);
+  if (shoot) return ownShootFolderPath(root, day, shoot.code, shoot.title);
+  return `${rootOf(root)}/${String(day).slice(0, 7)}/${footageFolderName(booking, day)}`;
+};
 
 /**
  * What a pasted link is: { ok, url, provider: 'dropbox' | 'drive', kind: 'folder' | 'file' } — or why it is refused. Dropbox (and, for a
