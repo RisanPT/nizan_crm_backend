@@ -113,6 +113,9 @@ test('the course outline: modules and whether they have a video — never the li
     { index: 1, title: 'Cuts', duration: '', hasVideo: false },
   ]);
   assert.equal(c.hasPresentation, true);
+  // A YouTube module (2026-12-17) also gives its public video id, for the thumbnail and player.
+  const y = courseOutline({ _id: 'c2', title: 'T', modules: [{ title: 'Base', videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }] });
+  assert.deepEqual(y.modules, [{ index: 0, title: 'Base', duration: '', hasVideo: true, youtubeId: 'dQw4w9WgXcQ' }]);
   assert.ok(!JSON.stringify(c).includes('dropbox'), 'no file links');
   assert.ok(!JSON.stringify(c).includes('deck.pdf'), 'no file links');
   assert.equal(courseOutline(null), null);

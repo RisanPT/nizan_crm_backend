@@ -32,6 +32,8 @@ import {
   getTrainings,
   createTrainings,
   advanceTraining,
+  resendWhatsApp,
+  resendTrainerWhatsAppRoute,
   reopenTraining,
   addTrainingPhoto,
   removeTrainingPhoto,
@@ -65,6 +67,8 @@ router.get('/training/mine', portfolioLinkGuard, getMyTraining); // her rejected
 router.route('/training').get(getTrainings).post(createTrainings);
 router.delete('/training/:id', deleteTraining);
 router.post('/training/:id/advance', advanceTraining);
+router.post('/training/:id/whatsapp', resendWhatsApp);
+router.post('/training/:id/whatsapp-trainer', resendTrainerWhatsAppRoute);
 router.post('/training/:id/reopen', reopenTraining);
 router.route('/training/:id/photos').post(lmsImageUpload, addTrainingPhoto).delete(removeTrainingPhoto);
 router.route('/paths').get(getPaths).post(createPath);
