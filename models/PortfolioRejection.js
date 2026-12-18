@@ -29,6 +29,9 @@ const portfolioRejectionSchema = new mongoose.Schema(
     rejectedByName: { type: String, default: '' },
     resubmittedAt: { type: Date, default: null },
     resubmitNote: { type: String, default: '', maxlength: 500 },
+    // the files of her days of the work when it was rejected (names): "new photos" = one not among them (2026-12-17). Unset on older
+    // rejections: any change of the work's record since counts, as before.
+    filesAtReject: { type: [String], default: undefined },
     decidedAt: { type: Date, default: null },
     decidedByName: { type: String, default: '' },
     history: { type: [historySchema], default: [] },

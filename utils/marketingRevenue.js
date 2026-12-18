@@ -15,6 +15,9 @@
 //      offline & events   the same records of the campaigns whose platform is Offline or Events (flyers, hoardings, expos)
 //      shoots             the amount the Finance Head APPROVED (MarketingShoot.approvedCost) of each shoot whose day is in the period;
 //                         a cancelled shoot does not count; a shoot with a cost never approved is shown apart ("awaiting approval")
+//      free works         what the period's NO-INCOME works cost (influencer collaborations, marketing shoots, complimentary works —
+//                         utils/workType.js): their artists' expenses, fleet and freelancer pay as Work Profit places them, on the
+//                         work's day (2026-12-17). Their value given (what a client would have paid) is shown beside it, not counted.
 //  • RETURN — marketing revenue ÷ cost (₹ back per ₹1 spent); ROI = (revenue − cost) ÷ cost × 100. Both "—" (null) with no cost.
 //  • BRAND — a booking takes its lead's brand (the campaign's, else the Instagram page, else the place — utils/marketingLeadStages.js
 //    leadBrand); a booking with no lead, its own place. Campaign spend: the campaign's brand. A shoot: its own.
@@ -103,8 +106,21 @@ export const saleRows = ({ bookings = [], leads = [], campaignsById = new Map(),
 
 const inRange = (day, { from, to }) => !!day && day >= from && day <= to;
 
-/** What marketing spent in [range] → { adSpend, offlineEvents, shoots, total, shootsAwaiting }. */
-export const marketingCosts = ({ metrics = [], campaignsById = new Map(), shoots = [], range }) => {
+/**
+ * The no-income works as cost rows (services/workProfit.js workProfitFor({ only: 'non_paying' }).works) →
+ * [{ day, brand, cost, valueGiven, workType }]: day = the work's first day (India time), brand by its place.
+ */
+export const freeWorkRows = (works = []) =>
+  works.map(({ booking, row }) => ({
+    day: istDay(booking.serviceStart),
+    brand: bookingBrand(booking, null, new Map()),
+    cost: num(row?.costs?.total),
+    valueGiven: num(row?.valueGiven),
+    workType: booking.workType ?? '',
+  }));
+
+/** What marketing spent in [range] → { adSpend, offlineEvents, shoots, freeWorks, total, shootsAwaiting, freeWorksCount, valueGiven }. */
+export const marketingCosts = ({ metrics = [], campaignsById = new Map(), shoots = [], freeWorks = [], range }) => {
   const { brand = 'all' } = range;
   let adSpend = 0;
   let offlineEvents = 0;
@@ -123,12 +139,25 @@ export const marketingCosts = ({ metrics = [], campaignsById = new Map(), shoots
     if (num(s.approvedCost) > 0) shootCost += num(s.approvedCost);
     else if (shootCostTotal(s) > 0) shootsAwaiting += shootCostTotal(s);
   }
+  let freeCost = 0;
+  let freeCount = 0;
+  let valueGiven = 0;
+  for (const w of freeWorks) {
+    if (!inRange(w.day, range)) continue;
+    if (brand !== 'all' && w.brand !== brand) continue;
+    freeCost += num(w.cost);
+    valueGiven += num(w.valueGiven);
+    freeCount += 1;
+  }
   return {
     adSpend: round2(adSpend),
     offlineEvents: round2(offlineEvents),
     shoots: round2(shootCost),
-    total: round2(adSpend + offlineEvents + shootCost),
+    freeWorks: round2(freeCost),
+    total: round2(adSpend + offlineEvents + shootCost + freeCost),
     shootsAwaiting: round2(shootsAwaiting),
+    freeWorksCount: freeCount,
+    valueGiven: round2(valueGiven),
   };
 };
 
@@ -261,7 +290,7 @@ export const campaignRevenueRows = ({ rows, metrics = [], campaignsById = new Ma
 };
 
 /** Marketing revenue and cost per bucket of the range (bucketsOf). */
-export const trendRows = ({ rows, metrics = [], campaignsById = new Map(), shoots = [], range }) =>
+export const trendRows = ({ rows, metrics = [], campaignsById = new Map(), shoots = [], freeWorks = [], range }) =>
   bucketsOf(range.from, range.to).map((b) => {
     const part = { ...range, from: b.from, to: b.to };
     const mk = rows.filter((r) => r.marketing && inRange(r.day, part));
@@ -272,7 +301,7 @@ export const trendRows = ({ rows, metrics = [], campaignsById = new Map(), shoot
       to: b.to,
       revenue: round2(mk.reduce((t, r) => t + r.value, 0)),
       bookings: mk.length,
-      cost: marketingCosts({ metrics, campaignsById, shoots, range: part }).total,
+      cost: marketingCosts({ metrics, campaignsById, shoots, freeWorks, range: part }).total,
     };
   });
 
@@ -280,14 +309,14 @@ export const trendRows = ({ rows, metrics = [], campaignsById = new Map(), shoot
  * The whole Marketing Revenue answer for [range] ({ from, to, brand }) and the period of the same length before it.
  * Inputs (each loaded for both periods): bookings made in them, their leads, every campaign, the daily spend records, the shoots.
  */
-export const revenueReport = ({ bookings = [], leads = [], campaigns = [], metrics = [], shoots = [], gst = {}, countsTowardSales = () => true, range }) => {
+export const revenueReport = ({ bookings = [], leads = [], campaigns = [], metrics = [], shoots = [], freeWorks = [], gst = {}, countsTowardSales = () => true, range }) => {
   const prev = { ...previousRange(range), brand: range.brand };
   const campaignsById = new Map(campaigns.map((c) => [idOf(c), c]));
   const all = saleRows({ bookings, leads, campaignsById, gst, countsTowardSales, brand: range.brand });
   const now = all.filter((r) => inRange(r.day, range));
   const before = all.filter((r) => inRange(r.day, prev));
-  const costs = marketingCosts({ metrics, campaignsById, shoots, range });
-  const previousCosts = marketingCosts({ metrics, campaignsById, shoots, range: prev });
+  const costs = marketingCosts({ metrics, campaignsById, shoots, freeWorks, range });
+  const previousCosts = marketingCosts({ metrics, campaignsById, shoots, freeWorks, range: prev });
   const figures = periodFigures(now, costs);
   const camp = campaignRevenueRows({ rows: now, metrics, campaignsById, range });
   return {
@@ -302,6 +331,6 @@ export const revenueReport = ({ bookings = [], leads = [], campaigns = [], metri
     sources: sourceRows(now),
     campaigns: camp.rows,
     untagged: camp.untagged,
-    trend: trendRows({ rows: now, metrics, campaignsById, shoots, range }),
+    trend: trendRows({ rows: now, metrics, campaignsById, shoots, freeWorks, range }),
   };
 };

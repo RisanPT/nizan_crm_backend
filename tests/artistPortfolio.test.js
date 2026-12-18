@@ -180,3 +180,17 @@ test('a colleague\'s work: its file name (it may carry the bride\'s) goes only t
   const out = withoutDropboxLinks({ posts: [{ source: 'dropbox', picture: raw }, { source: 'dropbox', picture: 'https://res.cloudinary.com/x/t.jpg' }, { source: 'instagram', picture: 'https://scontent.cdninstagram.com/p.jpg' }] });
   assert.deepEqual(out.posts.map((x) => x.picture), ['', 'https://res.cloudinary.com/x/t.jpg', 'https://scontent.cdninstagram.com/p.jpg']);
 });
+
+test('the work day\'s shared Dropbox folder link (it also holds the videos waiting for the Creative Director) never reaches a protected viewer; her own pasted link and the 4-hour file links stay', () => {
+  const body = {
+    links: [
+      { url: 'https://www.dropbox.com/scl/fo/abc/folder?rlkey=k&dl=0', source: 'dropbox', label: 'Dropbox folder' },
+      { url: 'https://drive.google.com/drive/folders/x', source: 'artist', label: 'My clips' },
+    ],
+    files: [{ name: 'clip.mp4', url: 'https://dl.dropboxusercontent.com/apitl/1/x' }],
+  };
+  const out = withoutDropboxLinks(body);
+  assert.deepEqual(out.links.map((l) => l.url), ['', 'https://drive.google.com/drive/folders/x']);
+  assert.equal(out.files[0].url, 'https://dl.dropboxusercontent.com/apitl/1/x', 'not a source: dropbox object');
+  assert.equal(body.links[0].url.startsWith('https://www.dropbox.com/'), true, 'the input is not changed');
+});

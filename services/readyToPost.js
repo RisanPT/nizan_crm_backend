@@ -59,7 +59,8 @@ export const linkPostedCopies = async (items) => {
 /** After the Instagram sync wrote posts: tie the posted videos still waiting for theirs. Never throws. */
 export const linkPostedQuietly = async (why = 'the Instagram sync') => {
   try {
-    const waiting = await PortfolioItem.find({ 'post.state': 'posted', 'post.shortcode': { $gt: '' }, 'post.contentId': null }).select('_id post').limit(200).lean();
+    // a video in the gallery only: one sent back / taken out / rejected leaves its Instagram post in the gallery (untieOnLeave)
+    const waiting = await PortfolioItem.find({ status: 'published', 'post.state': 'posted', 'post.shortcode': { $gt: '' }, 'post.contentId': null }).select('_id post').limit(200).lean();
     await linkPostedCopies(waiting);
   } catch (err) {
     console.error(`[ready-to-post] linking after ${why} failed:`, err?.message ?? err);
@@ -69,6 +70,30 @@ export const linkPostedQuietly = async (why = 'the Instagram sync') => {
 /** A video taken back to "to post": its Instagram post (if it was tied to it) comes back into the gallery. */
 export const unlinkPostedCopy = (item) =>
   item?.post?.contentId ? ContentItem.updateOne({ _id: item.post.contentId, dropboxItemId: item._id }, { $set: { dropboxItemId: null } }) : null;
+
+/**
+ * [item] leaves the gallery (sent back to its artist, taken out, rejected for training): its Instagram post, if tied to it, comes back
+ * into the gallery as the Instagram work it is — the video no longer shows it (2026-12-17: the work vanished while live on Instagram).
+ * Its `post` stays on record (the lists show only videos in the gallery); tied again if it comes back as it was. Never throws.
+ */
+export const untieOnLeave = async (item) => {
+  try {
+    if (!item?.post?.contentId) return;
+    await unlinkPostedCopy(item);
+    await PortfolioItem.updateOne({ _id: item._id, 'post.contentId': item.post.contentId }, { $set: { 'post.contentId': null } });
+  } catch (err) {
+    console.error('[ready-to-post] untying a video that left the gallery failed:', err?.message ?? err);
+  }
+};
+
+/** [item] is in the gallery again as it was (put back): tied to its Instagram post again. Never throws. */
+export const tieOnReturn = async (item) => {
+  try {
+    if (item?.status === 'published' && item?.post?.state === 'posted') await linkPostedCopies([{ ...item, post: { ...item.post } }]);
+  } catch (err) {
+    console.error('[ready-to-post] tying a video put back failed:', err?.message ?? err);
+  }
+};
 
 /** The hashtags Team N used most on Instagram in the last 90 days (for the draft caption). */
 export const recentHashtags = async () => {
@@ -154,13 +179,14 @@ export const readyList = async ({ state = 'ready', page = 1 } = {}) => {
   const yes = (it) => (consent.get(idOf(it.bookingId)) ?? NOBODY).state === 'yes';
   const ready = open.filter(yes);
   const waiting = open.filter((it) => !yes(it));
-  const [posted, skipped] = await Promise.all([PortfolioItem.countDocuments({ 'post.state': 'posted' }), PortfolioItem.countDocuments({ 'post.state': 'skipped' })]);
+  const [posted, skipped] = await Promise.all([PortfolioItem.countDocuments({ status: 'published', 'post.state': 'posted' }), PortfolioItem.countDocuments({ status: 'published', 'post.state': 'skipped' })]);
   const skip = (page - 1) * READY_PAGE_SIZE;
   let rows;
   if (state === 'ready' || state === 'waiting') {
     rows = (state === 'ready' ? ready : waiting).slice(skip, skip + READY_PAGE_SIZE + 1);
   } else {
-    rows = await PortfolioItem.find({ 'post.state': state === 'posted' ? 'posted' : 'skipped' }).sort(POST_SORT).skip(skip).limit(READY_PAGE_SIZE + 1).lean();
+    // in the gallery now: one sent back / taken out / rejected is not Marketing's to see (its Dropbox link least of all) — 2026-12-17
+    rows = await PortfolioItem.find({ status: 'published', 'post.state': state === 'posted' ? 'posted' : 'skipped' }).sort(POST_SORT).skip(skip).limit(READY_PAGE_SIZE + 1).lean();
     if (state === 'posted') await linkPostedCopies(rows);
   }
   const list = rows.slice(0, READY_PAGE_SIZE);

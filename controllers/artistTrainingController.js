@@ -64,7 +64,8 @@ export const getArtistTrainingPerson = asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(id)) bad(res, 'That person was not found.', 404);
   if (!scope.all && !scope.ids.includes(id)) bad(res, 'This person is not in your department.', 403);
   const { from, to, today } = period(req, res);
-  const out = await artistTrainingPerson({ employeeId: id, from, to, today });
+  // co-workers outside her department: name and role only (audit 2026-12-17)
+  const out = await artistTrainingPerson({ employeeId: id, from, to, today, ids: scope.all ? null : scope.ids });
   if (!out) bad(res, 'That person was not found.', 404);
   res.json({ from, to, today, ...out });
 });

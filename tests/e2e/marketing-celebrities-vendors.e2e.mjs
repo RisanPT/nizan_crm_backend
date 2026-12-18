@@ -85,8 +85,13 @@ await check('a team member adds celebrities and vendors; a name already there is
   const c = await pf('POST', '/celebrities', staff, { name: 'Anaswara Rajan', profession: 'actress', status: 'in_talks', instagram: 'anaswara.rajan', managerName: 'Rahul', managerPhone: '9847011111', feeMin: 50000, feeMax: 150000 });
   assert.equal(c.status, 201, JSON.stringify(c.body));
   assert.equal(c.body.instagram, '@anaswara.rajan');
-  assert.equal(c.body.feeText, '₹50,000 – ₹1,50,000');
+  // the fee and the manager's phone are kept, but read back only by managers, the CD, Finance and admins (Talent privacy, 2026-12-17)
+  assert.equal(c.body.feeText, '');
+  assert.equal(c.body.managerPhone, '');
   S.celeb = c.body.id;
+  const asBoss = await pf('GET', `/celebrities/${S.celeb}`, boss);
+  assert.equal(asBoss.body.feeText, '₹50,000 – ₹1,50,000');
+  assert.equal(asBoss.body.managerPhone, '9847011111');
   S.celeb2 = (await pf('POST', '/celebrities', staff, { name: 'Sanju Samson', profession: 'sports' })).body.id;
   const dup = await pf('POST', '/celebrities', staff, { name: 'anaswara rajan' });
   assert.equal(dup.status, 409);
@@ -169,8 +174,9 @@ await check('a vendor’s page: the shoots they worked on, what they did, the am
   const list = await pf('GET', '/vendors?type=photographer', staff);
   assert.deepEqual(list.body.items.map((v) => [v.name, v.shoots, v.agreedTotal]), [['Lens & Light', 2, 42000]]);
   assert.equal(list.body.counts.jewellery, 1);
-  // a cancelled shoot no longer counts
-  await pf('PUT', `/shoots/${S.plain}`, staff, { status: 'cancelled' });
+  // a cancelled shoot no longer counts (a shoot's status is a manager's to change — audit Q4 default)
+  assert.equal((await pf('PUT', `/shoots/${S.plain}`, staff, { status: 'cancelled' })).status, 403);
+  assert.equal((await pf('PUT', `/shoots/${S.plain}`, boss, { status: 'cancelled' })).status, 200);
   assert.equal((await pf('GET', `/vendors/${S.vendor}`, staff)).body.agreedTotal, 30000);
 });
 

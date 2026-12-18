@@ -253,6 +253,54 @@ await check('HR and the artists\' department head play the rejected video; HR op
   noSecrets();
 });
 
+// ── 2026-12-17 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+console.log('\nThe review fixes (2026-12-17)');
+const { artistTrainingPerson } = await import(new URL('services/artistTraining.js', root));
+await check('a training assigned FROM the rejected work counts for it, whatever its date (editing the reasons moved the rejection later)', async () => {
+  const R2 = await item(B2, [fida], { reasons: ['editing'], daysAgo: 1 });
+  // assigned from R2 three days before its (edited) rejection moment
+  await train(fida, 'in_training', ago(4), { portfolioItemId: R2 });
+  const r = await call('/lms/artist-training', hr);
+  const v = r.body.items.find((i) => i.id === String(R2));
+  assert.equal(v.people[0].trainingState, 'open', JSON.stringify(v.people[0]));
+  assert.equal(v.untrained, false);
+  const p = await call(`/lms/artist-training/person/${fida._id}`, hr);
+  assert.equal(p.body.trainingState, 'open', 'her latest rejection has its training');
+  // one assigned from ANOTHER work before this rejection still does not count for it (the date rule)
+  const R3 = await item(B2, [anu], { reasons: ['quality'], daysAgo: 1 });
+  await train(anu, 'assigned', ago(4), { portfolioItemId: R2 });
+  const w = (await call('/lms/artist-training', hr)).body.items.find((i) => i.id === String(R3));
+  assert.equal(w.people[0].trainingState, 'none');
+});
+
+await check("a department head sees the phone and code of her own people only — someone of another department on the work: name only", async () => {
+  const zara = await person('Zara (Marketing)', { department: 'Marketing', artistRole: 'assistant', phone: '9000000009' });
+  const MIX = await item(B1, [nihala, zara], { reasons: ['look_finish'], daysAgo: 2 });
+  const mineOf = async (who) => (await call('/lms/artist-training', who)).body.items.find((i) => i.id === String(MIX));
+  const h = await mineOf(artistDeptHead);
+  assert.ok(h, 'her artist is on it');
+  const [own, other] = h.people;
+  assert.deepEqual([own.name, own.phone, own.department], ['Nihala P T', '9000000001', 'Artist']);
+  assert.equal(own.limited, undefined);
+  assert.deepEqual(other, { id: String(zara._id), name: 'Zara (Marketing)', artistRole: 'assistant', roleLabel: 'Assistant', limited: true, training: null, trainingState: 'none' });
+  const text = JSON.stringify(await call('/lms/artist-training', artistDeptHead));
+  assert.ok(!text.includes('9000000009'), 'her phone is nowhere in the answer');
+  // HR and the Artist Head: everyone's details
+  for (const who of [hr, head]) {
+    const v = await mineOf(who);
+    assert.equal(v.people[1].phone, '9000000009', who.user.name);
+    assert.equal(v.people[1].limited, undefined);
+  }
+  // her person page: the others on her works by name only (the controller passes the head's people — see services/artistTraining.js)
+  const ids = (await Employee.find({ department: 'Artist' }).select('_id').lean()).map((e) => String(e._id));
+  const page = await artistTrainingPerson({ employeeId: String(nihala._id), from: addDays(today, -89), to: today, today, ids });
+  const onMix = page.items.find((i) => i.id === String(MIX));
+  assert.equal(onMix.people.find((p) => p.id === String(zara._id)).phone, undefined);
+  assert.equal(onMix.people.find((p) => p.id === String(nihala._id)).phone, '9000000001');
+  const all = await artistTrainingPerson({ employeeId: String(nihala._id), from: addDays(today, -89), to: today, today });
+  assert.equal(all.items.find((i) => i.id === String(MIX)).people.find((p) => p.id === String(zara._id)).phone, '9000000009', 'HR: all');
+});
+
 server.close();
 await mongoose.disconnect();
 console.log(`\n${pass} passed, ${failures.length} failed`);

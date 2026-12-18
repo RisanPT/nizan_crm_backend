@@ -34,6 +34,47 @@ const marketingAssetSchema = new mongoose.Schema(
     bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', default: null },
     workDay: { type: String, default: '' },
     footageId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkFootage', default: null },
+    // RIGHTS (2026-12-17, utils/talent.js rightsOf): what everyone in it allows — the narrowest end day and platforms; missing = people
+    // with no release / agreement yet; expired when the end day passed (then it leaves Ready to post). Set when the edit is approved.
+    rights: {
+      until: { type: String, default: undefined },
+      platforms: { type: [String], default: undefined },
+      missing: { type: [String], default: undefined },
+      brideWarn: { type: Boolean, default: undefined },
+      // the bride said NO to posting (audit TL-16 / Q1 default): blocks, a manager may post anyway with a reason
+      brideNo: { type: Boolean, default: undefined },
+      expired: { type: Boolean, default: undefined },
+      warned: { type: [String], default: undefined },
+    },
+    // a person in it asked to approve it first (their agreement / release): a 7-day watch link, Approve / Request changes
+    talentApproval: {
+      state: { type: String, enum: ['waiting', 'approved', 'changes'], default: undefined },
+      token: { type: String, default: undefined },
+      expiresAt: { type: Date, default: undefined },
+      names: { type: [String], default: undefined },
+      note: { type: String, default: undefined },
+      at: { type: Date, default: undefined },
+      // the version it was asked for ("v3" of its edit, or the file) — a new version approved asks again (audit TL-9)
+      version: { type: String, default: undefined },
+    },
+    // a shoot output's posting answer (2026-12-17, services/shootPosting.js): POSTED (its Instagram post — the Socials post it became:
+    // contentId; madePost = the server made that post, so Undo takes it back) or SKIPPED (not posting, why). Unset = to post.
+    post: {
+      state: { type: String, enum: ['posted', 'skipped'], default: undefined },
+      permalink: { type: String, default: undefined },
+      shortcode: { type: String, default: undefined },
+      postedAt: { type: Date, default: undefined },
+      contentId: { type: mongoose.Schema.Types.ObjectId, ref: 'ContentItem', default: undefined },
+      madePost: { type: Boolean, default: undefined },
+      // the shoot the Socials post was on before this output was tied to it (undo puts it back — audit CP-8)
+      prevShootId: { type: mongoose.Schema.Types.ObjectId, ref: 'MarketingShoot', default: undefined },
+      // posted from the Socials calendar or found by the Instagram sync rather than marked here
+      via: { type: String, default: undefined },
+      note: { type: String, default: undefined, maxlength: 300 },
+      at: { type: Date, default: undefined },
+      byName: { type: String, default: undefined },
+      by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: undefined },
+    },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { timestamps: true },
@@ -41,6 +82,7 @@ const marketingAssetSchema = new mongoose.Schema(
 
 marketingAssetSchema.index({ brand: 1, stage: 1, createdAt: -1 });
 marketingAssetSchema.index({ shootId: 1 });
+marketingAssetSchema.index({ 'talentApproval.token': 1 }, { sparse: true });
 // the gallery's keyword filter and its newest-first pages
 marketingAssetSchema.index({ tags: 1 });
 marketingAssetSchema.index({ footageId: 1 });

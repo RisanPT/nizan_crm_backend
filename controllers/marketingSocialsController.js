@@ -21,6 +21,8 @@ import { withBrands } from '../services/marketingLeadReportData.js';
 import { parseAssetSearch, assetClauses, combineClauses, rankAssets, termRegex } from '../utils/assetSearch.js';
 import { cleanKeywords, keywordAsStored, normalizeKeyword, renameKeyword, applyKeywordChange, rankKeywordSuggestions, MAX_KEYWORDS } from '../utils/assetKeywords.js';
 import { creditQuietly } from '../services/postCredit.js';
+import ShootEdit from '../models/ShootEdit.js';
+import { applyShootAssetRights } from '../services/talent.js';
 import { workOfAssets, workClauses, workFacets, LINKED } from '../services/workQuality.js';
 
 // The Socials module — Overview, Content Calendar, Content & Assets, Publishing & Accounts, Performance, Reports & Insights
@@ -524,6 +526,8 @@ export const createAsset = asyncHandler(async (req, res) => {
   await checkAssetBooking(res, fields.bookingId);
   fields.approvedAt = approvedAtFor({}, { stage: fields.stage ?? 'raw', isFinal: fields.isFinal === true });
   const asset = await MarketingAsset.create({ ...fields, createdBy: req.user._id });
+  // a shoot's output approved here: the rights of the people on the shoot, like an approved edit (audit TL-13)
+  if (asset.shootId && isUsableAsset(asset)) await applyShootAssetRights(asset._id);
   const works = await workOfAssets([asset.toObject()]);
   res.status(201).json(assetShape(asset.toObject(), new Map(), works.get(idOf(asset)) ?? null));
 });
@@ -538,6 +542,11 @@ export const updateAsset = asyncHandler(async (req, res) => {
   if (!manager && v.value.stage && ['approved', 'rejected'].includes(v.value.stage) && v.value.stage !== asset.stage) bad(res, 'Only a Marketing Manager or the Creative Director can approve or reject an asset.', 403);
   if (!manager && v.value.isFinal !== undefined && v.value.isFinal !== !!asset.isFinal) bad(res, MANAGER_ONLY_ASSET, 403);
   const before = { stage: asset.stage, isFinal: asset.isFinal, approvedAt: asset.approvedAt, shootId: asset.shootId ? idOf(asset.shootId) : null, bookingId: idOf(asset.bookingId) };
+  // an approved edit's output is kept by its edit (audit CP-3): its stage, file and shoot change only through the edit (Reopen)
+  if (await ShootEdit.exists({ assetId: asset._id })) {
+    const changes = ['stage', 'isFinal', 'url', 'shootId'].filter((k) => v.value[k] !== undefined && String(v.value[k] ?? '') !== String(k === 'shootId' ? before.shootId ?? '' : asset[k] ?? ''));
+    if (changes.length) bad(res, 'This is an edit job\'s approved output — reopen the edit in Portfolio Management → Editing to change it.', 409);
+  }
   let fields = { ...v.value };
   await checkAssetBooking(res, fields.bookingId);
   // a new file behind an approved (or final) asset is not what was approved: it goes back for review unless a manager changed it
@@ -551,6 +560,8 @@ export const updateAsset = asyncHandler(async (req, res) => {
   Object.assign(asset, fields);
   asset.approvedAt = approvedAtFor(before, { stage: asset.stage, isFinal: asset.isFinal });
   await asset.save();
+  // a shoot's output approved (or moved to another shoot) here: the rights of the people on that shoot (audit TL-13)
+  if (asset.shootId && isUsableAsset(asset) && (!isUsableAsset(before) || (shootId ?? null) !== before.shootId)) await applyShootAssetRights(asset._id);
   // the posts made from it follow it to its new shoot
   if ((shootId ?? null) !== before.shootId) await ContentItem.updateMany({ assetId: asset._id }, { $set: { shootId: shootId ?? null } });
   // a new work (or shoot) behind it: the posts made from it are credited to that work's artists now (the artists' portfolio)
@@ -564,6 +575,7 @@ export const deleteAsset = asyncHandler(async (req, res) => {
   if (!asset) bad(res, 'That asset was not found.', 404);
   const used = await ContentItem.countDocuments({ assetId: asset._id });
   if (used) bad(res, `This asset is used by ${used} post${used === 1 ? '' : 's'}. Remove it from them first.`, 409);
+  if (await ShootEdit.exists({ assetId: asset._id })) bad(res, 'This is an edit job\'s approved output — it stays while the edit is approved.', 409);
   await asset.deleteOne();
   res.json({ message: 'Asset deleted' });
 });

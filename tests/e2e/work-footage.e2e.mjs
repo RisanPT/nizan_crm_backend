@@ -229,11 +229,28 @@ await check('checking the upload: the files and their size are recorded; the fol
   const r = (await call('POST', `/work-footage/booking/${b1._id}/check`, anu, { day: yesterday })).body;
   assert.equal(r.found, 2);
   const d = r.days[0];
-  assert.deepEqual([d.state, d.size, d.files.map((f) => f.name), d.links.map((l) => l.source)], ['new', '1.6 GB', ['clip2.mov', 'clip1.mp4'], ['dropbox']]);
+  // the folder is shared for Marketing — the artist never gets its link (it also holds the Edited/ videos waiting for the CD)
+  assert.deepEqual([d.state, d.size, d.files.map((f) => f.name), d.links.map((l) => l.source)], ['new', '1.6 GB', ['clip2.mov', 'clip1.mp4'], []]);
+  assert.equal(r.dropbox.root, '', 'where the company keeps its files: Marketing only');
+  const mkt = (await call('GET', `/work-footage/booking/${b1._id}?day=${yesterday}`, shahala)).body;
+  const md = mkt.days.find((x) => x.day === yesterday);
+  assert.deepEqual(md.links.map((l) => [l.source, l.kind]), [['dropbox', 'folder']]);
+  assert.ok(mkt.dropbox.root);
   const a = await Asset.findOne({ bookingId: b1._id }).lean();
   assert.equal(a.sizeMb, 1600);
   await call('POST', `/work-footage/booking/${b1._id}/check`, anu, { day: yesterday });
-  assert.equal((await WorkFootage.findOne({ bookingId: b1._id, day: yesterday })).links.length, 1, 'not shared twice');
+  const rec = await WorkFootage.findOne({ bookingId: b1._id, day: yesterday });
+  assert.equal(rec.links.length, 1, 'not shared twice');
+  // she is its `addedBy` (her check made it) — still she cannot take Marketing's folder link off
+  assert.equal((await call('DELETE', `/work-footage/booking/${b1._id}/links/${rec.links[0]._id}`, anu)).status, 404);
+  assert.equal((await WorkFootage.findOne({ bookingId: b1._id, day: yesterday })).links.length, 1);
+});
+await check("the booking's driver does not see its footage (the artists and Marketing do)", async () => {
+  const drv = await login('Dinesh', 'driver', 'Fleet');
+  await Booking.updateOne({ _id: b1._id }, { $push: { assignedStaff: { employeeId: drv.emp._id, artistName: 'Dinesh', roleType: 'driver' } } });
+  assert.equal((await call('GET', `/work-footage/booking/${b1._id}`, drv)).status, 403);
+  assert.equal((await call('GET', `/work-footage/booking/${b1._id}`, anu)).status, 200);
+  await Booking.updateOne({ _id: b1._id }, { $pull: { assignedStaff: { employeeId: drv.emp._id } } });
 });
 await check('Dropbox refusing the key: said in words, nothing broken', async () => {
   dbx.refuse = true;

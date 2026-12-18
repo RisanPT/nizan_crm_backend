@@ -19,17 +19,23 @@ import {
   SEND_BACK_REASONS,
   SUBMISSION_STATES,
   cleanSendBack,
+  cameFromReels,
   cleanSubmission,
   isCreditedOn,
+  lookView,
   mayUploadVersion,
   nextVersions,
   sentBackView,
+  submissionCredits,
   uploadsRefusal,
+  versionMatch,
+  versionRefusal,
 } from '../utils/portfolioSubmission.js';
 import { addItemsToWork, itemView, workDayFor } from './artistGalleryController.js';
 import { queueVideoThumbs } from '../services/videoThumbs.js';
 import { cancelReelTasks, queueReelReviews } from '../services/reelReview.js';
-import { notifyApproved, notifySentBack, notifySubmitted } from '../services/portfolioSubmission.js';
+import { notifyApproved, notifySentBack, notifySubmitted, uploaderCount } from '../services/portfolioSubmission.js';
+import { tieOnReturn, untieOnLeave } from '../services/readyToPost.js';
 import { DropboxProblem, dropboxEnabled, temporaryLink } from '../services/dropbox.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
@@ -41,7 +47,6 @@ export const SUBMISSIONS_PAGE_SIZE = 20;
 const SUBMIT_WORK_FIELDS = `${PORTFOLIO_BOOKING_FIELDS} bookingItems.packageName`;
 const baseName = (p) => String(p ?? '').split('/').pop() || '';
 // a video added before versions has no version field at all: 1 or missing
-const versionMatch = (v) => ((v ?? 1) === 1 ? { $in: [1, null] } : v);
 
 /** The artist making the request → her employee id (403 for anyone else). */
 const artistOnly = (req, res) => {
@@ -107,7 +112,9 @@ export const submitWork = asyncHandler(async (req, res) => {
       user: req.user,
       origin: 'upload',
       dropboxPath: edited.savedPath ?? '',
-      submission: { by: { userId: req.user._id, employeeId: new mongoose.Types.ObjectId(me), name: byName }, note: c.value.note, raw: rawEntries(raws, byName) },
+      // the full look → the day's team, each with her part; one part → her alone (the user, 2026-12-16)
+      credits: submissionCredits({ look: c.value.look, part: c.value.part, me }),
+      submission: { by: { userId: req.user._id, employeeId: new mongoose.Types.ObjectId(me), name: byName }, note: c.value.note, raw: rawEntries(raws, byName), look: c.value.look },
     }));
   } catch (e) {
     await release();
@@ -132,7 +139,10 @@ export const uploadVersion = asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) bad(res, 'That video was not found.', 404);
   const item = await PortfolioItem.findById(req.params.id).lean();
   if (!item || !isCreditedOn(item, me) || !['published', ...SUBMISSION_STATES].includes(item.status)) bad(res, 'That video was not found.', 404);
-  if (!mayUploadVersion(item, me)) bad(res, 'That video is in Reels — only a video sent back to you takes a new version.', 409);
+  if (!mayUploadVersion(item, me)) bad(res, versionRefusal(item), 409);
+  // the clips sent before stay — never dropped to make room (the CD plays them by their place in the list: 2026-12-17)
+  const room = MAX_RAW_CLIPS - (item.raw ?? []).length;
+  if (c.value.rawUploadIds.length > room) bad(res, room > 0 ? `This video holds ${MAX_RAW_CLIPS} raw clips — add up to ${room} more.` : `This video holds ${MAX_RAW_CLIPS} raw clips already — send the new version without more.`);
   const { edited, raws, release } = await takeUploads(res, { req, value: c.value, bookingId: item.bookingId, day: item.workDay || '' });
   const byName = await nameOf(me, req.user);
   const now = new Date();
@@ -156,10 +166,11 @@ export const uploadVersion = asyncHandler(async (req, res) => {
           submittedBy: { userId: req.user._id, employeeId: new mongoose.Types.ObjectId(me), name: byName },
           submittedAt: now,
           submitNote: c.value.note,
-          raw: [...(item.raw ?? []), ...rawEntries(raws, byName, now)].slice(-MAX_RAW_CLIPS),
+          raw: [...(item.raw ?? []), ...rawEntries(raws, byName, now)],
           ...(c.value.title ? { title: c.value.title } : {}),
         },
-        $unset: { sentBack: 1 },
+        // Marketing's answer (posted / not posting) was about the old file: it is in its history now
+        $unset: { sentBack: 1, post: 1 },
       },
       { new: true },
     ).lean();
@@ -183,7 +194,8 @@ export const withdrawSubmission = asyncHandler(async (req, res) => {
   const me = artistOnly(req, res);
   if (!mongoose.isValidObjectId(req.params.id)) bad(res, 'That video was not found.', 404);
   const it = await PortfolioItem.findOneAndUpdate(
-    { _id: req.params.id, status: 'submitted', version: versionMatch(1), 'submittedBy.employeeId': new mongoose.Types.ObjectId(me) },
+    // still on it: the Creative Director may have taken her off the credits (2026-12-17)
+    { _id: req.params.id, status: 'submitted', version: versionMatch(1), 'submittedBy.employeeId': new mongoose.Types.ObjectId(me), artistIds: new mongoose.Types.ObjectId(me) },
     { $set: { status: 'removed', removedAt: new Date(), removedByName: req.user?.name ?? '' } },
     { new: true },
   ).lean();
@@ -232,10 +244,14 @@ const submissionView = (it, { works, names, viewer }) => {
       .map((c) => ({ id: c.employeeId, name: names.get(c.employeeId), part: c.part })),
     submittedBy: it.submittedBy?.name ?? '',
     submittedAt: it.submittedAt ?? null,
+    // the full look (the day's team) or one part (her alone)
+    ...lookView(it),
     note: it.submitNote ?? '',
     raw: (it.raw ?? []).map((r, n) => ({ n, name: rawName(r), saved: r.name ?? '', size: r.size ?? 0, at: r.at ?? null })),
     versions: (it.versions ?? []).map((v, n) => ({ n, version: v.version ?? 1, fileName: v.fileName ?? '', picture: v.portfolioThumbUrl ?? '', at: v.at ?? null, byName: v.byName ?? '', sentBack: sentBackView(v.sentBack) })),
     approvedByName: it.approvedByName ?? '',
+    // sent back from Reels: she may put it back as it was (reviewItem put_back)
+    canPutBack: cameFromReels(it),
     // the Creative Director's own work: someone else decides
     mine: isCreditedOn(it, viewer?.employeeId),
   };
@@ -271,14 +287,14 @@ export const getSubmissions = asyncHandler(async (req, res) => {
   });
 });
 
-// @route PUT /api/artist-portfolio/manage/items/:id/review { action: 'approve' | 'send_back', version?, kind?, reasons?, note? } — the
-// Creative Director decides on a video: APPROVE one an artist sent (into the gallery and Reels, at the top) or SEND BACK one waiting or
-// already in Reels (locked for its artists, with why). [version] = the one the CD looked at: a newer one came in → 409. Never on one's
-// own work.
+// @route PUT /api/artist-portfolio/manage/items/:id/review { action: 'approve' | 'send_back' | 'put_back', version?, kind?, reasons?,
+// note? } — the Creative Director decides on a video: APPROVE one an artist sent (into the gallery and Reels, at the top), SEND BACK one
+// waiting or already in Reels (locked for its artists, with why), or PUT BACK one she sent back from Reels (as it was — 2026-12-17).
+// [version] = the one the CD looked at: a newer one came in → 409. Never on one's own work.
 export const reviewItem = asyncHandler(async (req, res) => {
   cdOnly(req, res);
   const action = String(req.body?.action ?? '').trim();
-  if (!['approve', 'send_back'].includes(action)) bad(res, 'Choose Approve or Send back.');
+  if (!['approve', 'send_back', 'put_back'].includes(action)) bad(res, 'Choose Approve or Send back.');
   if (!mongoose.isValidObjectId(req.params.id)) bad(res, 'That video was not found.', 404);
   const item = await PortfolioItem.findById(req.params.id).lean();
   if (!item || !['published', ...SUBMISSION_STATES].includes(item.status)) bad(res, 'That video was not found (an Instagram post cannot be sent back).', 404);
@@ -301,14 +317,24 @@ export const reviewItem = asyncHandler(async (req, res) => {
     // to the review panel when the Creative Director has Auto-send on — a new version as a new round (its old reviews stay)
     queueReelReviews([it], { by: req.user?._id ?? null, again: (it.version ?? 1) > 1 });
     await notifyApproved({ item: it, actor: req.user });
+  } else if (action === 'put_back') {
+    // a send-back by mistake: back in Reels as it was (its day in the feed kept — `liveAt` stays); the panel is not asked again
+    if (!cameFromReels(item)) bad(res, item.status === 'returned' ? 'Only a video that was in Reels can be put back — this one waits for its new version.' : 'It is not sent back.', 409);
+    it = await PortfolioItem.findOneAndUpdate(where, { $set: { status: 'published' }, $unset: { sentBack: 1 } }, { new: true }).lean();
+    if (!it) bad(res, 'Someone changed this video just now. Look again.', 409);
+    await tieOnReturn(it); // posted on Instagram before: the post is the video's again
   } else {
     if (item.status === 'returned') bad(res, 'It is with the artist already.', 409);
     if (item.mediaType !== 'video') bad(res, 'Only videos go back to the artist.');
     const sb = cleanSendBack(req.body);
     if (!sb.ok) bad(res, sb.message, sb.status);
-    it = await PortfolioItem.findOneAndUpdate(where, { $set: { status: 'returned', sentBack: { ...sb.value, at: now, by: req.user?._id ?? null, byName } } }, { new: true }).lean();
+    // somebody must be able to send its new version — else it stays out of Reels for good (2026-12-17)
+    if (!(await uploaderCount(item))) bad(res, 'Nobody on this video has an artist login to send a new version, so it would stay out of Reels for good. Fix its credits first, or reject it for training.', 409);
+    const sentBack = { ...sb.value, at: now, by: req.user?._id ?? null, byName, fromStatus: item.status };
+    it = await PortfolioItem.findOneAndUpdate(where, { $set: { status: 'returned', sentBack } }, { new: true }).lean();
     if (!it) bad(res, 'Someone changed this video just now. Look again.', 409);
     await cancelReelTasks(it._id, 'sent back to the artist').catch(() => {}); // its open panel reviews stop
+    await untieOnLeave(item); // posted on Instagram: that post shows in the gallery while the video is with its artist
     await notifySentBack({ item: it, actor: req.user });
   }
   res.json(itemView(it));

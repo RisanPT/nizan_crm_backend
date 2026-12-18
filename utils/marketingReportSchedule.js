@@ -8,7 +8,7 @@
 
 import { addDays, istDayKey, istMonthBounds, istWeekStart } from './istDate.js';
 
-export const REPORT_MODULES = ['team', 'campaigns', 'leads'];
+export const REPORT_MODULES = ['team', 'campaigns', 'leads', 'shoots'];
 export const CADENCES = ['weekly', 'monthly', 'quarterly'];
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -24,6 +24,8 @@ export const DEFAULT_SCHEDULES = [
   { key: 'leads.weekly', module: 'leads', kind: 'weekly', label: 'Weekly Lead Report', cadence: 'weekly', weekday: 1, time: '10:00', enabled: true },
   { key: 'leads.monthly', module: 'leads', kind: 'monthly-conversion', label: 'Monthly Conversion Report', cadence: 'monthly', dayOfMonth: 1, time: '09:00', enabled: true },
   { key: 'leads.campaign-performance', module: 'leads', kind: 'campaign-performance', label: 'Campaign Performance (Monthly)', cadence: 'monthly', dayOfMonth: 1, time: '09:00', enabled: false },
+  // Portfolio Management → Shoot Reports (2026-12-17): the week's shoots, outputs, results and editors
+  { key: 'shoots.weekly', module: 'shoots', kind: 'weekly', label: 'Weekly Shoot Report', cadence: 'weekly', weekday: 1, time: '10:00', enabled: true },
 ];
 
 const IST_OFFSET_MS = 330 * 60 * 1000;

@@ -21,6 +21,7 @@ import {
   trainingState,
   trainingSince,
   trainingView,
+  nameOnly,
 } from '../utils/artistTraining.js';
 import { itemView } from '../controllers/artistGalleryController.js';
 
@@ -45,20 +46,23 @@ const personView = (e) => ({
 });
 const PERSON_FIELDS = 'name artistRole employeeCode department phone profileImage dateOfJoining status';
 
-/** The people credited on [items], their trainings and the works → the maps the list needs. */
-const loadAround = async (items) => {
+const TRAINING_FIELDS = 'courseId courseTitle trainerName traineeId date time status notes approvedAt createdAt portfolioItemId';
+
+/**
+ * The people credited on [items], their trainings and the works → the maps the list needs. [ids]: the people the viewer may manage (a
+ * department head's), null = all — anyone else on those works is shown by name only (2026-12-17: their phone numbers and codes were
+ * shown to another department's head).
+ */
+const loadAround = async (items, { ids = null } = {}) => {
   const personIds = validIds(items.flatMap((i) => i.artistIds ?? []));
   const bookingIds = validIds(items.map((i) => i.bookingId));
   const [people, trainings, bookings] = await Promise.all([
     personIds.length ? Employee.find({ _id: { $in: personIds.map(oid) } }).select(PERSON_FIELDS).lean() : [],
-    personIds.length
-      ? TrainingAssignment.find({ traineeId: { $in: personIds.map(oid) } })
-          .select('courseId courseTitle trainerName traineeId date time status notes approvedAt createdAt')
-          .lean()
-      : [],
+    personIds.length ? TrainingAssignment.find({ traineeId: { $in: personIds.map(oid) } }).select(TRAINING_FIELDS).lean() : [],
     bookingIds.length ? Booking.find({ _id: { $in: bookingIds.map(oid) } }).select('bookingNumber customerName').lean() : [],
   ]);
-  const peopleBy = new Map(people.map((e) => [idOf(e), personView(e)]));
+  const mine = ids ? new Set(ids.map(String)) : null;
+  const peopleBy = new Map(people.map((e) => [idOf(e), !mine || mine.has(idOf(e)) ? personView(e) : nameOnly(personView(e))]));
   const trainingsBy = new Map();
   for (const t of trainings) trainingsBy.set(idOf(t.traineeId), [...(trainingsBy.get(idOf(t.traineeId)) ?? []), t]);
   const workBy = new Map(bookings.map((b) => [idOf(b), b]));
@@ -86,7 +90,7 @@ export const artistTraining = async ({ from, to, ids = null, filter = {} }) => {
     PortfolioItem.find(rejectedIn(from, to, ids)).sort({ 'rejection.at': -1, _id: -1 }).limit(READ_CAP).lean(),
     Course.find({ active: { $ne: false } }).select('title subject group').lean(),
   ]);
-  const around = await loadAround(items);
+  const around = await loadAround(items, { ids });
   const out = artistTrainingList({ items, ...around, filter, limit: LIST_LIMIT });
   // the courses that teach what each reason points at — the assign dialog suggests them for the photo / video it was opened from
   const coursesByReason = Object.fromEntries(ITEM_REJECTION_REASONS.map(({ key }) => [key, suggestCourses([key], courses)]));
@@ -98,9 +102,9 @@ export const PERSON_ITEMS = 60;
 /**
  * One artist / assistant: her details, her photos / videos rejected in the period (newest first, the list's shape), the reasons, her
  * trainings (newest first), whether her rejections dropped after the last finished one and the courses to suggest. null when she is not
- * an employee.
+ * an employee. [ids] as for the list: the others on her works whom the viewer may not manage are shown by name only (2026-12-17).
  */
-export const artistTrainingPerson = async ({ employeeId, from, to, today }) => {
+export const artistTrainingPerson = async ({ employeeId, from, to, today, ids = null }) => {
   const e = await Employee.findById(employeeId).select(PERSON_FIELDS).lean();
   if (!e) return null;
   const me = oid(employeeId);
@@ -108,13 +112,13 @@ export const artistTrainingPerson = async ({ employeeId, from, to, today }) => {
   const [items, history, trainings, courses] = await Promise.all([
     PortfolioItem.find({ ...rejectedIn(from, to, null), artistIds: me }).sort({ 'rejection.at': -1, _id: -1 }).limit(READ_CAP).lean(),
     PortfolioItem.find({ ...rejectedIn(historyFrom, [to, today].sort().reverse()[0], null), artistIds: me }).select('rejection.at').lean(),
-    TrainingAssignment.find({ traineeId: me }).sort({ date: -1, createdAt: -1 }).select('courseId courseTitle trainerName traineeId date time status notes approvedAt createdAt').lean(),
+    TrainingAssignment.find({ traineeId: me }).sort({ date: -1, createdAt: -1 }).select(TRAINING_FIELDS).lean(),
     Course.find({ active: { $ne: false } }).select('title subject group').lean(),
   ]);
-  const around = await loadAround(items.slice(0, PERSON_ITEMS));
+  const around = await loadAround(items.slice(0, PERSON_ITEMS), { ids });
   const { items: shown } = artistTrainingList({ items: items.slice(0, PERSON_ITEMS), ...around, limit: PERSON_ITEMS });
   const latest = items[0]?.rejection?.at ?? null;
-  const since = latest ? trainingSince(trainings, latest) : null;
+  const since = latest ? trainingSince(trainings, latest, idOf(items[0])) : null;
   return {
     person: personView(e),
     counts: { rejected: items.length, videos: items.filter((i) => i.mediaType === 'video').length, photos: items.filter((i) => i.mediaType === 'image').length },

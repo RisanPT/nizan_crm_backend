@@ -65,6 +65,8 @@ export const setPosted = asyncHandler(async (req, res) => {
     await linkPostedCopies([it]);
     if (was !== 'posted') await notifyPosted({ item: it, actor: req.user });
   } else if (action === 'skip') {
+    // a video in the gallery only: one still waiting for the Creative Director is not decided on yet (2026-12-17)
+    if (item.status !== 'published') bad(res, 'Only a video in the gallery can be marked — this one is not approved now.', 409);
     if (item.post?.state === 'posted') bad(res, 'It is marked posted — undo that first.', 409);
     const s = cleanSkip(req.body);
     if (!s.ok) bad(res, s.message);
@@ -75,6 +77,7 @@ export const setPosted = asyncHandler(async (req, res) => {
     ).lean();
     if (!it) bad(res, 'Someone changed this video just now. Look again.', 409);
   } else {
+    if (item.status !== 'published') bad(res, 'Only a video in the gallery can be marked — this one is not approved now.', 409);
     if (!item.post?.state) bad(res, 'It is still to post.', 409);
     it = await PortfolioItem.findOneAndUpdate({ _id: item._id, 'post.state': item.post.state }, { $unset: { post: 1 } }, { new: true }).lean();
     if (!it) bad(res, 'Someone changed this video just now. Look again.', 409);

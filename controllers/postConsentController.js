@@ -8,6 +8,7 @@ import { isLeadership } from '../utils/leadership.js';
 import { opensPortfolioOutside } from '../utils/portfolioAccess.js';
 import { cleanConsent } from '../utils/postConsent.js';
 import { consentWithHistory } from '../services/postConsent.js';
+import { refreshRightsOfBooking } from '../services/talent.js';
 
 // "Client OK to post" on a booking (utils/postConsent.js): /api/bookings/:id/post-consent.
 
@@ -57,5 +58,6 @@ export const putPostConsent = asyncHandler(async (req, res) => {
     throw new Error(c.message);
   }
   await PostConsent.create({ booking: b._id, ...c.value, by: req.user?._id ?? null, byName: req.user?.name ?? '', at: new Date() });
+  await refreshRightsOfBooking(b._id); // her shoots' outputs follow her answer (a "no" holds them back)
   res.json({ ...(await consentWithHistory(b._id)), mayRecord: true });
 });

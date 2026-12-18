@@ -64,7 +64,7 @@ router.route('/courses/:id/presentation')
 router.get('/training/mine', portfolioLinkGuard, getMyTraining); // her rejected work: without its Dropbox link
 router.route('/training').get(getTrainings).post(createTrainings);
 router.delete('/training/:id', deleteTraining);
-router.post('/training/:id/advance', advanceTraining);
+router.post('/training/:id/advance', advanceTraining); // { from }: the step the caller saw — 409 when it moved on (2026-12-17)
 router.post('/training/:id/reopen', reopenTraining);
 router.route('/training/:id/photos').post(lmsImageUpload, addTrainingPhoto).delete(removeTrainingPhoto);
 router.route('/paths').get(getPaths).post(createPath);

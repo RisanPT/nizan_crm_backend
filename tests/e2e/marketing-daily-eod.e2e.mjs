@@ -16,6 +16,8 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 
 process.env.JWT_SECRET = 'e2e-secret';
+// this suite builds the Marketing team by hand: HR's Marketing department is not added to it (tests/e2e/marketing-timebox.e2e.mjs tests that)
+process.env.MARKETING_TEAM_FROM_HR = 'off';
 // NOTHING leaves this machine: every outbound service's key is blanked before the code under test loads the real .env.
 for (const k of ['NODEMAILER_EMAIL', 'NODEMAILER_PASS', 'SMTP_HOST', 'MSG91_AUTHKEY', 'SMS_PROVIDER', 'TEAMN_CHAT_KEY', 'ORS_API_KEY', 'GEMINI_API_KEY', 'CLOUDFLARE_API_TOKEN', 'HF_TOKEN', 'POLLEN_KEY', 'REVIEW_AUTO_SEND_FROM', 'TIMEBOX_API_KEY', 'TIMEBOX_API_URL', 'CLOUDINARY_URL', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET', 'META_ACCESS_TOKEN', 'META_APP_SECRET', 'META_AD_ACCOUNTS', 'META_IG_ACCOUNTS', 'DROPBOX_ACCESS_TOKEN', 'DROPBOX_REFRESH_TOKEN', 'DROPBOX_APP_KEY', 'DROPBOX_APP_SECRET']) {
   process.env[k] = '';

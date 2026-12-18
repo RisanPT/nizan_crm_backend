@@ -18,6 +18,7 @@ import {
 import { coerceChannel, manualCountsByDay, salesLeadsSaved } from './enquiryCountController.js';
 import { monthTargetLookup } from './salesTargetController.js';
 import { addDays, istDayKey, istStart, todayIst } from '../utils/istDate.js';
+import { bookingBucket, bookingCheck } from '../utils/salesBookingCheck.js';
 
 // ── Sales Dashboard (redesigned) — one server-side source for every figure ──
 //
@@ -38,6 +39,11 @@ import { addDays, istDayKey, istStart, todayIst } from '../utils/istDate.js';
 //    the enquiry count card (leads entered by sales staff, same days).
 //  • Target bar = Sales Targets' own figures for the month of `to`.
 //  • Sales / sales_executive users only ever see their own sales figures.
+//  • `check` splits every booking MADE in the window: counted, waiting (a
+//    request not confirmed yet), cancelled, and not counted (entered by a user
+//    out of sales totals) — so the figure can be checked against Monthly
+//    Bookings (by booking date), which shows them all. The list behind it:
+//    GET /api/dashboard/sales-overview/bookings.
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const lc = (v) => String(v ?? '').trim().toLowerCase();
@@ -286,6 +292,7 @@ export const getSalesOverview = async (req, res) => {
         conversionBasis: manualDays.length === days.length && enquiries > 0 ? 'enquiries' : 'leads',
       },
       previous: { leads: prevLeadCount, bookings: before.bookings, orderValue: before.orderValue },
+      check: bookingCheck(cur),
       alerts: {
         notSaved: manualDays.length ? Math.max(0, enquiries - savedOnManualDays) : 0,
         overdueFollowUps: overdue.length,
@@ -312,6 +319,50 @@ export const getSalesOverview = async (req, res) => {
       othersCredited: { bookings: others.length, orderValue: round2(others.reduce((s, b) => s + orderValue(b), 0)) },
       recentLeads,
       salespeople: selfScoped ? [] : team.map(({ id, name }) => ({ id, name })),
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// GET /api/dashboard/sales-overview/bookings?from&to&salesPersonId
+//
+// The bookings behind the dashboard's Bookings figure: every booking MADE in
+// the window (same territory and salesperson scope), each with its bucket
+// (counted / waiting / cancelled / not_counted), so a manager can see which
+// ones the figure takes and why the rest are left out.
+const CHECK_ROW_CAP = 1000;
+
+export const getSalesOverviewBookings = async (req, res) => {
+  if (denyNonDashboard(req, res)) return;
+  try {
+    const range = resolveRange(req.query);
+    const and = await bookingFilters(req);
+    const [rows, team] = await Promise.all([loadBookings(and, 'createdAt', range.from, range.to), salespeople()]);
+    await attachCredit(rows);
+    const nameOf = new Map(team.map((t) => [t.id, t.name]));
+    rows.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const list = rows.slice(0, CHECK_ROW_CAP).map((b) => ({
+      id: String(b._id),
+      bookingNumber: b.bookingNumber || '',
+      customerName: b.customerName || '',
+      service: b.bookingItems?.[0]?.service || b.service || '',
+      status: b.status || '',
+      bucket: bookingBucket(b.status, b.counts, b.workType),
+      workType: b.workType || 'client',
+      valueGiven: round2(Number(b.valueGiven) || 0),
+      bookedOn: istDayKey(b.createdAt),
+      eventOn: b.bookingDate ? istDayKey(b.bookingDate) : '',
+      orderValue: round2(orderValue(b)),
+      advance: round2(Number(b.advanceAmount) || 0),
+      salesperson: (b.creditId && nameOf.get(b.creditId)) || '',
+    }));
+    res.json({
+      range: { from: range.from, to: range.to },
+      basis: 'booked',
+      check: bookingCheck(rows),
+      bookings: list,
+      truncated: rows.length > list.length,
     });
   } catch (error) {
     res.status(500).json({ message: error.message });

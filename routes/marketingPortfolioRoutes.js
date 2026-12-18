@@ -20,6 +20,10 @@ import {
   listCelebrities, getCelebrity, createCelebrity, updateCelebrity, deleteCelebrity, addInteraction, removeInteraction,
   listVendors, getVendor, createVendor, updateVendor, deleteVendor,
 } from '../controllers/marketingContactsController.js';
+import { getEditSetup, listEdits, listShootEdits, makeShootEdits, updateEdit, startEdit, addEditVersion, reviewEdit } from '../controllers/shootEditController.js';
+import * as TA from '../controllers/talentController.js';
+import * as PA from '../controllers/portfolioAutomationController.js';
+import { getOutputs, setOutputPost } from '../controllers/shootPostingController.js';
 import { requestShootCost, saveShootCost } from '../controllers/shootCostController.js';
 
 // /api/marketing/portfolio — the Creative Portfolio (Shoot Planner, Production Calendar, Shoot Reports, and a booking's Content card).
@@ -65,6 +69,43 @@ router.delete('/celebrities/:id/interactions/:key', removeInteraction);
 router.route('/vendors').get(listVendors).post(createVendor);
 router.route('/vendors/:id').get(getVendor).put(updateVendor).delete(deleteVendor);
 router.route('/shoots/:id').get(getShoot).put(updateShoot).delete(deleteShoot);
+// the shoot's EDIT JOBS (each planned output: its editor, versions, review) and the Editing board (controllers/shootEditController.js)
+router.get('/edits/setup', getEditSetup);
+router.get('/edits', listEdits);
+router.get('/shoots/:id/edits', listShootEdits);
+router.post('/shoots/:id/edits/make', makeShootEdits);
+router.put('/edits/:id', updateEdit);
+router.post('/edits/:id/start', startEdit);
+router.post('/edits/:id/version', addEditVersion);
+router.put('/edits/:id/review', reviewEdit);
+// Portfolio automation (2026-12-17): a shoot's Dropbox folder, the Automation settings, shoot templates, suggested shoots
+router.post('/shoots/:id/dropbox/prepare', PA.prepareShootDropbox);
+router.post('/shoots/:id/dropbox/check', PA.checkShootDropbox);
+router.post('/shoots/:id/unsorted/assign', PA.assignUnsorted);
+router.delete('/shoots/:id/unsorted', PA.dismissUnsorted);
+router.post('/shoots/:id/template', PA.saveShootAsTemplate);
+router.route('/automation').get(PA.getAutomation).put(PA.saveAutomation);
+router.post('/automation/gather', PA.gatherVideos);
+router.post('/automation/make-folders', PA.makeMissingFolders);
+router.get('/automation/space', PA.getDropboxSpace);
+router.route('/templates').get(PA.listTemplates).post(PA.createTemplate);
+router.route('/templates/:id').put(PA.updateTemplate).delete(PA.archiveTemplate);
+router.get('/suggested-shoots', PA.getSuggestedShoots);
+// Ready to post → Shoot outputs: the approved outputs of shoots to post on Instagram (controllers/shootPostingController.js)
+router.get('/outputs', getOutputs);
+router.put('/outputs/:id/post', setOutputPost);
+// TALENT (Phase 4): who is in each shoot, releases, agreements, "see it first" + finals links, ratings (Phase 5: vendors too), tags
+router.route('/shoots/:id/talent').get(TA.getShootTalent).put(TA.saveShootTalent);
+router.post('/shoots/:id/talent/:key/release', TA.sendRelease);
+router.post('/shoots/:id/finals-link', TA.shootFinalsLink);
+router.get('/shoots/:id/to-rate', TA.shootToRate);
+router.post('/outputs/:id/watch-link', TA.outputWatchLink);
+router.get('/talent/brides', TA.listBrides);
+router.route('/talent/:id/agreements').get(TA.listAgreements).post(TA.createAgreement);
+router.put('/agreements/:id', TA.updateAgreement);
+router.post('/talent/:id/rate', TA.rateTalent);
+router.put('/talent/:id/tag', TA.tagTalent);
+router.post('/vendors/:id/rate', TA.rateVendor);
 // Cost & Approval: the shoot's other cost lines, and sending the cost to the Finance Head (who decides at /api/shoot-costs)
 router.put('/shoots/:id/cost', saveShootCost);
 router.post('/shoots/:id/cost/request', requestShootCost);

@@ -1,4 +1,5 @@
 import asyncHandler from 'express-async-handler';
+import { talentCostLines } from '../utils/talent.js';
 import mongoose from 'mongoose';
 import MarketingShoot from '../models/MarketingShoot.js';
 import MarketingVendor from '../models/MarketingVendor.js';
@@ -7,6 +8,8 @@ import { notify, notifyRoles, NOTIFICATION_TYPES } from '../utils/notify.js';
 import { isLeadership } from '../utils/leadership.js';
 import { checkCostDecision, cleanCostLines, costLineView, costView, money, planCostRequest, shootCostParts, syncPendingAsk } from '../utils/shootCost.js';
 import { VENDOR_TYPE_LABELS } from '../utils/marketingContacts.js';
+import { canManageCreative } from './marketingEodController.js';
+import { maySeeTalentPrivate } from '../services/talent.js';
 
 // A SHOOT'S COST AND THE FINANCE HEAD'S APPROVAL. The rules are in utils/shootCost.js.
 //
@@ -50,13 +53,18 @@ const pushHistory = (s, entry) => {
 export const saveShootCost = asyncHandler(async (req, res) => {
   const s = await loadShoot(res, req.params.id);
   if (s.status === 'cancelled') bad(res, 'The shoot is cancelled — bring it back before planning its cost.', 409);
-  const v = cleanCostLines(req.body?.costLines);
+  // the talent fees' lines are the Talent lines' (a line sent back with its talentKey is left out; the shoot's own stay)
+  // — and one sent back without it (the app's cost screen keeps only category, label and amount; its amount may be the blank a
+  // member was shown, audit TL-1) is known by its category and label
+  const talentLine = new Set((s.costLines ?? []).filter((l) => l.talentKey).map((l) => `${l.category}|${String(l.label ?? '').trim()}`));
+  const sent = Array.isArray(req.body?.costLines) ? req.body.costLines.filter((l) => !l?.talentKey && !l?.fromTalent && !talentLine.has(`${l?.category}|${String(l?.label ?? '').trim()}`)) : req.body?.costLines;
+  const v = cleanCostLines(sent);
   if (!v.ok) bad(res, v.message);
-  s.costLines = v.value;
+  s.costLines = talentCostLines(v.value, (s.talent ?? []).map((l) => (l.toObject ? l.toObject() : l)));
   const synced = syncPendingAsk(s);
   if (synced === 'withdrawn') pushHistory(s, { byName: req.user?.name ?? '', action: 'withdrawn', amount: 0 });
   await s.save();
-  res.json({ cost: costView(s.toObject()) });
+  res.json({ cost: costView(s.toObject(), { hideTalent: !maySeeTalentPrivate(req.user, canManageCreative) }) });
 });
 
 /** POST /api/marketing/portfolio/shoots/:id/cost/request — send the cost (or its change) to the Finance Head. */
@@ -86,7 +94,7 @@ export const requestShootCost = asyncHandler(async (req, res) => {
     createdBy: req.user?._id ?? null,
     excludeUserId: req.user?._id ?? null,
   });
-  res.json({ cost: costView(s.toObject()) });
+  res.json({ cost: costView(s.toObject(), { hideTalent: !maySeeTalentPrivate(req.user, canManageCreative) }) });
 });
 
 // ── Finance ──────────────────────────────────────────────────────────────────

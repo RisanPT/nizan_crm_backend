@@ -11,14 +11,23 @@ const avg = (xs) => (xs.length ? round1(xs.reduce((t, x) => t + x, 0) / xs.lengt
 // what a video can be in, once an artist sent it (removed = withdrawn by her / taken out: not counted)
 export const SCORED_STATES = ['published', 'submitted', 'returned', 'rejected'];
 
-/** When she first sent it: version 1's day (the history keeps each earlier file with its day, newest first), else the one now. */
+/**
+ * The earlier files an ARTIST sent (newest first). A file the Creative Director added herself, later sent back for an artist to redo,
+ * is not hers: not a version she needed, its send-back not hers, its day not her hand-in (2026-12-17).
+ */
+export const artistVersions = (it) => (it?.versions ?? []).filter((v) => v?.byArtist !== false);
+
+/** How many versions of hers it took (the history keeps only the last few files: counted from `version`, less the CD's own files). */
+export const herVersions = (it) => Math.max(1, (it?.version ?? 1) - ((it?.versions ?? []).length - artistVersions(it).length));
+
+/** When she first sent it: her first file's day (the history keeps each earlier file with its day, newest first), else the one now. */
 export const firstSentAt = (it) => {
-  const vs = it?.versions ?? [];
+  const vs = artistVersions(it);
   return (vs.length ? vs[vs.length - 1]?.at : null) ?? it?.submittedAt ?? null;
 };
 
-/** Was it ever sent back (now, or before one of its new versions)? */
-export const everSentBack = (it) => !!it?.sentBack || (it?.versions ?? []).some((v) => !!v?.sentBack);
+/** Was a file of hers ever sent back (now, or before one of her new versions)? */
+export const everSentBack = (it) => !!it?.sentBack || artistVersions(it).some((v) => !!v?.sentBack);
 
 /** Whole days from [fromDay] to [toDay] (YYYY-MM-DD). */
 export const daysBetween = (fromDay, toDay) => Math.round((Date.parse(`${toDay}T00:00:00Z`) - Date.parse(`${fromDay}T00:00:00Z`)) / 86400000);
@@ -34,8 +43,8 @@ export const videoFacts = (it) => {
     sentBack,
     // the Creative Director has said something: approved, sent back, or rejected for training
     decided: approved || sentBack || it?.status === 'rejected',
-    firstTime: approved && !sentBack && (it?.version ?? 1) === 1,
-    versions: it?.version ?? 1,
+    firstTime: approved && !sentBack && herVersions(it) === 1,
+    versions: herVersions(it),
     handInDays: /^\d{4}-\d{2}-\d{2}$/.test(workDay) && sent ? Math.max(0, daysBetween(workDay, istDayKey(sent))) : null,
     waiting: it?.status === 'submitted',
     withArtist: it?.status === 'returned',

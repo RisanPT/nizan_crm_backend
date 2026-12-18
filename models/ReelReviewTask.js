@@ -2,7 +2,9 @@ import mongoose from 'mongoose';
 
 // One reel given to one reviewer of the panel (services/reelReview.js) — and, once done, their review. A reviewer is asked about a reel
 // once, ever (unique). They see the reel and the parts on it, never who did them; the review keeps whose part each star was for
-// (review.parts[].employeeId) and every person credited then (review.artistIds), so it stays right if the credits change later.
+// (review.parts[].employeeId), every person credited then (review.artistIds) and the credits it was given against (review.credits —
+// an edit keeps them; 2026-12-17), so it stays right if the credits change later. round / version: the reel's round of review and file
+// it was given for — the averages take each reel's latest round only (2026-12-17).
 const reelReviewTaskSchema = new mongoose.Schema(
   {
     itemId: { type: mongoose.Schema.Types.ObjectId, ref: 'PortfolioItem', required: true },
@@ -11,6 +13,8 @@ const reelReviewTaskSchema = new mongoose.Schema(
     reviewerName: { type: String, default: '' },
     reviewerDept: { type: String, default: '' },
     round: { type: Number, default: 1 },
+    // the file's version it was given for (models/PortfolioItem.js version); null = given before it was kept
+    version: { type: Number, default: null },
     // auto: a new video, sent by itself; manual: sent by the Creative Director / a head; reassign: in place of one who did not
     source: { type: String, enum: ['auto', 'manual', 'reassign'], default: 'auto' },
     assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
@@ -35,6 +39,16 @@ const reelReviewTaskSchema = new mongoose.Schema(
           default: [],
         },
         artistIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Employee' }], default: [] },
+        credits: {
+          type: [
+            {
+              _id: false,
+              employeeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee' },
+              part: { type: String, enum: ['makeup', 'hair', 'draping', ''], default: '' },
+            },
+          ],
+          default: undefined,
+        },
         comment: { type: String, default: '', maxlength: 1000 },
         at: { type: Date },
         editedAt: { type: Date, default: null },

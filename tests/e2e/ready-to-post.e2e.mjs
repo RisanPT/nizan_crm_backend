@@ -218,6 +218,24 @@ await check('undo: back to the list, and the Instagram post comes back into the 
   assert.equal((await call('PUT', `/artist-portfolio/manage/items/${V3}/post`, mkt, { action: 'undo' })).body.post, null);
 });
 
+console.log('Sent back after posting (2026-12-17)');
+await check('a posted video sent back leaves Posted and lets go of its Instagram post; put back, both return', async () => {
+  const sb = await call('PUT', `/artist-portfolio/manage/items/${V2}/review`, cd, { action: 'send_back', kind: 'reedit', reasons: ['audio'], note: 'Music too loud at the start', version: 1 });
+  assert.equal(sb.status, 200, JSON.stringify(sb.body));
+  const p = await call('GET', '/artist-portfolio/manage/ready?state=posted', mkt);
+  assert.ok(!ids(p).includes(V2), 'not in Posted while it is with the artist');
+  assert.equal(p.body.counts.posted, 0);
+  const ig = await Content.findOne({ permalink: 'https://www.instagram.com/reel/FATHIMA22/' }).lean();
+  assert.equal(ig.dropboxItemId, null, 'the Instagram post is its own again (in the gallery)');
+  assert.equal((await call('PUT', `/artist-portfolio/manage/items/${V2}/post`, mkt, { action: 'undo' })).status, 409, 'not in the gallery now: nothing to mark');
+  await linkPostedQuietly('the test');
+  assert.equal((await Content.findById(ig._id).lean()).dropboxItemId, null, 'the sync does not tie it back while it is out');
+  const pb = await call('PUT', `/artist-portfolio/manage/items/${V2}/review`, cd, { action: 'put_back' });
+  assert.equal(pb.status, 200, JSON.stringify(pb.body));
+  assert.ok(ids(await call('GET', '/artist-portfolio/manage/ready?state=posted', mkt)).includes(V2), 'back in Posted');
+  assert.equal(String((await Content.findById(ig._id).lean()).dropboxItemId), V2, 'tied again');
+});
+
 console.log('The scorecard');
 // videos artists SENT (submittedBy) for December works: Nihala — one approved the first time (2 days), one approved at v2 (4 days);
 // Fida — one sent back (with her), one waiting; the CD's own additions never count

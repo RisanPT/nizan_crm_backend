@@ -60,17 +60,34 @@ export const trainingView = (t) => ({
   approvedAt: t.approvedAt ?? null,
 });
 
+/** Of [list]: the running one (the soonest), else the latest finished one; null when none. */
+const pickTraining = (list) => {
+  const open = list.filter((t) => OPEN.includes(t.status)).sort((a, b) => ms(a.date) - ms(b.date))[0];
+  if (open) return open;
+  return list.filter((t) => t.status === FINISHED).sort((a, b) => ms(b.approvedAt ?? b.date) - ms(a.approvedAt ?? a.date))[0] ?? null;
+};
+
 /**
- * Her training given for a rejection at [at]: of the trainings ASSIGNED on or after it, the running one (the soonest), else the
- * latest finished one; null when none — a training assigned before the rejection does not count for it.
+ * Someone on a rejected work the viewer may not manage (a department head, and an artist of another department on that work): her name
+ * and her part on it — not her code, department, phone, photo or joining day (2026-12-17). [limited] tells the screen (no Details, no
+ * Assign: the server refuses both for her).
  */
-export const trainingSince = (trainings, at) => {
+export const nameOnly = (p) => ({ id: p.id, name: p.name ?? '', artistRole: p.artistRole ?? '', roleLabel: roleLabelOf(p.artistRole), limited: true });
+
+/**
+ * Her training given for the rejection of [itemId] at [at]: one assigned FROM that photo / video (its portfolioItemId), whenever it was
+ * assigned; else, of the trainings ASSIGNED on or after the rejection, the running one (the soonest), else the latest finished one;
+ * null when none — a training assigned before the rejection does not count for it.
+ * 2026-12-17: the one assigned from it counts whatever its date — editing the reasons moved the rejection's moment past it, and the
+ * photo / video showed "no training" again.
+ */
+export const trainingSince = (trainings, at, itemId = '') => {
+  const all = trainings ?? [];
+  const linked = itemId ? all.filter((t) => idOf(t.portfolioItemId) === String(itemId)) : [];
+  if (linked.length) return pickTraining(linked);
   const t0 = ms(at);
   if (!Number.isFinite(t0)) return null;
-  const since = (trainings ?? []).filter((t) => ms(t.createdAt) >= t0);
-  const open = since.filter((t) => OPEN.includes(t.status)).sort((a, b) => ms(a.date) - ms(b.date))[0];
-  if (open) return open;
-  return since.filter((t) => t.status === FINISHED).sort((a, b) => ms(b.approvedAt ?? b.date) - ms(a.approvedAt ?? a.date))[0] ?? null;
+  return pickTraining(all.filter((t) => ms(t.createdAt) >= t0));
 };
 
 /** 'none' (no training since) | 'open' (one running) | 'done' (finished one). */
@@ -155,7 +172,7 @@ export const artistTrainingList = ({ items, peopleBy, trainingsBy, view, filter 
     const at = it.rejection?.at ?? null;
     const people = (it.artistIds ?? []).map(idOf).filter(Boolean).map((id) => {
       const p = peopleBy.get(id) ?? { id, name: '', artistRole: '' };
-      const t = trainingSince(trainingsBy.get(id) ?? [], at);
+      const t = trainingSince(trainingsBy.get(id) ?? [], at, idOf(it));
       return { ...p, roleLabel: roleLabelOf(p.artistRole), training: t ? trainingView(t) : null, trainingState: trainingState(t) };
     });
     return { it, at, people, untrained: people.some((p) => p.trainingState === 'none') };

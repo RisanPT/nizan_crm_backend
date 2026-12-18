@@ -79,8 +79,8 @@ test('cost: ad spend, offline & events (also an old "Flyers" channel), approved 
     { shootDate: '2026-11-30', status: 'completed', brand: 'main', approvedCost: 5000 }, // outside
   ];
   const range = { from: '2026-12-01', to: '2026-12-07', brand: 'all' };
-  assert.deepEqual(marketingCosts({ metrics, campaignsById, shoots, range }), { adSpend: 1000, offlineEvents: 5700, shoots: 20000, total: 26700, shootsAwaiting: 4000 });
-  assert.deepEqual(marketingCosts({ metrics, campaignsById, shoots, range: { ...range, brand: 'main' } }), { adSpend: 0, offlineEvents: 700, shoots: 0, total: 700, shootsAwaiting: 4000 });
+  assert.deepEqual(marketingCosts({ metrics, campaignsById, shoots, range }), { adSpend: 1000, offlineEvents: 5700, shoots: 20000, freeWorks: 0, total: 26700, shootsAwaiting: 4000, freeWorksCount: 0, valueGiven: 0 });
+  assert.deepEqual(marketingCosts({ metrics, campaignsById, shoots, range: { ...range, brand: 'main' } }), { adSpend: 0, offlineEvents: 700, shoots: 0, freeWorks: 0, total: 700, shootsAwaiting: 4000, freeWorksCount: 0, valueGiven: 0 });
   assert.equal(returnOf(53400, 26700), 2);
   assert.equal(roiPctOf(53400, 26700), 100);
   assert.equal(returnOf(5000, 0), null, 'no cost: no return');
@@ -117,7 +117,7 @@ test('the report: headline with the period before, every source (marketing part 
   const shoots = [{ shootDate: '2026-12-02', status: 'completed', brand: 'kerala', approvedCost: 8000 }];
   const r = revenueReport({ bookings, leads, campaigns, metrics, shoots, gst: GST, range: { from: '2026-12-01', to: '2026-12-07', brand: 'all' } });
   assert.deepEqual(r.previous, { from: '2026-11-24', to: '2026-11-30' });
-  assert.deepEqual(r.costs, { adSpend: 6000, offlineEvents: 6000, shoots: 8000, total: 20000, shootsAwaiting: 0 });
+  assert.deepEqual(r.costs, { adSpend: 6000, offlineEvents: 6000, shoots: 8000, freeWorks: 0, total: 20000, shootsAwaiting: 0, freeWorksCount: 0, valueGiven: 0 });
   assert.equal(r.kpis.revenue.now, 40000);
   assert.equal(r.kpis.revenue.before, 10000);
   assert.equal(r.kpis.revenue.change, 300);

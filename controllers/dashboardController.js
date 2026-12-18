@@ -156,7 +156,7 @@ export const salespeople = async () =>
 const BOOKING_FIELDS =
   'bookingNumber customerName service bookingItems.service totalPrice discountAmount advanceAmount ' +
   'collectedAmount bookingDate createdAt status leadId salesPersonId createdBy pincode address ' +
-  'district region districtId regionId serviceEnd';
+  'district region districtId regionId serviceEnd workType valueGiven';
 
 /// Bookings matching [and] + date window, with the package family and the
 /// sales-count flag attached.

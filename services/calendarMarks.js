@@ -6,6 +6,7 @@ import MarketingShoot from '../models/MarketingShoot.js';
 import Trial from '../models/Trial.js';
 import User from '../models/User.js';
 import { workDaysOf } from '../utils/crmRegisters.js';
+import { SHOOT_WORK_TYPES } from '../utils/shootWork.js';
 import { addDays, istDayKey, istEnd, istStart } from '../utils/istDate.js';
 import { BRIDE_TEAM_FIELDS, loadBrideTeams } from './brideRecord.js';
 
@@ -46,24 +47,108 @@ const daysFrom = (from, to) => {
 };
 
 // ── shoots ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-const shootView = (s) => ({
-  id: idOf(s),
-  type: 'shoot',
-  date: s.shootDate,
-  title: s.title ?? '',
-  shootType: s.shootType ?? '',
-  status: s.status ?? '',
-  time: [s.startTime, s.endTime].filter(Boolean).join(' – '),
-  place: s.location ?? '',
-  crew: (s.crew ?? []).map((c) => ({ employeeId: idOf(c.employeeId), name: String(c.name ?? '').trim(), role: String(c.role ?? '').trim() })).filter((c) => c.name || c.employeeId),
-});
+// A MARKETING SHOOT is on the calendar once — as its SHOOT (user 2026-12-18: "when add marketing shoot … that reflect the shoot
+// calendar"). Its makeup booking (services/shootMakeup.js) is not a separate work there (the app leaves it out of the works): the shoot
+// carries it — the makeup time, packages, the artists the Artist Head gave it (they are on the shoot's crew, so an artist's own calendar
+// and the staff filter find it) and whether it still needs artists. An INFLUENCER COLLABORATION is a booking that leads its plan: it is
+// on the calendar as its work (the violet pill), and its plan's SHOOT mark goes (withoutBookedShoots).
+const DEAD = ['cancelled', 'canceled', 'rejected', 'lost', 'Cancelled', 'Rejected'];
+const MAKEUP_FIELDS = 'bookingNumber service status serviceStart serviceEnd assignedStaff bookingItems.service bookingItems.startTime bookingItems.endTime bookingItems.assignedStaff';
+const hhmmIst = (d) => (d ? new Date(new Date(d).getTime() + 5.5 * 3600e3).toISOString().slice(11, 16) : '');
+const staffOfWork = (b) => [...(b?.assignedStaff ?? []), ...(b?.bookingItems ?? []).flatMap((it) => it?.assignedStaff ?? [])];
+
+/** A shoot's makeup booking as the calendar shows it → { bookingId, bookingNumber, time, service, artists, needsArtists } */
+const makeupOf = (b) => {
+  const item = (b.bookingItems ?? [])[0] ?? {};
+  const start = item.startTime || hhmmIst(b.serviceStart);
+  const end = item.endTime || hhmmIst(b.serviceEnd);
+  const seen = new Set();
+  const artists = staffOfWork(b)
+    .filter((x) => x?.employeeId && !seen.has(idOf(x.employeeId)) && seen.add(idOf(x.employeeId)))
+    .map((x) => ({ employeeId: idOf(x.employeeId), name: String(x.artistName ?? x.name ?? '').trim(), role: x.roleType === 'lead' ? 'Makeup artist' : 'Makeup assistant' }));
+  const service = [...new Set((b.bookingItems ?? []).map((i) => i.service).filter(Boolean))].join(' + ') || b.service || '';
+  return { bookingId: idOf(b), bookingNumber: b.bookingNumber ?? '', time: [start, end].filter(Boolean).join(' – '), service, artists, needsArtists: !artists.length };
+};
+
+const shootView = (s, makeup = null) => {
+  // the makeup booking's artists, as it has them now (the shoot's own copy of them follows when it is next opened)
+  const own = (s.crew ?? []).filter((c) => !(makeup && c.fromWork));
+  const crew = [...own, ...(makeup?.artists ?? [])]
+    .map((c) => ({ employeeId: idOf(c.employeeId), name: String(c.name ?? '').trim(), role: String(c.role ?? '').trim() }))
+    .filter((c) => c.name || c.employeeId)
+    .filter((c, i, all) => !c.employeeId || all.findIndex((x) => x.employeeId === c.employeeId) === i);
+  return {
+    id: idOf(s),
+    type: 'shoot',
+    date: s.shootDate,
+    title: [s.code, s.title].filter(Boolean).join(' · ') || s.title || '',
+    shootType: s.shootType ?? '',
+    status: s.status ?? '',
+    time: [s.startTime, s.endTime].filter(Boolean).join(' – '),
+    place: s.location ?? '',
+    crew,
+    makeup: makeup ? { bookingId: makeup.bookingId, bookingNumber: makeup.bookingNumber, time: makeup.time, service: makeup.service, needsArtists: makeup.needsArtists } : null,
+  };
+};
+
+/** The live makeup bookings (Marketing shoots) of [shoots] → Map(shoot id → makeup) */
+const makeupsOf = async (shoots) => {
+  const ids = [...new Set(shoots.map((s) => idOf(s.bookingId)).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const works = await Booking.find({ _id: { $in: ids }, workType: 'marketing_shoot', status: { $nin: DEAD } }).select(`${MAKEUP_FIELDS} shootId`).lean();
+  const byBooking = new Map(works.map((b) => [idOf(b), b]));
+  const out = new Map();
+  for (const s of shoots) {
+    const b = byBooking.get(idOf(s.bookingId));
+    if (b && (!b.shootId || idOf(b.shootId) === idOf(s))) out.set(idOf(s), makeupOf(b));
+  }
+  return out;
+};
+
+/** The Marketing shoots in [days] whose makeup booking has [oid] on it → their ids (an artist's own calendar, her leave's clashes). */
+const shootsByMakeupArtist = async (oid, days, from, to) =>
+  (
+    await Booking.find({
+      workType: 'marketing_shoot',
+      shootId: { $ne: null },
+      status: { $nin: DEAD },
+      $and: [
+        { $or: [{ 'assignedStaff.employeeId': oid }, { 'bookingItems.assignedStaff.employeeId': oid }] },
+        { $or: [{ selectedDates: { $in: days } }, { 'bookingItems.selectedDates': { $in: days } }, { serviceStart: { $gte: istStart(from), $lte: istEnd(to) } }] },
+      ],
+    })
+      .select('shootId')
+      .lean()
+  ).map((b) => b.shootId);
 
 export const shootsIn = async (from, to, viewer) => {
   const q = { shootDate: { $gte: from, $lte: to }, status: { $ne: 'cancelled' } };
-  if (viewer.own) q['crew.employeeId'] = mongoose.isValidObjectId(viewer.employeeId) ? new mongoose.Types.ObjectId(viewer.employeeId) : null;
-  const rows = await MarketingShoot.find(q).select('title shootType status shootDate startTime endTime location crew').sort({ shootDate: 1 }).lean();
-  return rows.map(shootView);
+  if (viewer.own) {
+    const oid = mongoose.isValidObjectId(viewer.employeeId) ? new mongoose.Types.ObjectId(viewer.employeeId) : null;
+    // the shoots she is on: on the crew, or on its makeup booking
+    q.$or = [{ 'crew.employeeId': oid }, ...(oid ? [{ _id: { $in: await shootsByMakeupArtist(oid, daysFrom(from, to), from, to) } }] : [])];
+  }
+  const rows = await MarketingShoot.find(q).select('code title shootType status shootDate startTime endTime location crew bookingId').sort({ shootDate: 1 }).lean();
+  const shown = await withoutBookedShoots(rows);
+  const makeups = await makeupsOf(shown);
+  return shown.map((s) => shootView(s, makeups.get(idOf(s)) ?? null));
 };
+
+/**
+ * An influencer collaboration (a booking sales make, which its plan follows) is on the calendar once — as its work (the violet pill,
+ * services/shootWork.js): its plan's own "SHOOT" mark goes. A Marketing shoot keeps its mark (its makeup booking is shown as the shoot);
+ * a plan with no work, or covering a client's work (a bride's shoot during her paid work), keeps its mark.
+ */
+export const withoutBookedShoots = async (shoots) => {
+  const ids = [...new Set(shoots.map((s) => (s.bookingId ? String(s.bookingId) : '')).filter(Boolean))];
+  if (!ids.length) return shoots;
+  const leading = SHOOT_WORK_TYPES.filter((t) => t !== 'marketing_shoot');
+  const booked = new Set((await Booking.find({ _id: { $in: ids }, workType: { $in: leading }, status: { $nin: DEAD } }).select('_id').lean()).map((b) => String(b._id)));
+  return shoots.filter((s) => !(s.bookingId && booked.has(String(s.bookingId))));
+};
+
+/** A Marketing shoot's makeup booking — shown on the calendar as its shoot, not as a work of its own. */
+export const isShootMakeupWork = (b) => lc(b?.workType) === 'marketing_shoot' && !!b?.shootId;
 
 // ── approved leave ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 // Only ARTISTS' leave goes on the calendar (user 2026-12-14: "only show the artist leave, no need in the admin staffs"): an artist or an
@@ -118,7 +203,7 @@ export const leaveIn = async (from, to, viewer) => {
 
 // ── works and their teams ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 const NOT_WORK = new Set(['cancelled', 'canceled', 'rejected', 'lost', 'draft', 'pending']);
-const WORK_FIELDS = `bookingNumber customerName status serviceStart serviceEnd bookingDate selectedDates bookingItems.selectedDates bookingItems.service bookingItems.startTime bookingItems.endTime service address ${BRIDE_TEAM_FIELDS}`;
+const WORK_FIELDS = `bookingNumber customerName workType shootId status serviceStart serviceEnd bookingDate selectedDates bookingItems.selectedDates bookingItems.service bookingItems.startTime bookingItems.endTime service address ${BRIDE_TEAM_FIELDS}`;
 
 /** The bookings worked on a day in [from, to] (not cancelled, rejected or still a request). */
 export const worksIn = async (from, to) => {
@@ -169,15 +254,23 @@ export const leaveClashes = async (leaveId) => {
             { $or: [{ selectedDates: { $in: days } }, { 'bookingItems.selectedDates': { $in: days } }, { serviceStart: { $gte: istStart(from), $lte: istEnd(to) } }] },
           ],
         })
-          .select('bookingNumber customerName status serviceStart bookingDate selectedDates bookingItems.selectedDates bookingItems.assignedStaff assignedStaff')
+          .select('bookingNumber customerName status serviceStart bookingDate selectedDates bookingItems.selectedDates bookingItems.assignedStaff assignedStaff workType shootId')
           .lean()
       : [],
     oid ? Trial.find({ 'assignedStaff.employeeId': oid, trialDate: { $gte: from, $lte: `${to}\uffff` } }).select('trialNumber clientName trialDate status startTime').lean() : [],
-    oid ? MarketingShoot.find({ 'crew.employeeId': oid, shootDate: { $gte: from, $lte: to }, status: { $ne: 'cancelled' } }).select('title shootType shootDate').lean() : [],
+    oid
+      ? shootsByMakeupArtist(oid, days, from, to).then((viaMakeup) =>
+          MarketingShoot.find({ $or: [{ 'crew.employeeId': oid }, { _id: { $in: viaMakeup } }], shootDate: { $gte: from, $lte: to }, status: { $ne: 'cancelled' } })
+            .select('code title shootType shootDate bookingId')
+            .lean()
+            .then(withoutBookedShoots),
+        )
+      : [],
   ]);
   const works = [];
   for (const b of bookings) {
     if (NOT_WORK.has(lc(b.status)) || lc(b.status) === 'postponed') continue;
+    if (isShootMakeupWork(b)) continue; // a Marketing shoot's makeup: listed as its shoot
     // only the days she is on: the whole booking's team works every day; a package's team its own days
     const mine = new Set();
     if ((b.assignedStaff ?? []).some((s) => idOf(s?.employeeId) === empId)) for (const d of workDaysOf(b)) mine.add(d);
@@ -193,6 +286,6 @@ export const leaveClashes = async (leaveId) => {
     trials: trials
       .filter((t) => !['cancelled'].includes(lc(t.status)))
       .map((t) => ({ day: String(t.trialDate ?? '').slice(0, 10), trialId: idOf(t), trialNumber: t.trialNumber ?? '', client: t.clientName ?? '', time: t.startTime ?? '' })),
-    shoots: shoots.map((s) => ({ day: s.shootDate, shootId: idOf(s), title: s.title ?? '', shootType: s.shootType ?? '' })),
+    shoots: shoots.map((s) => ({ day: s.shootDate, shootId: idOf(s), title: [s.code, s.title].filter(Boolean).join(' · ') || s.title || '', shootType: s.shootType ?? '' })),
   };
 };

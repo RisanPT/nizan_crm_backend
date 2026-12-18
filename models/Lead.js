@@ -133,6 +133,8 @@ const leadSchema = mongoose.Schema(
       ref: 'Booking',
       default: null,
     },
+    // the Talent-list person (celebrity / influencer / model) this lead came through — their Results (Portfolio → Talent, 2026-12-17)
+    talentId: { type: mongoose.Schema.Types.ObjectId, ref: 'MarketingCelebrity', default: null },
     // Geography copied from the booking on conversion, so lead reporting can
     // be sliced by district / region / pincode using confirmed address data.
     address: { type: String, default: '' },

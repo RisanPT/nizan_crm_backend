@@ -10,6 +10,7 @@ import { toDateStr, canViewTeam, canManageCreative, isCreativeDirector } from '.
 import { isDay } from '../utils/marketingActivityInput.js';
 import * as T from '../utils/marketingTeamStats.js';
 import * as C from '../utils/creativeDashboard.js';
+import { jobsOfTasks, jobView } from '../services/taskJobs.js';
 
 // The Creative Director dashboard — GET /api/creative/overview?from&to&brand (this week, all brands by default).
 // Read by the Creative Director (User.creativeDirector), Marketing managers and admins, and leadership (read-only through the CEO guard).
@@ -85,6 +86,9 @@ export const getOverview = asyncHandler(async (req, res) => {
   const names = new Map(members.map((m) => [idOf(m), m.name]));
 
   const pending = C.approvals({ assets, posts: inReviewPosts, shootTitles }, range);
+  // a task made for an edit job or a work's footage moves with that work, so the dashboard offers no status menu for it
+  const taskRows = C.openTasks(tasks, names, range);
+  const jobs = await jobsOfTasks(taskRows.items.map((t) => t.id));
   const data = { shoots, items, assets };
   res.json({
     from: range.from,
@@ -98,7 +102,7 @@ export const getOverview = asyncHandler(async (req, res) => {
     calendar: { from: week.from, to: week.to, days: C.calendarWeek(items, week, range.brand) },
     performance: C.performance(items, range),
     top: C.topContent(items, range),
-    tasks: C.openTasks(tasks, names, range),
+    tasks: { ...taskRows, items: taskRows.items.map((t) => ({ ...t, job: jobView(jobs.get(String(t.id)) ?? null) })) },
     approvals: pending,
     month: C.monthOverview(data, monthDay, range.brand),
   });

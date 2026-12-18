@@ -119,9 +119,9 @@ export const courseOutline = (c) =>
 
 /**
  * One training as My Training shows it. [work] is the rejected photo / video it answers — only when [canSeeWork] (the trainee was on
- * that work; anyone else is not shown someone else's rejected work).
+ * that work; anyone else is not shown someone else's rejected work). [asTrainer]: one she gives — its note without whose work it was.
  */
-export const myTrainingView = (row, { course = null, work = null, today = '' } = {}) => {
+export const myTrainingView = (row, { course = null, work = null, today = '', asTrainer = false } = {}) => {
   const day = dayOfDate(row.date);
   const status = STATUS_LABELS[row.status] ? row.status : 'assigned';
   return {
@@ -139,7 +139,8 @@ export const myTrainingView = (row, { course = null, work = null, today = '' } =
     trainerName: row.trainerName ?? '',
     traineeId: idOf(row.traineeId),
     traineeName: row.traineeName ?? '',
-    notes: row.notes ?? '',
+    // the trainer is not told whose work was rejected (2026-12-17)
+    notes: asTrainer ? trainerNote(row.notes) : row.notes ?? '',
     photos: (row.photos ?? []).map((p) => p?.url).filter(Boolean),
     approvedDay: dayOfDate(row.approvedAt),
     approvedByName: row.approvedByName ?? '',
@@ -172,6 +173,47 @@ export const ORIENTATION_LIMIT = 5;
 
 /** Is [employeeId] the trainer of [row]? A trainer runs her session but never approves it (or sends it back) — HR or a head does. */
 export const isOwnSession = (row, employeeId) => !!employeeId && idOf(row?.trainerId) === String(employeeId);
+
+/** Is [employeeId] the trainee of [row]? Nobody approves (or sends back) her own training — not even HR or a head (2026-12-17). */
+export const isOwnTraining = (row, employeeId) => !!employeeId && idOf(row?.traineeId) === String(employeeId);
+
+/** The answer when a training moved on since the caller looked at it (a stale button, a double tap — 2026-12-17). */
+export const TRAINING_CHANGED = 'This training changed — look again.';
+
+/**
+ * Result photos change only while the training runs (2026-12-17: not after it was sent for approval — HR / the Artist Head would
+ * approve photos they never saw). → why not, '' when they may.
+ */
+export const photosLocked = (status) =>
+  status === 'in_training'
+    ? ''
+    : status === 'assigned'
+      ? 'Start the training first, then add its result photos'
+      : status === 'submitted'
+        ? 'This training was sent for approval — its photos can’t change now. HR or the Artist Head can send it back to redo.'
+        : 'This training is approved — its photos can’t change now';
+
+const OLD_WORK_NOTE = /^For the rejected (video|photo) of /;
+
+/**
+ * A training's note as its TRAINER reads it (2026-12-17): never whose work was rejected. The assign dialog used to write "For the
+ * rejected video of <bride> (#BK): <reasons>" — the trainer (a fellow artist) is shown only "For a rejected video: <reasons>".
+ */
+export const trainerNote = (notes) => {
+  const s = String(notes ?? '');
+  const m = OLD_WORK_NOTE.exec(s);
+  if (!m) return s;
+  const i = s.indexOf(': ', m[0].length);
+  return `For a rejected ${m[1]}${i < 0 ? '' : `: ${s.slice(i + 2)}`}`;
+};
+
+/** A training row as its trainer (not the trainee, not HR / a head over the trainee) gets it: no rejected work, the note without whose. */
+export const rowForTrainer = (row) => {
+  const r = typeof row?.toObject === 'function' ? row.toObject() : { ...row };
+  delete r.portfolioItemId;
+  r.notes = trainerNote(r.notes);
+  return r;
+};
 
 /**
  * HR's notice when a trainer submits a session (with its result photos) for approval → { title, body }. [byName] is who submitted it.

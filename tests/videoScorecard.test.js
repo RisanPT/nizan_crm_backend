@@ -76,3 +76,22 @@ test('the ones needing a look come first', () => {
   ];
   assert.deepEqual([...rows].sort(needsLookFirst).map((r) => r.name), ['Weak but slow', 'Weak', 'Good', 'Nothing decided']);
 });
+
+test('a video the Creative Director added herself, sent back and redone by the artist: only the artist\'s own files count (2026-12-17)', () => {
+  const at = (d) => new Date(`${d}T10:00:00Z`);
+  const it = {
+    artistIds: ['a1'],
+    status: 'published',
+    approvedAt: at('2026-12-12'),
+    version: 2,
+    submittedAt: at('2026-12-11'),
+    workDay: '2026-12-01',
+    versions: [{ version: 1, at: at('2026-12-01'), byArtist: false, sentBack: { note: 'Re-edit the CD cut' } }],
+  };
+  const f = videoFacts(it);
+  assert.deepEqual([f.sentBack, f.firstTime, f.versions, f.handInDays], [false, true, 1, 10]);
+  // her own v1 sent back still counts against her
+  const hers = { ...it, version: 3, versions: [{ version: 2, at: at('2026-12-08'), sentBack: { note: 'x' } }, ...it.versions] };
+  const g = videoFacts(hers);
+  assert.deepEqual([g.sentBack, g.firstTime, g.versions, g.handInDays], [true, false, 2, 7]);
+});

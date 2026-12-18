@@ -30,7 +30,7 @@ import { myWorks, headerOf, rawFilesOf, workLabels, clientReviewsFilter, dayRang
 import { creditQuietly, captionFilter } from '../services/postCredit.js';
 import { aggregatePortfolioPosts, countPortfolioPosts, findPortfolioPost, findPortfolioPosts } from '../services/portfolioPosts.js';
 import { canEnterCreative } from './contentController.js';
-import { panelReviewsOf } from '../services/reelReview.js';
+import { cancelReelTasks, panelReviewsOf } from '../services/reelReview.js';
 import { syncWorkFolder, footageRecordFor } from './workFootageController.js';
 import { dropboxEnabled, dropboxRoot, DropboxProblem, ensureFolder, listFolder, uploadFile } from '../services/dropbox.js';
 import { footageFolderPath } from '../utils/workFootage.js';
@@ -194,7 +194,19 @@ export const resubmitMyWork = asyncHandler(async (req, res) => {
   const booking = await myBooking(req, res, me);
   const current = await PortfolioRejection.findOne({ bookingId: booking._id, artistId: oid(me) }).lean();
   // new files in the work's Dropbox folder (her photos sync it) or a link handed in since it was rejected
-  const changedSince = !!current?.rejectedAt && !!(await WorkFootage.exists({ bookingId: booking._id, updatedAt: { $gt: current.rejectedAt } }));
+  // …on HER days of it: a file that was not there when it was rejected, or a link she handed in since — not any change by anyone, as a
+  // folder sync (2026-12-17). A file's own date is no guide: a photo dropped into Dropbox keeps its camera date.
+  const since = current?.rejectedAt ?? null;
+  let changedSince = false;
+  if (since && Array.isArray(current.filesAtReject)) {
+    const before = new Set(current.filesAtReject);
+    const recs = await WorkFootage.find({ bookingId: booking._id, day: { $in: myWorkDays(booking, me, { today: todayIst() }) } }).select('files links').lean();
+    changedSince = recs.some(
+      (r) => (r.files ?? []).some((f) => f?.name && !before.has(f.name)) || (r.links ?? []).some((l) => idOf(l.addedBy) === idOf(req.user._id) && l.addedAt && new Date(l.addedAt) > since),
+    );
+  } else if (since) {
+    changedSince = !!(await WorkFootage.exists({ bookingId: booking._id, updatedAt: { $gt: since } }));
+  }
   const refusal = resubmitRefusal({ current, changedSince, note: req.body?.note ?? '' });
   if (refusal) bad(res, refusal.message, refusal.status);
   const note = String(req.body?.note ?? '').trim();
@@ -210,7 +222,9 @@ export const resubmitMyWork = asyncHandler(async (req, res) => {
   if (!saved) bad(res, 'This work changed meanwhile — open it again.', 409);
   try {
     // the one who rejected it, and the Artist Heads
-    const heads = (await getUserIdsByRoles(['artist_head'])).map(String);
+    // the Artist Heads — by role, or a login marked as one (2026-12-17: those were left out)
+    const flagged = (await User.find({ artistHead: true, active: { $ne: false } }).select('_id').lean()).map((u) => String(u._id));
+    const heads = [...(await getUserIdsByRoles(['artist_head'])).map(String), ...flagged];
     await notify({
       recipients: [...new Set([...(saved.rejectedBy ? [String(saved.rejectedBy)] : []), ...heads])],
       type: NOTIFICATION_TYPES.ARTIST_WORK_RESUBMITTED,
@@ -261,7 +275,7 @@ export const getOthers = asyncHandler(async (req, res) => {
       source,
       skip: (page - 1) * OTHERS_PAGE_SIZE,
       limit: OTHERS_PAGE_SIZE,
-      project: { contentType: 1, mediaType: 1, permalink: 1, thumbUrl: 1, igPictureUrl: 1, portfolioThumbUrl: 1, publishedDate: 1, scheduledDate: 1, metrics: 1, workTags: 1, artistIds: 1, credits: 1, source: 1, fileName: 1, bookingId: 1, title: 1, workDay: 1, 'post.state': 1, 'post.permalink': 1 },
+      project: { contentType: 1, mediaType: 1, permalink: 1, thumbUrl: 1, igPictureUrl: 1, portfolioThumbUrl: 1, publishedDate: 1, scheduledDate: 1, metrics: 1, workTags: 1, artistIds: 1, credits: 1, source: 1, fileName: 1, bookingId: 1, title: 1, workDay: 1, version: 1, 'post.state': 1, 'post.permalink': 1 },
     }),
   ]);
   const ids = [...new Set(posts.flatMap((p) => (p.artistIds ?? []).map(idOf)))];
@@ -308,7 +322,7 @@ export const getReels = asyncHandler(async (req, res) => {
     sort: { reelAt: -1, _id: -1 },
     skip: (page - 1) * REELS_PAGE_SIZE,
     limit: REELS_PAGE_SIZE + 1, // one more: is there a next page
-    project: { contentType: 1, mediaType: 1, permalink: 1, thumbUrl: 1, portfolioThumbUrl: 1, publishedDate: 1, workTags: 1, artistIds: 1, credits: 1, source: 1, 'post.state': 1, 'post.permalink': 1 },
+    project: { contentType: 1, mediaType: 1, permalink: 1, thumbUrl: 1, portfolioThumbUrl: 1, publishedDate: 1, workTags: 1, artistIds: 1, credits: 1, source: 1, version: 1, 'post.state': 1, 'post.permalink': 1 },
   });
   const hasMore = posts.length > REELS_PAGE_SIZE;
   const list = posts.slice(0, REELS_PAGE_SIZE);
@@ -452,6 +466,8 @@ export const putHeadReview = asyncHandler(async (req, res) => {
   if (!booking) bad(res, 'That work was not found.', 404);
   const refusal = headReviewRefusal({ user: req.user, booking, artistId: req.params.artistId });
   if (refusal) bad(res, refusal.message, refusal.status);
+  // a work that happened and is in the portfolio — not a future, cancelled or postponed one (2026-12-17), as for a rejection
+  if (!isPortfolioWork(booking) || !eventDaysOf(booking).some((d) => d <= todayIst())) bad(res, 'That work is not in the portfolio (it has not happened yet, or it was cancelled or postponed).', 409);
   const v = cleanReviewInput(req.body);
   if (!v.ok) bad(res, v.message);
   const key = { kind: 'head', byUser: req.user._id, artistId: oid(req.params.artistId), bookingId: booking._id, postId: null };
@@ -484,10 +500,13 @@ export const putRejection = asyncHandler(async (req, res) => {
   if (idOf(req.user?.employeeId) && idOf(req.user.employeeId) === artistId) bad(res, 'You cannot reject or accept your own work.', 403);
   const booking = await Booking.findById(req.params.bookingId).select(PORTFOLIO_BOOKING_FIELDS).lean();
   if (!booking) bad(res, 'That work was not found.', 404);
-  const refusal = headReviewRefusal({ user: req.user, booking, artistId });
-  if (refusal) bad(res, refusal.message, refusal.status);
-  if (!isPortfolioWork(booking) || !eventDaysOf(booking).some((d) => d <= todayIst())) bad(res, 'That work is not in the portfolio (it has not happened yet, or it was cancelled or postponed).', 409);
   const decision = String(req.body?.decision ?? '');
+  // accepting one again closes it even when she has left the booking since, or it was cancelled / postponed — else it stayed open for
+  // good, keeping her videos of it hidden from everyone (2026-12-17)
+  const closing = decision === 'accept';
+  const refusal = headReviewRefusal({ user: req.user, booking, artistId, closing });
+  if (refusal) bad(res, refusal.message, refusal.status);
+  if (!closing && (!isPortfolioWork(booking) || !eventDaysOf(booking).some((d) => d <= todayIst()))) bad(res, 'That work is not in the portfolio (it has not happened yet, or it was cancelled or postponed).', 409);
   const current = await PortfolioRejection.findOne({ bookingId: booking._id, artistId: oid(artistId) }).lean();
   const allowed = checkDecision({ current, decision });
   if (!allowed.ok) bad(res, allowed.message, allowed.status);
@@ -499,7 +518,10 @@ export const putRejection = asyncHandler(async (req, res) => {
     if (!v.ok) bad(res, v.message, v.status);
     const { reasons, note } = v.value;
     const entry = { at: now, action: 'rejected', byUser: req.user._id, byName, reasons, note };
-    const set = { state: 'rejected', reasons, note, rejectedAt: now, rejectedBy: req.user._id, rejectedByName: byName, resubmittedAt: null, resubmitNote: '', decidedAt: null, decidedByName: '' };
+    // what was in her days' folders now: her "better photos" are the files not among these (resubmitMyWork)
+    const herRecs = await WorkFootage.find({ bookingId: booking._id, day: { $in: myWorkDays(booking, artistId, { today: todayIst() }) } }).select('files.name').lean();
+    const filesAtReject = [...new Set(herRecs.flatMap((r) => (r.files ?? []).map((f) => f?.name).filter(Boolean)))].slice(0, 2000);
+    const set = { state: 'rejected', reasons, note, rejectedAt: now, rejectedBy: req.user._id, rejectedByName: byName, resubmittedAt: null, resubmitNote: '', decidedAt: null, decidedByName: '', filesAtReject };
     if (current) {
       // only from the state it was read in: two heads at once do not both reject
       saved = await PortfolioRejection.findOneAndUpdate({ _id: current._id, state: current.state }, { $set: set, $inc: { round: 1 }, $push: { history: { $each: [entry], $slice: -50 } } }, { new: true }).lean();
@@ -511,6 +533,9 @@ export const putRejection = asyncHandler(async (req, res) => {
       }
     }
     if (!saved) bad(res, 'Someone changed this work meanwhile — open it again.', 409);
+    // its videos leave Reels and the gallery while it is rejected: their open panel reviews stop (2026-12-17)
+    const reels = await PortfolioItem.find({ bookingId: booking._id, artistIds: oid(artistId), status: 'published' }).select('_id').lean();
+    for (const r of reels) await cancelReelTasks(r._id, 'work rejected').catch(() => {});
     try {
       await tellArtistAbout(artistId, {
         type: NOTIFICATION_TYPES.ARTIST_WORK_REJECTED,
@@ -565,16 +590,31 @@ export const getHeadQueue = asyncHandler(async (req, res) => {
     .select(PORTFOLIO_BOOKING_FIELDS)
     .limit(1000)
     .lean();
-  // a reviewer who is an artist herself (the Creative Director, an Artist Head on the team) never reviews her own work: she is left out
+  // a reviewer who is an artist herself (the Creative Director, an Artist Head on the team) never reviews a booking she worked: another
+  // head reviews its artists (utils/workReviewRules.js headReviewRefusal) — the whole work is left out (2026-12-17)
   const meId = idOf(req.user?.employeeId);
   const daysOf = (b) => {
     const inWindow = eventDaysOf(b).filter((d) => d >= from && d <= to && d <= today);
     // a rejected work from before the window: its days so far
     return inWindow.length || !openBookings.has(idOf(b)) ? inWindow : eventDaysOf(b).filter((d) => d <= today);
   };
-  const works = bookings
-    .filter(isPortfolioWork)
-    .map((b) => ({ b, days: daysOf(b), team: teamOfBooking(b).filter((m) => m.id && m.id !== meId) }))
+  // an open rejection stays here to be closed (accepted) even when its artist has left the booking, or the booking was cancelled /
+  // postponed since — else her videos of it stayed hidden for good (2026-12-17)
+  const rejectedOn = (bid) => new Set(open.filter((r) => idOf(r.bookingId) === bid).map((r) => idOf(r.artistId)));
+  const goneIds = new Set();
+  const listed = bookings
+    .filter((b) => !(meId && teamOfBooking(b).some((m) => m.id === meId)) && (isPortfolioWork(b) || openBookings.has(idOf(b))))
+    .map((b) => {
+      const live = isPortfolioWork(b);
+      const rej = rejectedOn(idOf(b));
+      const team = teamOfBooking(b).filter((m) => m.id && (live || rej.has(m.id)));
+      const gone = [...rej].filter((id) => !team.some((m) => m.id === id));
+      for (const id of gone) goneIds.add(id);
+      return { b, live, days: daysOf(b), team, gone };
+    });
+  const goneNames = new Map((goneIds.size ? await Employee.find({ _id: { $in: [...goneIds].map(oid) } }).select('name').lean() : []).map((e) => [idOf(e), e.name ?? '']));
+  const works = listed
+    .map((w) => ({ ...w, team: [...w.team, ...w.gone.map((id) => ({ id, name: goneNames.get(id) ?? '', role: 'Not on this booking now', gone: true }))] }))
     .filter((w) => w.days.length && w.team.length);
   const ids = works.map((w) => w.b._id);
   const [reviews, footage, posts] = await Promise.all([
@@ -583,20 +623,28 @@ export const getHeadQueue = asyncHandler(async (req, res) => {
     ids.length ? aggregatePortfolioPosts({ bookingId: { $in: ids }, status: 'published' }, [{ $group: { _id: '$bookingId', n: { $sum: 1 } } }]) : [],
   ]);
   const postsBy = new Map(posts.map((p) => [idOf(p._id), p.n]));
+  const me = idOf(req.user?._id);
   const items = works
-    .map(({ b, days, team }) => {
+    .map(({ b, days, team, live }) => {
       const bid = idOf(b);
       const mine = reviews.filter((r) => idOf(r.bookingId) === bid);
-      const artists = team.map((m) => ({
-        id: m.id,
-        name: m.name,
-        role: m.role,
-        headReview: (() => {
-          const r = mine.find((x) => x.kind === 'head' && idOf(x.artistId) === m.id);
-          return r ? reviewOut(r) : null;
-        })(),
-        rejection: rejectionView(open.find((r) => idOf(r.bookingId) === bid && idOf(r.artistId) === m.id) ?? null),
-      }));
+      const artists = team.map((m) => {
+        const heads = mine.filter((x) => x.kind === 'head' && idOf(x.artistId) === m.id);
+        // HER review ("Your review" / "Change review") — each head writes her own; another head's is only named (2026-12-17: the
+        // Artist Head saw management's stars as hers, and saving made a second review)
+        const own = heads.find((x) => idOf(x.byUser) === me) ?? null;
+        return {
+          id: m.id,
+          name: m.name,
+          role: m.role,
+          ...(m.gone ? { gone: true } : {}),
+          headReview: own ? reviewOut(own) : null,
+          reviewedBy: [...new Set(heads.filter((x) => x !== own).map((x) => x.byName ?? '').filter(Boolean))],
+          // to look at: nobody of the heads reviewed her on it yet (a work in the portfolio, she is on it)
+          unreviewed: live && !m.gone && !heads.length,
+          rejection: rejectionView(open.find((r) => idOf(r.bookingId) === bid && idOf(r.artistId) === m.id) ?? null),
+        };
+      });
       const rawOwed = days.filter((d) => footageState(footage.find((f) => idOf(f.bookingId) === bid && f.day === d)) === 'waiting');
       return {
         bookingId: bid,
@@ -607,8 +655,8 @@ export const getHeadQueue = asyncHandler(async (req, res) => {
         artists,
         rawOwed,
         posts: postsBy.get(bid) ?? 0,
-        // to look at: no review from the head yet, or sent again after a rejection
-        waiting: artists.filter((a) => !a.headReview || a.rejection?.state === 'resubmitted').length,
+        // to look at: no head's review yet, or sent again after a rejection
+        waiting: artists.filter((a) => a.unreviewed || a.rejection?.state === 'resubmitted').length,
         resubmitted: artists.filter((a) => a.rejection?.state === 'resubmitted').length,
         // rejected, waiting for the artist
         rejected: artists.filter((a) => a.rejection?.state === 'rejected').length,

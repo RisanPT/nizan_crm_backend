@@ -5,7 +5,7 @@ import Trial from '../models/Trial.js';
 import { teamLine } from '../utils/brideTeam.js';
 import { workDaysOf } from '../utils/crmRegisters.js';
 import { loadBrideTeams } from './brideRecord.js';
-import { CALENDAR_TYPES, calendarViewerOf, leaveIn, shootsIn, worksIn } from './calendarMarks.js';
+import { CALENDAR_TYPES, calendarViewerOf, isShootMakeupWork, leaveIn, shootsIn, worksIn } from './calendarMarks.js';
 import { BRAND } from './crmReportExport.js';
 
 // THE CALENDAR AS A FILE (the CRM report's "Other points": "extract each type, or all, as PDF or Excel"): works, trials, shoots and
@@ -64,7 +64,10 @@ export const calendarRows = async ({ from, to, types, artist = 'all', user }) =>
   const associates = new Set((await Employee.find({ isAssociate: true }).select('_id').lean()).map(idOf));
   const out = {};
   if (types.includes('works')) {
-    const works = (await worksIn(from, to)).filter((b) => passes([...new Set(staffOf(b).map((s) => idOf(s.employeeId)).filter(Boolean))], filter, associates));
+    const works = (await worksIn(from, to))
+      // a Marketing shoot's makeup is listed as its shoot when shoots are exported too
+      .filter((b) => !(types.includes('shoots') && isShootMakeupWork(b)))
+      .filter((b) => passes([...new Set(staffOf(b).map((s) => idOf(s.employeeId)).filter(Boolean))], filter, associates));
     const teams = await loadBrideTeams(works);
     const rows = [];
     for (const b of works) {

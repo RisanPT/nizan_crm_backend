@@ -7,7 +7,20 @@
 //                          └──────────send back────────────────────────↗
 // models/PortfolioItem.js status; every gallery read takes 'published' only, so the other two are out of everything by themselves.
 
+import { PARTS, PART_LABELS } from './workParts.js';
+
 export const SUBMISSION_STATES = ['submitted', 'returned'];
+// What a sent video SHOWS (the user, 2026-12-16: "2 options — the overall look needs the team, and a single part, only the hair or saree
+// or makeup, is an individual portfolio"):
+//   full = the whole look (makeup, hair and saree together) → everyone who worked that day is credited, each with her part;
+//   part = one part only → ONLY the artist who sent it is credited, for that part: it goes into her portfolio alone.
+// Older apps send no look → 'full' (what every video was before).
+export const VIDEO_LOOKS = ['full', 'part'];
+// A video WAITING for the Creative Director does not play for its artists: they see it at "90%" till she approves it (the user,
+// 2026-12-16: "only play when the creative director approved"). Sent back, it plays for them again — they re-edit from it.
+export const WAITING_PLAY_MESSAGE = 'It plays once the Creative Director approves it.';
+/** May [item]'s own artists play it — its file, its earlier files, its Dropbox link? Not while it waits for the Creative Director. */
+export const artistMayPlay = (item) => item?.status !== 'submitted';
 // reedit = fix this edit; resubmit = send a different video
 export const SEND_BACK_KINDS = ['reedit', 'resubmit'];
 export const SEND_BACK_REASONS = [
@@ -103,7 +116,28 @@ export const cleanSubmission = (body, { newVersion = false } = {}) => {
   if (rawUploadIds.includes(editedUploadId)) return fail('The edited video cannot be a raw clip too.');
   if (!newVersion && !rawUploadIds.length) return fail('Add at least one raw clip with the edited video.');
   if (rawUploadIds.length > MAX_RAW_CLIPS) return fail(`Up to ${MAX_RAW_CLIPS} raw clips at a time.`);
-  return { ok: true, value: { editedUploadId, rawUploadIds, title: text(b.title, 120), note: text(b.note, MAX_NOTE) } };
+  const value = { editedUploadId, rawUploadIds, title: text(b.title, 120), note: text(b.note, MAX_NOTE) };
+  // a new version keeps what the video shows (and who it is credited to)
+  if (newVersion) return { ok: true, value };
+  const look = String(b.look ?? '').trim() || 'full';
+  if (!VIDEO_LOOKS.includes(look)) return fail('Choose what the video shows: the full look, or just your part.');
+  const part = look === 'part' ? String(b.part ?? '').trim() : '';
+  if (look === 'part' && !PARTS.includes(part)) return fail('Choose the part the video shows: makeup, hair or saree draping.');
+  return { ok: true, value: { ...value, look, part } };
+};
+
+/**
+ * Who a video she sends is credited to: the full look → null (the day's team, each with her part — the gallery's usual guess); one
+ * part → [{ employeeId: [me], part }] — her alone.
+ */
+export const submissionCredits = ({ look, part, me }) => (look === 'part' ? [{ employeeId: idOf(me), part }] : null);
+
+/** What [item] shows, for people: { look: 'full' | 'part', parts: the parts it is credited for, label: "Full look" / "Hair" }. */
+export const lookView = (item) => {
+  const look = item?.look === 'part' ? 'part' : 'full';
+  const parts = [...new Set((item?.credits ?? []).map((c) => c?.part).filter((x) => PARTS.includes(x)))];
+  const label = look === 'full' ? 'Full look' : parts.map((x) => PART_LABELS[x]).join(' + ') || 'One part';
+  return { look, parts, label };
 };
 
 /**
@@ -133,8 +167,41 @@ export const isCreditedOn = (item, employeeId) => {
   return !!id && (item?.artistIds ?? []).some((a) => idOf(a) === id);
 };
 
-/** May [employeeId] send a new version of [item]? Hers (credited), and waiting for the CD or sent back to her. */
-export const mayUploadVersion = (item, employeeId) => SUBMISSION_STATES.includes(item?.status) && isCreditedOn(item, employeeId);
+/** A query on an item's `version` (an item from before versions has none: it is version 1). */
+export const versionMatch = (v) => ((v ?? 1) === 1 ? { $in: [1, null] } : v);
+
+/**
+ * May [employeeId] send a new version of [item]? Sent back: any artist credited on it. Still WAITING for the Creative Director: only the
+ * one who sent it — a team-mate cannot even watch it then, so she never replaces it unseen (2026-12-17; a full look is credited to the
+ * whole day's team).
+ */
+export const mayUploadVersion = (item, employeeId) => {
+  if (!isCreditedOn(item, employeeId)) return false;
+  if (item?.status === 'returned') return true;
+  if (item?.status !== 'submitted') return false;
+  const sender = idOf(item?.submittedBy?.employeeId);
+  return !sender || sender === idOf(employeeId);
+};
+
+/**
+ * Was [item] (sent back, 'returned') in Reels when the Creative Director sent it back — so she may PUT IT BACK as it was (2026-12-17: a
+ * send-back by mistake had no way back but a new version from the artist). Sent back before that day (no `fromStatus` kept): its file
+ * now is the one that was live — the CD added it herself (no `submittedAt`), or it was approved after it was sent.
+ */
+export const cameFromReels = (item) => {
+  if (item?.status !== 'returned') return false;
+  const from = item?.sentBack?.fromStatus;
+  if (from) return from === 'published';
+  const sent = item?.submittedAt ? new Date(item.submittedAt).getTime() : 0;
+  const approved = item?.approvedAt ? new Date(item.approvedAt).getTime() : 0;
+  return !sent || approved >= sent;
+};
+
+/** Why [item] takes no new version from her (mayUploadVersion said no). */
+export const versionRefusal = (item) =>
+  item?.status === 'submitted'
+    ? `${item?.submittedBy?.name || 'A team-mate'} sent this video — only she sends a newer one while it waits. Once the Creative Director sends it back, any of you can.`
+    : 'That video is in Reels — only a video sent back to you takes a new version.';
 
 /** [item]'s file now, as one entry of its history (with the send-back that asked for the next one). */
 export const versionEntry = (item) => ({
@@ -148,6 +215,10 @@ export const versionEntry = (item) => ({
   at: item?.submittedAt ?? item?.createdAt ?? null,
   byName: item?.submittedBy?.name || item?.addedByName || '',
   sentBack: item?.sentBack ? { ...item.sentBack } : null,
+  // Marketing's answer was about this file: the new one goes to Ready to post afresh (2026-12-17)
+  ...(item?.post?.state ? { post: { ...item.post } } : {}),
+  // the Creative Director's own file (she added it; an artist sends its next one): not the artist's — utils/videoScorecard.js
+  ...(item?.submittedBy?.employeeId || item?.submittedBy?.name ? {} : { byArtist: false }),
 });
 
 /** [item]'s history once a new file takes its place: its file now first, the oldest dropped past MAX_VERSIONS_KEPT. */

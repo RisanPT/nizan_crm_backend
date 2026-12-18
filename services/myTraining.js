@@ -45,8 +45,8 @@ export const myTraining = async (employeeId, { today = todayIst() } = {}) => {
   );
   const course = (r) => courseBy.get(idOf(r.courseId));
   const mine = splitMine(taking.map((r) => myTrainingView(r, { course: course(r), work: workBy.get(idOf(r.portfolioItemId)) ?? null, today })));
-  // the trainer is shown whom and when — not the trainee's rejected work
-  const given = giving.map((r) => myTrainingView(r, { course: course(r), today }));
+  // the trainer is shown whom and when — not the trainee's rejected work, nor whose it was in the note (2026-12-17)
+  const given = giving.map((r) => myTrainingView(r, { course: course(r), today, asTrainer: true }));
   const orientations = orientationRows.map(orientationView);
   return {
     today,

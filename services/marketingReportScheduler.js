@@ -8,7 +8,7 @@ import { managerUserIds } from './marketingEodReminders.js';
 // Every minute: each switched-on schedule that is due saves a report for the period that has just ended and tells the marketing
 // managers it is ready, with a link that opens it. Off with MARKETING_REPORT_SCHEDULER=off.
 
-const LINK = { team: '/marketing/team?tab=reports', campaigns: '/marketing/campaigns?tab=reports', leads: '/marketing/leads-report?tab=reports' };
+const LINK = { team: '/marketing/team?tab=reports', campaigns: '/marketing/campaigns?tab=reports', leads: '/marketing/leads-report?tab=reports', shoots: '/marketing/portfolio?tab=reports' };
 
 /// The schedules, made from the spec's defaults the first time (a schedule a manager changed is never reset).
 export const ensureSchedules = async () => {

@@ -3,26 +3,19 @@ import mongoose from 'mongoose';
 import ContentItem from '../models/ContentItem.js';
 import MarketingAsset from '../models/MarketingAsset.js';
 import MarketingShoot from '../models/MarketingShoot.js';
-import { permissionsForRole } from './roleController.js';
 import { isUsableAsset, platformOf } from '../utils/marketingSocialsInput.js';
 import Booking from '../models/Booking.js';
 import Employee from '../models/Employee.js';
 import { manualCredit, MAX_CREDITED } from '../utils/postCredit.js';
 import { creditQuietly } from '../services/postCredit.js';
+import { checkSocialsPost, markOutputsPostedElsewhere, unmarkOutputPost } from '../services/shootPosting.js';
+import { canManageCreative } from './marketingEodController.js';
 import { WORK_BOOKING_FIELDS } from '../services/workQuality.js';
 
-// Marketing access — role fast-path plus the permission-driven check, so a
-// custom role granted the `marketing` feature also works (see the IT module).
-const MARKETING_ROLE_KEYS = new Set(['admin', 'manager', 'marketing_admin']);
-export const canManageMarketing = async (u) => {
-  if (!u) return false;
-  if (MARKETING_ROLE_KEYS.has(u.role)) return true;
-  try {
-    return (await permissionsForRole(u.role)).includes('marketing');
-  } catch {
-    return false;
-  }
-};
+// Marketing access — the one shared rule (utils/marketingAccess.js): role fast-path, the `marketing` permission, or the Marketing
+// Manager through the team. Re-exported under its old name for the screens that import it from here.
+export { canManageMarketing } from '../utils/marketingAccess.js';
+import { canManageMarketing } from '../utils/marketingAccess.js';
 
 // The creative screens (Socials posts and assets, the Creative Portfolio, the gallery, work footage) also open for the Creative Director
 // (User.creativeDirector), whose own role may have no Marketing permission at all (an artist). Campaigns, Meta, reports and
@@ -170,6 +163,9 @@ export const createContentItem = asyncHandler(async (req, res) => {
   if (links.error) bad(res, links.error);
   const credit = await creditFrom(b);
   if (credit.error) bad(res, credit.error);
+  // a shoot's output published from here: the people in it are checked first, as in Ready to post (audit TL-2)
+  const gate = status === 'published' ? await checkSocialsPost({ assetId: links.assetId, platform, body: b, isManager: canManageCreative(req.user) }) : { ok: true, override: '' };
+  if (!gate.ok) return res.status(gate.code).json({ message: gate.message, reasons: gate.reasons ?? [] });
   const item = new ContentItem({
     title: String(b.title).trim(),
     description: String(b.description ?? '').trim(),
@@ -195,6 +191,7 @@ export const createContentItem = asyncHandler(async (req, res) => {
   });
   const autoCredit = applyCredit(item, credit);
   await item.save();
+  if (item.status === 'published' && item.assetId) await markOutputsPostedElsewhere({ _id: item._id }, { via: 'socials', actor: req.user, override: gate.override });
   res.status(201).json(await afterSave(item, autoCredit));
 });
 
@@ -204,6 +201,9 @@ export const updateContentItem = asyncHandler(async (req, res) => {
   const item = await ContentItem.findById(req.params.id);
   if (!item) { res.status(404); throw new Error('Content not found'); }
   const b = req.body;
+  const wasStatus = item.status;
+  const wasAsset = String(item.assetId ?? '');
+  const wasPlatform = item.platform;
   if (b.platform !== undefined) {
     const platform = platformOf(b.platform);
     if (!platform) bad(res, 'Choose a platform from the list.');
@@ -236,8 +236,15 @@ export const updateContentItem = asyncHandler(async (req, res) => {
     if (b.status === 'published' && !item.publishedDate) item.publishedDate = new Date();
   }
   if (b.publishedDate !== undefined) item.publishedDate = b.publishedDate ? new Date(b.publishedDate) : null;
+  // published now (or its output / platform changed while published): the people in a shoot's output are checked first (audit TL-2)
+  const goesOut = item.status === 'published' && (wasStatus !== 'published' || String(item.assetId ?? '') !== wasAsset || item.platform !== wasPlatform);
+  const gate = goesOut ? await checkSocialsPost({ assetId: item.assetId, platform: item.platform, body: b, isManager: canManageCreative(req.user) }) : { ok: true, override: '' };
+  if (!gate.ok) return res.status(gate.code).json({ message: gate.message, reasons: gate.reasons ?? [] });
   const autoCredit = applyCredit(item, credit);
   await item.save();
+  // the output follows the post: published → marked posted; taken back or re-tied → to post again
+  if (wasStatus === 'published' && (item.status !== 'published' || String(item.assetId ?? '') !== wasAsset)) await unmarkOutputPost(item._id);
+  if (item.status === 'published' && item.assetId) await markOutputsPostedElsewhere({ _id: item._id }, { via: 'socials', actor: req.user, override: gate.override });
   res.json(await afterSave(item, autoCredit));
 });
 
@@ -246,6 +253,7 @@ export const deleteContentItem = asyncHandler(async (req, res) => {
   if (!(await canEnterCreative(req.user))) { res.status(403); throw new Error('Only marketing can delete content'); }
   const item = await ContentItem.findByIdAndDelete(req.params.id);
   if (!item) { res.status(404); throw new Error('Content not found'); }
+  await unmarkOutputPost(item._id); // the output it had marked posted is to post again
   res.json({ message: 'Content deleted' });
 });
 

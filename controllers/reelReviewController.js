@@ -1,9 +1,12 @@
 // /api/reel-reviews — THE REEL REVIEW PANEL (utils/reelReviewRules.js, services/reelReview.js).
 //   The reviewers (anyone the Creative Director allowed — every department):
-//     GET  /mine?status=open|done        their reels, BLIND: the picture, the look, the day and the parts on it — never who did them,
-//                                        the bride, the booking or the file's name
-//     GET  /mine/count                   { open } — the sidebar's badge
-//     PUT  /tasks/:id { overall, parts: [{ part, stars }], comment }   their review (again: changed)
+//     GET  /mine?status=open|done        their reels, BLIND: the picture, the look, the month and the parts on it — never who did
+//                                        them, the bride, the booking, the day, the place, the file's name or the reel's own id
+//                                        (each is known by its task's id — 2026-12-17)
+//     GET  /mine/count                   { open } — the sidebar's badge (the same reels as the list)
+//     GET  /tasks/:id/media              the reel of one of their tasks, to play, BLIND: { mediaType, picture, stream, direct: null }
+//     PUT  /tasks/:id { overall, parts: [{ part, stars }], comment }   their review (again: changed — until the task's due time, for
+//                                        the reel's current round, while on the panel)
 //   The Creative Director (and admin / management) — who reviews:
 //     GET  /panel                        the settings, every department (staff / allowed), the reviewers with their counts
 //     GET  /panel/people?q=&dept=        every active staff login, each marked allowed / left out / paused (the Artist Head too: to
@@ -23,10 +26,16 @@ import PortfolioItem from '../models/PortfolioItem.js';
 import ReelReviewSettings from '../models/ReelReviewSettings.js';
 import ReelReviewTask from '../models/ReelReviewTask.js';
 import { canHeadReview, isGalleryViewer, mayManageGallery } from '../utils/portfolioAccess.js';
-import { avg, cleanPanelReview, cleanSettings, linkParts, onPanel, pausedNow, personStars, reelParts, SEND_MAX } from '../utils/reelReviewRules.js';
+import {
+  OWN_WORK_MESSAGE, avg, blindLookTags, cleanPanelReview, cleanSettings, editRefusal, linkParts, monthOf, onPanel, pausedNow, reelParts, reviewCredits,
+  senderRefusal, SEND_MAX,
+} from '../utils/reelReviewRules.js';
 import { creditIds, effectiveCredits, PARTS } from '../utils/workParts.js';
 import { istDayKey } from '../utils/istDate.js';
-import { departmentList, forgetSettings, loadSettings, loadSettingsDoc, maybeTellArtists, onPanelLeft, sendReelForReview, staffPool } from '../services/reelReview.js';
+import {
+  departmentList, forgetSettings, hiddenByRejection, isOnPanelNow, loadSettings, loadSettingsDoc, maybeTellArtists, myVisibleCount, onPanelLeft,
+  panelPeopleStats, reviewerMediaOf, sendReelForReview, staffPool, taskPlayCheck, unsentReelIds, visibleItemIds,
+} from '../services/reelReview.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const oid = (v) => new mongoose.Types.ObjectId(idOf(v));
@@ -44,7 +53,6 @@ const validId = (res, v, what = 'That') => {
 };
 const dayOf = (d) => (d ? istDayKey(new Date(d)) : '');
 const pictureOf = (it) => it?.portfolioThumbUrl || (it?.mediaType === 'image' ? it?.thumbUrl : '') || '';
-const lookTags = (tags) => (tags ?? []).filter((t) => !/^\d{4}-\d{2}$/.test(t) && !['main', 'kerala'].includes(t));
 
 const panelOnly = (req, res) => {
   if (!mayManageGallery(req.user)) bad(res, 'Who reviews the reels is the Creative Director\'s to choose.', 403);
@@ -63,39 +71,66 @@ const creditsWithSkills = async (items) => {
 
 // ── the reviewer ────────────────────────────────────────────────────────────
 
-const taskView = (t, item, credits) => ({
+const ratedParts = (review) => (review?.parts ?? []).reduce((out, p) => (out.some((x) => x.part === p.part) ? out : [...out, { part: p.part, stars: p.stars }]), []);
+
+/** One task as its reviewer sees it — [credits]: the ones it is rated against (a done review: its own, kept with it). */
+const taskView = (t, item, credits, { editable = false } = {}) => ({
   id: idOf(t),
   status: t.status,
   round: t.round,
   assignedAt: t.assignedAt,
   dueAt: t.dueAt,
   dueDay: dayOf(t.dueAt),
-  // BLIND: what is on the reel, never who
+  // open: hers to give; done: hers to change until the due time, for the reel's current round, while on the panel (2026-12-17)
+  editable: t.status === 'open' || (t.status === 'done' && editable),
+  // BLIND: what is on the reel, never who — and nothing that finds the booking: no day (the month at most), no place, the looks only.
+  // reel.id is the TASK's id, never the reel's (Reels shows that one, with the names) — 2026-12-17
   reel: item
-    ? { id: idOf(item), mediaType: item.mediaType, picture: pictureOf(item), day: item.workDay || dayOf(item.publishedDate), tags: lookTags(item.workTags), parts: reelParts(credits) }
+    ? { id: idOf(t), mediaType: item.mediaType, picture: pictureOf(item), month: monthOf(item.workDay || dayOf(item.publishedDate)), tags: blindLookTags(item.workTags), parts: reelParts(credits) }
     : null,
-  review: t.review ? { overall: t.review.overall, parts: (t.review.parts ?? []).reduce((out, p) => (out.some((x) => x.part === p.part) ? out : [...out, { part: p.part, stars: p.stars }]), []), comment: t.review.comment ?? '', at: t.review.at, editedAt: t.review.editedAt ?? null } : null,
+  review: t.review ? { overall: t.review.overall, parts: ratedParts(t.review), comment: t.review.comment ?? '', at: t.review.at, editedAt: t.review.editedAt ?? null } : null,
 });
 
 // @route GET /api/reel-reviews/mine?status=open|done
 export const getMine = asyncHandler(async (req, res) => {
   const status = String(req.query.status ?? 'open');
   if (!['open', 'done'].includes(status)) bad(res, 'Open or done.');
-  const tasks = await ReelReviewTask.find({ reviewer: req.user._id, status }).sort(status === 'open' ? { dueAt: 1 } : { 'review.at': -1 }).limit(200).lean();
-  const items = tasks.length ? await PortfolioItem.find({ _id: { $in: tasks.map((t) => t.itemId) }, status: 'published' }).lean() : [];
+  const all = await ReelReviewTask.find({ reviewer: req.user._id, status }).sort(status === 'open' ? { dueAt: 1 } : { 'review.at': -1 }).lean();
+  // a reel taken out, sent back or whose work was rejected meanwhile is not shown — nor counted (the badge counts what is listed)
+  const shownIds = await visibleItemIds(all.map((t) => t.itemId));
+  const shown = all.filter((t) => shownIds.has(idOf(t.itemId))).slice(0, 200);
+  const items = shown.length ? await PortfolioItem.find({ _id: { $in: shown.map((t) => t.itemId) } }).lean() : [];
   const itemBy = new Map(items.map((it) => [idOf(it), it]));
   const { creditsOf } = await creditsWithSkills(items);
-  const shown = tasks.filter((t) => itemBy.has(idOf(t.itemId))); // a reel taken out meanwhile is not shown
+  const now = new Date();
+  const onPanelNow = status === 'done' && shown.length ? await isOnPanelNow(req.user._id) : true;
+  const view = (t) => {
+    const it = itemBy.get(idOf(t.itemId));
+    if (t.status === 'done') return taskView(t, it, reviewCredits(t.review), { editable: !editRefusal({ task: t, item: it, onPanelNow, now }) });
+    return taskView(t, it, creditsOf(it));
+  };
   const [open, done] = await Promise.all([
-    ReelReviewTask.countDocuments({ reviewer: req.user._id, status: 'open' }),
-    ReelReviewTask.countDocuments({ reviewer: req.user._id, status: 'done' }),
+    status === 'open' ? shownIds.size : myVisibleCount(req.user._id, 'open'),
+    status === 'done' ? shownIds.size : myVisibleCount(req.user._id, 'done'),
   ]);
-  res.json({ tasks: shown.map((t) => taskView(t, itemBy.get(idOf(t.itemId)), creditsOf(itemBy.get(idOf(t.itemId))))), counts: { open, done } });
+  res.json({ tasks: shown.map(view), counts: { open, done } });
 });
 
 // @route GET /api/reel-reviews/mine/count
 export const getMineCount = asyncHandler(async (req, res) => {
-  res.json({ open: await ReelReviewTask.countDocuments({ reviewer: req.user._id, status: 'open' }) });
+  res.json({ open: await myVisibleCount(req.user._id, 'open') });
+});
+
+// @route GET /api/reel-reviews/tasks/:id/media — the reel of one of HER tasks, to play: open, or done and still hers to change; in the
+// gallery and not hidden by a work rejection (2026-12-17). BLIND: { mediaType, picture, stream, direct: null } — never the Dropbox link,
+// the file's name, the title, the booking or the credits.
+export const getTaskMedia = asyncHandler(async (req, res) => {
+  validId(res, req.params.id, 'That review');
+  const task = await ReelReviewTask.findOne({ _id: req.params.id, reviewer: req.user._id }).lean();
+  if (!task) bad(res, 'That review was not found.', 404);
+  const { item, refusal } = await taskPlayCheck(task);
+  if (refusal) bad(res, refusal.message, refusal.status);
+  res.json(reviewerMediaOf(item, req.user));
 });
 
 // @route PUT /api/reel-reviews/tasks/:id
@@ -106,27 +141,37 @@ export const putReview = asyncHandler(async (req, res) => {
   if (task.status === 'expired') bad(res, 'The time to review this reel has passed.', 409);
   if (task.status === 'cancelled') bad(res, 'This reel no longer needs your review.', 409);
   const item = await PortfolioItem.findOne({ _id: task.itemId, status: 'published' }).lean();
-  if (!item) bad(res, 'This video is no longer in the gallery.', 409);
+  if (!item || (await hiddenByRejection(item))) bad(res, 'This video is no longer in the gallery.', 409);
+  const now = new Date();
+  const onPanelNow = await isOnPanelNow(req.user._id);
+  if (task.status === 'open' && !onPanelNow) bad(res, 'You are no longer on the review panel — this reel goes to someone else.', 403);
+  // a done review: changed only until its due time, for the reel's current round, while she is on the panel (2026-12-17)
+  const refusal = task.status === 'done' ? editRefusal({ task, item, onPanelNow, now }) : null;
+  if (refusal) bad(res, refusal.message, refusal.status);
   const { creditsOf } = await creditsWithSkills([item]);
-  const credits = creditsOf(item);
+  const current = creditsOf(item);
   // credited on it since it was given to her: never reviews (or edits a review of) her own work — an open one moves to someone else
   // when the credits change (services/reelReview.js onReelCreditsChanged); a done one stays as it was given (audit 2026-12-15)
-  if (task.reviewerEmployeeId && creditIds(credits).includes(String(task.reviewerEmployeeId))) {
+  if (task.reviewerEmployeeId && creditIds(current).includes(String(task.reviewerEmployeeId))) {
     bad(res, 'You are now credited on this reel, so you cannot review it.', 409);
   }
+  // the credits it is rated against: the reel's now for a first review; a change keeps the ones it was given against — the CD
+  // re-crediting hair never moves a review's hair stars to the new person (2026-12-17)
+  const credits = task.status === 'done' ? reviewCredits(task.review) : current;
   const v = cleanPanelReview(req.body, reelParts(credits));
   if (!v.ok) bad(res, v.message);
-  const now = new Date();
   const review = {
     overall: v.value.overall,
     parts: linkParts(v.value.parts, credits).map((p) => ({ ...p, employeeId: oid(p.employeeId) })),
-    artistIds: creditIds(credits).map(oid),
+    artistIds: task.status === 'done' && task.review?.artistIds ? task.review.artistIds : creditIds(credits).map(oid),
+    credits: credits.filter((c) => isId(idOf(c.employeeId))).map((c) => ({ employeeId: oid(c.employeeId), part: c.part ?? '' })),
     comment: v.value.comment,
     at: task.review?.at ?? now,
     editedAt: task.status === 'done' ? now : null,
   };
+  // only from the state it was read in: a review stopped meanwhile is not brought back
   const saved = await ReelReviewTask.findOneAndUpdate(
-    { _id: task._id, reviewer: req.user._id, status: { $in: ['open', 'done'] } },
+    { _id: task._id, reviewer: req.user._id, status: task.status },
     { $set: { status: 'done', review } },
     { new: true },
   ).lean();
@@ -138,7 +183,7 @@ export const putReview = asyncHandler(async (req, res) => {
       console.error('[reel reviews] could not tell the artists:', e?.message ?? e);
     }
   }
-  res.json(taskView(saved, item, credits));
+  res.json(taskView(saved, item, credits, { editable: !editRefusal({ task: saved, item, onPanelNow, now }) }));
 });
 
 // ── who reviews: the Creative Director ──────────────────────────────────────
@@ -164,6 +209,8 @@ const personRow = (p, s, counts, now) => {
     dept: p.dept,
     deptName: p.deptName,
     allowed: onPanel(p, s),
+    // why never, whatever is chosen: the Creative Director, admin and management see who did each reel (2026-12-17)
+    never: p.managesGallery ? 'Sees who did each reel' : '',
     added: s.people.has(p.id),
     excluded: s.excluded.has(p.id),
     pausedUntil: until && pausedNow(p, s, now) ? dayOf(until) : '',
@@ -252,9 +299,10 @@ export const putPanelSettings = asyncHandler(async (req, res) => {
 
 const staffIds = async (res, ids) => {
   const list = [...new Set((Array.isArray(ids) ? ids : [ids]).map(idOf))];
-  if (!list.length || list.some((id) => !mongoose.isValidObjectId(id))) bad(res, 'Choose the people.');
+  if (!list.length || list.some((id) => !isId(id))) bad(res, 'Choose the people.');
   const pool = await staffPool({ userIds: list });
   if (pool.length !== list.length) bad(res, 'Only active staff can review.');
+  if (pool.some((p) => p.managesGallery)) bad(res, 'The Creative Director, admin and management see who did each reel, so they never review.');
   return list;
 };
 
@@ -318,48 +366,88 @@ export const unpausePerson = asyncHandler(async (req, res) => {
 export const sendReels = asyncHandler(async (req, res) => {
   if (!maySend(req.user)) bad(res, 'Only the Creative Director and the heads send reels for review.', 403);
   const b = req.body ?? {};
-  const reviewers = Array.isArray(b.reviewers) ? b.reviewers.map(idOf).filter((id) => mongoose.isValidObjectId(id)) : [];
+  const reviewers = Array.isArray(b.reviewers) ? b.reviewers.map(idOf).filter(isId) : [];
   const departments = Array.isArray(b.departments) ? b.departments.map((d) => String(d).toLowerCase()) : [];
+  // never one's own reel: she would choose who rates it (2026-12-17)
+  const sender = { id: idOf(req.user), employeeId: idOf(req.user.employeeId), managesGallery: mayManageGallery(req.user) };
   let ids;
   if (Array.isArray(b.itemIds) && b.itemIds.length) {
     if (b.itemIds.length > SEND_MAX) bad(res, `At most ${SEND_MAX} at a time.`);
     if (b.itemIds.some((id) => !isId(id))) bad(res, 'That reel was not found.', 404);
-    ids = b.itemIds.map(String);
+    ids = [...new Set(b.itemIds.map(String))];
+    const items = await PortfolioItem.find({ _id: { $in: ids.map(oid) } }).select('artistIds credits addedBy submittedBy').lean();
+    if (items.some((it) => senderRefusal(sender, it))) bad(res, OWN_WORK_MESSAGE, 403);
   } else {
     const n = Number(b.next);
     if (!Number.isInteger(n) || n < 1 || n > SEND_MAX) bad(res, `Send 1 to ${SEND_MAX} at a time.`);
-    // the old videos never sent, newest first
-    const rows = await PortfolioItem.find({ status: 'published', mediaType: 'video', reviewRound: { $in: [0, null] } }).sort({ publishedDate: -1 }).limit(n).select('_id').lean();
-    ids = rows.map(idOf);
+    // the old videos never sent, newest first — not one whose work is rejected, nor her own
+    ids = await unsentReelIds(n, sender);
   }
   const results = [];
   for (const id of ids) results.push({ itemId: id, ...(await sendReelForReview(id, { source: 'manual', by: req.user._id, reviewers, departments, again: b.again === true })) });
   const sent = results.filter((r) => r.ok);
-  res.json({ asked: ids.length, sent: sent.length, reviews: sent.reduce((t, r) => t + r.sent.length, 0), results });
+  res.json({
+    asked: ids.length,
+    sent: sent.length,
+    reviews: sent.reduce((t, r) => t + r.sent.length, 0),
+    // reviewers asked for but not found (not enough free on the panel)
+    short: results.reduce((t, r) => t + (r.short ?? 0), 0),
+    results,
+  });
 });
 
-// @route GET /api/reel-reviews/results?artist=&part=&from=&to=
+export const RESULTS_PAGE_SIZE = 50;
+
+// @route GET /api/reel-reviews/results?artist=&part=&from=&to=&page=
+//   reels: a page of the reels reviewed (the newest review first), each with EVERY review (its round and version) and the average of
+//   its latest round; people (page 1): each person's stars over the latest round of every reel — all of them, worked out in the
+//   database (2026-12-17); total = every review that matches.
 export const getResults = asyncHandler(async (req, res) => {
   if (!mayResults(req.user)) bad(res, 'The panel\'s results are for the Creative Director, the heads and management.', 403);
   const q = req.query;
-  const filter = { status: 'done' };
-  if (q.artist) filter['review.artistIds'] = oid(validId(res, q.artist, 'That artist'));
-  if (q.part) {
-    if (!PARTS.includes(String(q.part))) bad(res, 'Makeup, hair or saree draping.');
-    filter['review.parts.part'] = String(q.part);
-  }
+  const base = { status: 'done' };
   const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? '')) ? String(v) : '');
   if (day(q.from) || day(q.to)) {
-    filter['review.at'] = { ...(day(q.from) ? { $gte: new Date(`${day(q.from)}T00:00:00+05:30`) } : {}), ...(day(q.to) ? { $lte: new Date(`${day(q.to)}T23:59:59.999+05:30`) } : {}) };
+    base['review.at'] = { ...(day(q.from) ? { $gte: new Date(`${day(q.from)}T00:00:00+05:30`) } : {}), ...(day(q.to) ? { $lte: new Date(`${day(q.to)}T23:59:59.999+05:30`) } : {}) };
   }
-  const tasks = await ReelReviewTask.find(filter).sort({ 'review.at': -1 }).limit(500).lean();
-  const items = tasks.length ? await PortfolioItem.find({ _id: { $in: [...new Set(tasks.map((t) => idOf(t.itemId)))].map(oid) } }).lean() : [];
+  const rest = {};
+  if (q.artist) rest['review.artistIds'] = oid(validId(res, q.artist, 'That artist'));
+  const part = q.part ? String(q.part) : '';
+  if (part) {
+    if (!PARTS.includes(part)) bad(res, 'Makeup, hair or saree draping.');
+    rest['review.parts.part'] = part;
+  }
+  const filter = { ...base, ...rest };
+  const page = Math.max(1, Math.min(1000, Number.parseInt(q.page, 10) || 1));
+  const [total, [reelPage]] = await Promise.all([
+    ReelReviewTask.countDocuments(filter),
+    ReelReviewTask.aggregate([
+      { $match: filter },
+      { $group: { _id: '$itemId', lastAt: { $max: '$review.at' } } },
+      { $sort: { lastAt: -1, _id: -1 } },
+      { $facet: { count: [{ $count: 'n' }], rows: [{ $skip: (page - 1) * RESULTS_PAGE_SIZE }, { $limit: RESULTS_PAGE_SIZE }] } },
+    ]).allowDiskUse(true),
+  ]);
+  const pageIds = (reelPage?.rows ?? []).map((r) => r._id);
+  const reelsTotal = reelPage?.count?.[0]?.n ?? 0;
+  const [tasks, tops, items] = await Promise.all([
+    pageIds.length ? ReelReviewTask.find({ ...filter, itemId: { $in: pageIds } }).sort({ 'review.at': -1 }).lean() : [],
+    // each reel's latest round (decided on the reviews of the time asked — a part asked never brings an older round back)
+    pageIds.length ? ReelReviewTask.aggregate([{ $match: { ...base, itemId: { $in: pageIds } } }, { $group: { _id: '$itemId', top: { $max: { $ifNull: ['$round', 1] } } } }]) : [],
+    pageIds.length ? PortfolioItem.find({ _id: { $in: pageIds } }).lean() : [],
+  ]);
+  const topOf = new Map(tops.map((t) => [idOf(t._id), t.top]));
   const itemBy = new Map(items.map((it) => [idOf(it), it]));
   const { creditsOf, names } = await creditsWithSkills(items);
-  const allIds = [...new Set(tasks.flatMap((t) => (t.review.artistIds ?? []).map(idOf)))].filter((id) => !names.has(id));
-  if (allIds.length) for (const e of await Employee.find({ _id: { $in: allIds.map(oid) } }).select('name').lean()) names.set(idOf(e), e.name ?? '');
+  const stats = page === 1 ? await panelPeopleStats({ base, rest: Object.keys(rest).length ? rest : null, part }) : new Map();
+  const personIds = [...new Set([...tasks.flatMap((t) => [...(t.review.artistIds ?? []), ...(t.review.parts ?? []).map((p) => p.employeeId)].map(idOf)), ...stats.keys()])].filter(
+    (id) => id && !names.has(id),
+  );
+  if (personIds.length) for (const e of await Employee.find({ _id: { $in: personIds.filter(isId).map(oid) } }).select('name').lean()) names.set(idOf(e), e.name ?? '');
   const reviewOut = (t) => ({
     id: idOf(t),
+    round: t.round ?? 1,
+    version: t.version ?? null,
     reviewerName: t.reviewerName,
     reviewerDept: t.reviewerDept,
     overall: t.review.overall,
@@ -367,35 +455,28 @@ export const getResults = asyncHandler(async (req, res) => {
     comment: t.review.comment ?? '',
     at: t.review.at,
   });
-  const byItem = new Map();
-  for (const t of tasks) byItem.set(idOf(t.itemId), [...(byItem.get(idOf(t.itemId)) ?? []), t]);
-  const reels = [];
-  for (const [itemId, list] of byItem) {
+  const reels = pageIds.map((rid) => {
+    const itemId = idOf(rid);
     const it = itemBy.get(itemId);
-    reels.push({
+    const list = tasks.filter((t) => idOf(t.itemId) === itemId);
+    const top = topOf.get(itemId) ?? 1;
+    return {
       itemId,
       picture: pictureOf(it),
       title: it?.title ?? '',
       day: it?.workDay || dayOf(it?.publishedDate),
       status: it?.status ?? 'removed',
+      version: it?.version ?? 1,
+      round: top,
       credits: it ? creditsOf(it).map((c) => ({ id: idOf(c.employeeId), name: names.get(idOf(c.employeeId)) ?? '', part: c.part })) : [],
-      average: avg(list.map((t) => t.review.overall)),
+      // its latest round only: an earlier version's stars are shown, never blended in
+      average: avg(list.filter((t) => (t.round ?? 1) === top).map((t) => t.review.overall)),
       reviews: list.map(reviewOut),
-    });
-  }
-  // one part asked for: only the people rated ON that part, scored on its stars (a hair ranking never lists the reel's makeup artist)
-  const partStars = (t, id) => (t.review.parts ?? []).filter((p) => p.part === q.part && idOf(p.employeeId) === id).map((p) => p.stars);
-  const ratedIds = (t) => (q.part ? (t.review.parts ?? []).filter((p) => p.part === q.part).map((p) => idOf(p.employeeId)) : (t.review.artistIds ?? []).map(idOf));
-  const people = [...new Set(tasks.flatMap(ratedIds))]
-    .map((id) => {
-      const mine = tasks.filter((t) => ratedIds(t).includes(id));
-      const byPart = Object.fromEntries(
-        PARTS.map((part) => [part, avg(mine.flatMap((t) => (t.review.parts ?? []).filter((p) => p.part === part && idOf(p.employeeId) === id).map((p) => p.stars)))]).filter(([, v]) => v !== null),
-      );
-      const average = q.part ? avg(mine.flatMap((t) => partStars(t, id))) : avg(mine.map((t) => personStars(t.review, id)));
-      return { id, name: names.get(id) ?? '', average, reviews: mine.length, byPart };
-    })
+    };
+  });
+  const people = [...stats.entries()]
+    .map(([id, st]) => ({ id, name: names.get(id) ?? '', average: st.avg, reviews: st.count, byPart: Object.fromEntries(Object.entries(st.byPart).filter(([, v]) => v !== null)) }))
     .filter((p) => !q.artist || p.id === String(q.artist))
     .sort((a, b) => b.reviews - a.reviews || a.name.localeCompare(b.name));
-  res.json({ reels, people, total: tasks.length });
+  res.json({ reels, people, total, reelsTotal, page, pageSize: RESULTS_PAGE_SIZE, hasMore: page * RESULTS_PAGE_SIZE < reelsTotal });
 });

@@ -4,7 +4,9 @@ export const TRAINING_STATUSES = ['assigned', 'in_training', 'submitted', 'appro
 
 // Training & LMS (2026-12-04): one trainee's training on one course with a
 // trainer and slot. Assigned → In training → Submitted (needs a result photo)
-// → Approved by the trainer or HR.
+// → Approved by HR / a head over the trainee / the Artist Head — never by its
+// trainer (2026-12-08) nor its trainee (2026-12-17). Result photos change
+// only while In training (2026-12-17).
 const trainingAssignmentSchema = new mongoose.Schema(
   {
     courseId: { type: mongoose.Schema.Types.ObjectId, ref: 'Course', required: true, index: true },

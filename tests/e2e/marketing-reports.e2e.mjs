@@ -81,7 +81,7 @@ await check('the spec\'s nine schedules exist; everyone in Marketing sees them, 
     ['Monthly Performance', '1st of every month, 9:00 AM', true],
     ['Weekly Team Report', 'Every Monday, 10:00 AM', true],
   ]);
-  assert.equal((await api('GET', '/schedules', manager.token)).body.schedules.length, 9);
+  assert.equal((await api('GET', '/schedules', manager.token)).body.schedules.length, 10);
   assert.equal((await api('PUT', '/schedules/team.weekly', member.token, { enabled: false })).status, 403);
   assert.equal((await api('GET', '/schedules', outsider.token)).status, 403, 'not Marketing');
   const changed = await api('PUT', '/schedules/team.campaign-summary', manager.token, { enabled: true, time: '17:30' });
@@ -96,12 +96,12 @@ console.log('A scheduled run');
 await check('Monday 10:00 IST: the weekly reports run once each, are saved for last week, and the manager is told once', async () => {
   const monday = new Date('2026-11-16T10:05:00+05:30');
   const first = await runDueReports(monday);
-  assert.deepEqual(first.map((r) => r.key).sort(), ['campaigns.weekly', 'leads.weekly', 'team.weekly']);
+  assert.deepEqual(first.map((r) => r.key).sort(), ['campaigns.weekly', 'leads.weekly', 'shoots.weekly', 'team.weekly']);
   assert.ok(first.every((r) => r.period.from === '2026-11-09' && r.period.to === '2026-11-15'));
   const again = await runDueReports(new Date('2026-11-16T11:00:00+05:30'));
   assert.deepEqual(again, [], 'not twice for the same week');
   const notes = await Notification.find({ recipient: manager.user._id, type: 'marketing_report_ready' }).lean();
-  assert.equal(notes.length, 3);
+  assert.equal(notes.length, 4);
   assert.ok(notes.some((x) => x.title === 'Weekly Team Report is ready' && x.link.startsWith('/marketing/team?tab=reports&report=')));
   assert.equal(await Notification.countDocuments({ recipient: member.user._id, type: 'marketing_report_ready' }), 0, 'members are not told');
   // a switched-off schedule never runs; the 1st of the month runs the monthly ones
@@ -115,7 +115,7 @@ await check('two scheduler runs at the same moment (two servers) still save one 
   const before = await Notification.countDocuments({ recipient: manager.user._id, type: 'marketing_report_ready' });
   await Promise.all([runDueReports(at), runDueReports(at), runDueReports(at)]);
   assert.equal(await Saved.countDocuments({ scheduleKey: 'team.weekly', from: '2026-11-16' }), 1);
-  assert.equal(await Notification.countDocuments({ recipient: manager.user._id, type: 'marketing_report_ready' }), before + 3, 'one per weekly schedule');
+  assert.equal(await Notification.countDocuments({ recipient: manager.user._id, type: 'marketing_report_ready' }), before + 4, 'one per weekly schedule');
 });
 
 console.log('Saved reports');

@@ -139,6 +139,20 @@ const DEFAULT_ROLES = [
     homeRoute: '/marketing/dashboard',
     permissions: ['marketing', 'website'],
   },
+  // The app has always opened the Marketing screens for these two (app_role.dart); without a role here the server refused nearly every
+  // one of them (audit TM-6). The Marketing Manager runs the team (marketingEodController isManagerOrAdmin); the executive is a member.
+  {
+    key: 'marketing_manager',
+    label: 'Marketing Manager',
+    homeRoute: '/marketing/team',
+    permissions: ['marketing'],
+  },
+  {
+    key: 'marketing_executive',
+    label: 'Marketing Executive',
+    homeRoute: '/marketing/team',
+    permissions: ['marketing'],
+  },
   {
     key: 'it',
     label: 'IT',

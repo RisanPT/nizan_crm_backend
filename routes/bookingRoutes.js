@@ -9,6 +9,7 @@ import {
   deleteBooking,
 } from '../controllers/bookingController.js';
 import { protect, attachRolePermissions } from '../middleware/authMiddleware.js';
+import { getShootOptions } from '../controllers/shootWorkController.js';
 import { getPostConsent, putPostConsent } from '../controllers/postConsentController.js';
 import { getClientMedia, getClientMediaFile, getRecentClientMedia, postClientMediaLink } from '../controllers/clientMediaController.js';
 import { getSalesExcludedCreatorsHandler } from '../utils/salesRules.js';
@@ -35,6 +36,8 @@ router.get('/next-work', getNextWorkHints);
 router.get('/my-works', getMyWorks);
 // The brides who sent their own photos / videos through the upload link, newest first (before '/:id').
 router.get('/client-media', attachRolePermissions, getRecentClientMedia);
+// A marketing shoot booked as a work: the shoot plans of its days it could be linked to, and the one it has (before '/:id').
+router.get('/shoot-options', getShootOptions);
 // A driver / vehicle that is already on another work then (or unavailable) needs a confirmation.
 // An artist put on a NEW booking who is already on another work then, on leave, or out of slots needs one too (artistAssignmentGuard).
 router.route('/').get(getBookings).post(fleetAssignmentGuard, artistAssignmentGuard, createBooking);

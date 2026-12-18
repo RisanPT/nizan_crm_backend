@@ -16,7 +16,8 @@ import { MarketingTeamMember } from '../models/MarketingEod.js';
 import WorkFootage from '../models/WorkFootage.js';
 import { canEnterCreative } from './contentController.js';
 import { canManageCreative } from './marketingEodController.js';
-import { eventDaysOf, isOnBookingTeam, isWork, worksBetween } from '../utils/crmCare.js';
+import { eventDaysOf, isWork, worksBetween } from '../utils/crmCare.js';
+import { isWorkArtist } from '../utils/portfolioAccess.js';
 import { addDays, istEnd, istStart, todayIst } from '../utils/istDate.js';
 import { assetFromShoot, portfolioOfBrand } from '../utils/marketingSocialsInput.js';
 import { footageDue, footageFiles, footageFolderName, footageFolderPath, footageLinkInfo, footageState, sameFootageLink, sizeLabel } from '../utils/workFootage.js';
@@ -24,13 +25,14 @@ import { createFileRequest, dropboxEnabled, dropboxRoot, DropboxProblem, ensureF
 import { readSharedFolder } from '../services/sharedFolder.js';
 import { dropboxFolderLink } from '../utils/dropboxFolder.js';
 import { getUserIdsByRoles, notify, NOTIFICATION_TYPES } from '../utils/notify.js';
+import { dropJobTask } from '../services/shootEdits.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const bad = (res, message, status = 400) => {
   res.status(status);
   throw new Error(message);
 };
-export const FOOTAGE_BOOKING_FIELDS = 'bookingNumber customerName service status selectedDates bookingDate serviceStart bookingItems.selectedDates assignedStaff.employeeId assignedStaff.artistName bookingItems.assignedStaff.employeeId bookingItems.assignedStaff.artistName contentCreationRequired';
+export const FOOTAGE_BOOKING_FIELDS = 'bookingNumber customerName service status selectedDates bookingDate serviceStart bookingItems.selectedDates assignedStaff.employeeId assignedStaff.artistName assignedStaff.roleType bookingItems.assignedStaff.employeeId bookingItems.assignedStaff.artistName bookingItems.assignedStaff.roleType contentCreationRequired'; // roleType: a driver is not one of its artists
 const MB = 1024 * 1024;
 
 const dropboxFailure = (res, e) => {
@@ -44,7 +46,8 @@ const access = async (req, res) => {
   const booking = await Booking.findById(req.params.bookingId).select(FOOTAGE_BOOKING_FIELDS).lean();
   if (!booking) bad(res, 'That work was not found.', 404);
   const marketing = await canEnterCreative(req.user); // Marketing, or the Creative Director
-  const onTeam = isOnBookingTeam(booking, req.user?.employeeId);
+  // the ARTISTS of the booking (and its assistants) — not its driver: the footage is the bride's (2026-12-17)
+  const onTeam = isWorkArtist(booking, req.user?.employeeId);
   if (!marketing && !onTeam) bad(res, 'Only the artists who worked this booking, and Marketing, can see its footage.', 403);
   return { booking, marketing, onTeam };
 };
@@ -62,7 +65,7 @@ const dayOf = (req, res, booking) => {
 };
 
 /** The shoot that covers this booking (its footage files under that shoot), if one does. */
-const shootOfBooking = (booking) => MarketingShoot.findOne({ bookingId: booking._id }).sort({ shootDate: 1 }).lean();
+const shootOfBooking = (booking) => MarketingShoot.findOne({ bookingId: booking._id, status: { $ne: 'cancelled' } }).sort({ shootDate: 1 }).lean(); // never a cancelled one (audit CP-17)
 
 const recordFor = async (booking, day) =>
   (await WorkFootage.findOne({ bookingId: booking._id, day })) ?? new WorkFootage({ bookingId: booking._id, day, folderName: footageFolderName(booking, day) });
@@ -85,12 +88,19 @@ const checkFolderLink = async (url) => {
   }
 };
 
-const dayView = (booking, day, rec, { user, needsContent }) => ({
+/**
+ * The links of a day for this viewer. The day's own shared Dropbox FOLDER link (source 'dropbox', made by syncWorkFolder) holds every
+ * artist's raw footage and the Edited/ folder — videos still waiting for the Creative Director — and never expires: Marketing (and the
+ * Creative Director) only. The artists hand in and see their own links; their files reach them through the app (2026-12-17).
+ */
+const linksFor = (rec, { user, marketing }) => (rec?.links ?? []).filter((l) => marketing || l.source !== 'dropbox').map((l) => linkView(l, user?._id));
+
+const dayView = (booking, day, rec, { user, needsContent, marketing = false }) => ({
   day,
   folderName: rec?.folderName || footageFolderName(booking, day),
   state: footageState(rec),
   due: footageDue({ needsContent, day, today: todayIst(), rec }),
-  links: (rec?.links ?? []).map((l) => linkView(l, user?._id)),
+  links: linksFor(rec, { user, marketing }),
   files: (rec?.files ?? []).map((f) => ({ name: f.name, size: f.size ?? 0, modifiedAt: f.modifiedAt ?? null })),
   totalBytes: rec?.totalBytes ?? 0,
   size: sizeLabel(rec?.totalBytes),
@@ -111,10 +121,10 @@ const bookingView = async (booking, req, { marketing, onTeam }) => {
     service: booking.service ?? '',
     needsContent,
     shoot: shoot ? { id: idOf(shoot), title: shoot.title } : null,
-    dropbox: { enabled: dropboxEnabled(), root: dropboxRoot() },
+    dropbox: { enabled: dropboxEnabled(), root: marketing ? dropboxRoot() : '' }, // where the company keeps its files: Marketing's
     canAdd: onTeam || marketing,
     isMarketing: marketing,
-    days: days.map((d) => dayView(booking, d, byDay.get(d), { user: req.user, needsContent })),
+    days: days.map((d) => dayView(booking, d, byDay.get(d), { user: req.user, needsContent, marketing })),
   };
 };
 
@@ -212,6 +222,8 @@ export const removeFootageLink = asyncHandler(async (req, res) => {
   const rec = await WorkFootage.findOne({ bookingId: a.booking._id, 'links._id': req.params.linkId });
   if (!rec) bad(res, 'That link is not on this work.', 404);
   const link = rec.links.id(req.params.linkId);
+  // the day's own shared folder link is Marketing's (linksFor), even though the artist whose upload made it is its `addedBy`
+  if (link.source === 'dropbox' && !a.marketing) bad(res, 'That link is not on this work.', 404);
   if (idOf(link.addedBy) !== idOf(req.user._id) && !canManageCreative(req.user)) bad(res, 'Only the person who added the link, or a Marketing Manager, can take it off.', 403);
   if (link.assetId) {
     const asset = await MarketingAsset.findById(link.assetId).select('stage').lean();
@@ -382,10 +394,13 @@ export const setFootageStatus = asyncHandler(async (req, res) => {
   if (status === 'in_edit') {
     const memberId = String(req.body?.editorMemberId ?? '');
     if (!mongoose.isValidObjectId(memberId)) bad(res, 'Choose the editor.');
-    const member = await MarketingTeamMember.findById(memberId).select('name').lean();
+    const member = await MarketingTeamMember.findById(memberId).select('name isActive').lean();
     if (!member) bad(res, 'That editor is not on the team.', 404);
+    if (member.isActive === false) bad(res, `${member.name} is no longer active on the team. Choose another editor.`);
     rec.editorMemberId = member._id;
     rec.editorName = member.name ?? '';
+    // its task may be gone (deleted by hand before job tasks were protected) — the editor then gets a new one
+    if (rec.taskId && !(await MarketingTask.exists({ _id: rec.taskId }))) rec.taskId = null;
     if (!rec.taskId) {
       const task = await MarketingTask.create({
         title: `Edit the footage — ${rec.folderName}`.slice(0, 300),
@@ -398,8 +413,20 @@ export const setFootageStatus = asyncHandler(async (req, res) => {
       });
       rec.taskId = task._id;
     } else {
-      await MarketingTask.updateOne({ _id: rec.taskId }, { $set: { assigneeId: member._id } });
+      // handed again (another editor, or edited footage sent back for more work): the task is theirs and open again
+      const reopen = rec.status === 'edited' ? { status: 'in_progress', progress: 50, completedAt: null, completedByActivityId: null } : {};
+      await MarketingTask.updateOne({ _id: rec.taskId }, { $set: { assigneeId: member._id, ...reopen } });
     }
+  }
+  // the task follows the footage (services/taskJobs.js): marked edited closes it; taken back to "new" removes it from the editor's list
+  if (status === 'edited' && rec.taskId) {
+    await MarketingTask.updateOne({ _id: rec.taskId, status: { $ne: 'completed' } }, { $set: { status: 'completed', progress: 100, completedAt: new Date() } });
+  }
+  if (status === 'new' && rec.taskId) {
+    await dropJobTask(rec.taskId);
+    rec.taskId = null;
+    rec.editorMemberId = null;
+    rec.editorName = '';
   }
   rec.status = status;
   rec.statusAt = new Date();

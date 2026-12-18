@@ -18,6 +18,8 @@ const crewSchema = new mongoose.Schema(
     employeeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', default: null },
     name: { type: String, default: '', trim: true, maxlength: 100 },
     role: { type: String, default: '', trim: true, maxlength: 80 },
+    // an artist on the marketing-shoot WORK this shoot is linked to: kept in step with the work's artists (services/shootWork.js)
+    fromWork: { type: Boolean, default: undefined },
   },
   { _id: false },
 );
@@ -85,6 +87,7 @@ const costLineSchema = new mongoose.Schema(
     category: { type: String, enum: SHOOT_COST_CATEGORIES, default: 'other' },
     label: { type: String, default: '', trim: true, maxlength: 120 },
     amount: { type: Number, required: true, min: 0 },
+    talentKey: { type: String, default: undefined }, // a talent line's fee (services/talent.js keeps it equal to the line)
   },
   { _id: false },
 );
@@ -144,6 +147,29 @@ const marketingShootSchema = new mongoose.Schema(
     documents: { type: [documentSchema], default: [] }, // PDFs on the moodboard / storyboard
     // the celebrities in the shoot (Portfolio Management → Celebrities) — a celebrity shoot; its gallery items are their portfolio
     celebrityIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'MarketingCelebrity' }], default: [] },
+    // WHO IS IN FRONT OF THE CAMERA (2026-12-17, utils/talent.js): brides (from the booking), models, celebrities, influencers, others —
+    // each line its person, role on the day, fee (a cost line) and release. celebrityIds is kept equal to the talent-list people here.
+    talent: {
+      type: [
+        {
+          key: { type: String, required: true },
+          kind: { type: String, enum: ['bride', 'model', 'celebrity', 'influencer', 'other'], required: true },
+          talentId: { type: mongoose.Schema.Types.ObjectId, ref: 'MarketingCelebrity', default: null },
+          bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', default: null },
+          name: { type: String, default: '', trim: true, maxlength: 120 },
+          role: { type: String, default: '', trim: true, maxlength: 80 },
+          fee: { type: Number, default: null, min: 0 },
+          releaseId: { type: mongoose.Schema.Types.ObjectId, ref: 'TalentRelease', default: null },
+          agreementId: { type: mongoose.Schema.Types.ObjectId, ref: 'TalentAgreement', default: null },
+          _id: false,
+        },
+      ],
+      default: [],
+    },
+    // the bride's private page of her finals (30 days, no Dropbox link given out)
+    finalsShare: { token: { type: String, default: undefined }, expiresAt: { type: Date, default: undefined } },
+    // the highest talent line key number ever given ("t7" → 7): a removed line's key is never given to someone else (audit TL-4)
+    talentSeq: { type: Number, default: 0 },
     vendors: { type: [shootVendorSchema], default: [] },
     // COST & APPROVAL (utils/shootCost.js, controllers/shootCostController.js): the cost = the vendors' amounts + these lines. It goes to
     // the Finance Head; a shoot with a cost goes into production only once it is approved (the approved amount stays the limit).
@@ -165,7 +191,52 @@ const marketingShootSchema = new mongoose.Schema(
     costHistory: { type: [costEventSchema], default: [] },
     // the work (a CRM booking) the shoot covers, when it covers one — the booking's Content card reads the shoot through this
     bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', default: null },
+    // the shoot's MAKEUP (2026-12-17 — services/shootMakeup.js): a Marketing shoot needs makeup → the server makes its makeup booking
+    // (Booking workType marketing_shoot, ₹0, its packages' price as the value given) and keeps it in step — the shoot's day and place,
+    // these packages and times; bookingId above is then that booking. The Artist Head assigns its artists there. Off (or the shoot
+    // cancelled) → the booking is cancelled.
+    makeup: {
+      needed: { type: Boolean, default: false },
+      packageIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Package' }], default: undefined },
+      districtId: { type: mongoose.Schema.Types.ObjectId, ref: 'District', default: null },
+      pincode: { type: String, default: '', trim: true, maxlength: 6 },
+      startTime: { type: String, default: '', trim: true, maxlength: 5 }, // HH:mm ('' = the shoot's start)
+      endTime: { type: String, default: '', trim: true, maxlength: 5 },
+    },
     rescheduleCount: { type: Number, default: 0, min: 0 },
+    // ── Portfolio automation (2026-12-17) ──
+    code: { type: String, default: '' }, // SH-0042 (utils/shootFolder.js shootCode) — given once, names its Dropbox folder
+    // its folder in the company Dropbox (services/shootDropbox.js): made when the shoot is planned; raw footage and edits picked up
+    dropbox: {
+      path: { type: String, default: '' },
+      rawRequestUrl: { type: String, default: '' }, // the upload page into "01 Raw" (no Dropbox login needed)
+      rawRequestId: { type: String, default: '' },
+      sharedFolderId: { type: String, default: '' }, // once shared with an editor
+      members: { type: [{ memberId: { type: mongoose.Schema.Types.ObjectId, ref: 'MarketingTeamMember' }, email: String, addedAt: Date, removedAt: { type: Date, default: null }, _id: false }], default: [] },
+      rawSeen: { type: [String], default: [] }, // file paths already counted
+      rawFiles: { type: Number, default: 0 },
+      rawBytes: { type: Number, default: 0 },
+      rawAt: { type: Date, default: null }, // when the first raw file arrived
+      editsSeen: { type: [String], default: [] },
+      // files put in "02 Edits" whose name matches no edit: someone assigns them with one tap
+      unsorted: { type: [{ path: String, name: String, size: Number, at: Date, _id: false }], default: [] },
+      preparedAt: { type: Date, default: null },
+      checkedAt: { type: Date, default: null },
+      problem: { type: String, default: '' }, // the last Dropbox trouble, said plainly
+    },
+    // what the automation did on its own, newest last ("Moved to In Production — the shoot day") — the shoot header shows it
+    autoLog: { type: [{ at: { type: Date, default: Date.now }, text: { type: String, maxlength: 200 }, _id: false }], default: [] },
+    // milestones the automation marked done from facts (raw footage arrived, every edit approved, every output posted) — logged work
+    // still counts first (services/marketingShootSync.js)
+    autoDone: { production: { type: Date, default: null }, post_production: { type: Date, default: null }, distribution: { type: Date, default: null } },
+    // reminders already sent for this shoot (services/portfolioAutomation.js): each key once
+    reminded: { type: [String], default: [] },
+    // its planned outputs are run as edit jobs (services/shootEdits.js) — set for shoots planned from 2026-12-17 on, or when a manager
+    // asks for an older shoot ("Make edit jobs"); shoots planned before never get edit jobs on their own (audit CP-1)
+    editsManaged: { type: Boolean, default: undefined },
+    // a manager set the status by hand: the automation moves it on again only after something new happens (audit CP-7)
+    statusByHandAt: { type: Date, default: null },
+    statusByHandName: { type: String, default: '' },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { timestamps: true },
@@ -173,8 +244,11 @@ const marketingShootSchema = new mongoose.Schema(
 
 marketingShootSchema.index({ shootDate: 1, brand: 1 });
 marketingShootSchema.index({ status: 1, shootDate: 1 });
+marketingShootSchema.index({ code: 1 }, { sparse: true });
 marketingShootSchema.index({ bookingId: 1 });
 marketingShootSchema.index({ celebrityIds: 1 });
+marketingShootSchema.index({ 'talent.talentId': 1 });
+marketingShootSchema.index({ 'finalsShare.token': 1 }, { sparse: true });
 marketingShootSchema.index({ 'vendors.vendorId': 1 });
 // Finance → Project budgets → Marketing shoots: the costs waiting for the Finance Head
 marketingShootSchema.index({ costStatus: 1, costRequestedAt: 1 });

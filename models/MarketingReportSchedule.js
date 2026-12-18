@@ -5,7 +5,7 @@ import mongoose from 'mongoose';
 const schema = new mongoose.Schema(
   {
     key: { type: String, required: true, unique: true }, // e.g. 'team.weekly'
-    module: { type: String, enum: ['team', 'campaigns', 'leads'], required: true },
+    module: { type: String, enum: ['team', 'campaigns', 'leads', 'shoots'], required: true },
     kind: { type: String, required: true }, // the module's report type
     label: { type: String, required: true },
     cadence: { type: String, enum: ['weekly', 'monthly', 'quarterly'], required: true },

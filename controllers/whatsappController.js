@@ -61,7 +61,7 @@ export const renderPrintPdf = async (req, res) => {
   }
 };
 
-export const sendWhatsAppDocument = async (req, res) => {
+export const createSendWhatsAppDocument = ({ renderHtml = htmlToPdf } = {}) => async (req, res) => {
   const mode = req.params.mode === 'send' ? 'send' : 'handover';
   const kind = String(req.body.kind || '').toLowerCase();
   // 'confirmation' = the Booking Confirmation PDF from the Bookings list.
@@ -70,22 +70,29 @@ export const sendWhatsAppDocument = async (req, res) => {
   if (!['quotation', 'invoice', 'confirmation'].includes(kind)) {
     return res.status(400).json({ ok: false, error: 'kind must be quotation, invoice or confirmation.' });
   }
-  // Either a ready PDF, or the CRM's own print HTML (field `html`), which is
-  // rendered here with headless Chrome so the customer gets exactly the page
-  // "Print Full GST Invoice" produces.
-  let pdf = req.file?.buffer;
-  if ((!pdf || pdf.length === 0) && typeof req.body.html === 'string' && req.body.html.trim()) {
+  // Either the CRM's print HTML (field `html`, rendered with headless Chrome
+  // so the customer gets the exact print page) or a ready PDF buffer (`file`).
+  // If both are sent and headless Chrome fails on this host, fall back cleanly
+  // to the client-built PDF buffer rather than failing the send.
+  const isPdfBuffer = (buf) => Boolean(buf && buf.length >= 5 && buf.subarray(0, 5).toString('latin1') === '%PDF-');
+  const uploadedPdf = req.file?.buffer;
+  let pdf = uploadedPdf;
+  if (typeof req.body.html === 'string' && req.body.html.trim()) {
     try {
-      pdf = await htmlToPdf(req.body.html);
+      pdf = await renderHtml(req.body.html);
     } catch (err) {
       console.error('htmlToPdf failed:', err.message);
-      return res.status(500).json({ ok: false, error: 'Could not create the invoice PDF on the server. Nothing was sent.' });
+      if (isPdfBuffer(uploadedPdf)) {
+        pdf = uploadedPdf;
+      } else {
+        return res.status(500).json({ ok: false, error: 'Could not create the invoice PDF on the server. Nothing was sent.' });
+      }
     }
   }
   if (!pdf || pdf.length === 0) {
     return res.status(400).json({ ok: false, error: 'No PDF was attached.' });
   }
-  if (pdf.subarray(0, 5).toString('latin1') !== '%PDF-') {
+  if (!isPdfBuffer(pdf)) {
     return res.status(400).json({ ok: false, error: 'The attached file is not a PDF.' });
   }
 
@@ -203,6 +210,8 @@ export const sendWhatsAppDocument = async (req, res) => {
     inFlight.delete(lockKey);
   }
 };
+
+export const sendWhatsAppDocument = createSendWhatsAppDocument();
 
 // @route GET /api/whatsapp/history?bookingId= — what the CRM already sent
 export const getWhatsAppHistory = async (req, res) => {

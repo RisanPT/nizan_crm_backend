@@ -57,11 +57,16 @@ export const peerReviewRefusal = ({ post, employeeId, artistId }) => {
   return null;
 };
 
-/** Why [user] may not write the Artist Head's review of [artistId] on [booking] (null = they may). */
-export const headReviewRefusal = ({ user, booking, artistId }) => {
+/**
+ * Why [user] may not write the Artist Head's review of [artistId] on [booking] (null = they may). Never on a booking she worked herself —
+ * her team-mates' work is judged by another head (2026-12-17: only her own name was refused). [closing]: accepting an open rejection
+ * again — she may have left the booking since (or it was cancelled), and it must still be closable.
+ */
+export const headReviewRefusal = ({ user, booking, artistId, closing = false }) => {
   if (!canHeadReview(user)) return fail('Only the Artist Head, the Creative Director or management can review the artists\' work.', 403);
-  if (!isWorkArtist(booking, artistId)) return fail('That artist did not work this booking.', 404);
   if (idOf(user?.employeeId) && idOf(user.employeeId) === String(artistId)) return fail('You cannot write the head\'s review of your own work.', 403);
+  if (idOf(user?.employeeId) && isWorkArtist(booking, user.employeeId)) return fail('You worked this booking yourself — another head reviews its artists.', 403);
+  if (!closing && !isWorkArtist(booking, artistId)) return fail('That artist did not work this booking.', 404);
   return null;
 };
 

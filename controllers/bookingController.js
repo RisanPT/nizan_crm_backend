@@ -29,7 +29,11 @@ import Customer from '../models/Customer.js';
 import ServicePackage from '../models/Package.js';
 import Lead from '../models/Lead.js';
 import { regionScopedMatch, isFullGeoAccess } from '../utils/geoScope.js';
-import { makeCountsTowardSales } from '../utils/salesRules.js';
+import { makeCountsTowardSales, invalidateSalesRules } from '../utils/salesRules.js';
+import { moneyForWorkType, zeroItemCharges, isNonPayingWork, workTypeOf } from '../utils/workType.js';
+import { influencerFields } from '../services/influencerLink.js';
+import { afterWorkDeleted, afterWorkSaved, checkShootChoice } from '../services/shootWork.js';
+import { isShootWorkType, MARKETING_SHOOT_FROM_PLANNER, shootOwnedEditMessage } from '../utils/shootWork.js';
 import { SALES_TARGET_ROLES } from '../utils/salesAchievement.js';
 import { slotAvailability, blockedDatesAmong, blockedDatesMessage } from './slotController.js';
 import { dayKey } from '../utils/slots.js';
@@ -1222,6 +1226,9 @@ export const createBooking = async (req, res) => {
     allowDuplicate,
   } = req.body;
 
+  // a Marketing shoot is one shoot run from Marketing → Shoot Planner: its Makeup part makes its booking (services/shootMakeup.js)
+  if (req.user && workTypeOf(req.body?.workType) === 'marketing_shoot') return res.status(400).json({ message: MARKETING_SHOOT_FROM_PLANNER });
+
   try {
     const normalizedStatus = req.user
       ? 'confirmed'
@@ -1371,6 +1378,29 @@ export const createBooking = async (req, res) => {
         });
       }
     }
+    // A no-income work (influencer / marketing shoot / complimentary — utils/workType.js) is chosen by staff
+    // only, never on the client's form: its package price is kept as the value given and nothing is charged
+    // (no advance, discount, dues, invoice or sales voucher; left out of sales by utils/salesRules.js).
+    const workMoney = moneyForWorkType({
+      workType: fromForm || !req.user ? 'client' : req.body?.workType,
+      totalPrice: finalTotalPrice,
+    });
+    let totalToSave = finalTotalPrice;
+    let itemsToSave = normalizedBookingItems;
+    if (!workMoney.charge) {
+      totalToSave = 0;
+      advanceToSave = 0;
+      discountToSave = 0;
+      discountValueToSave = 0;
+      itemsToSave = zeroItemCharges(normalizedBookingItems);
+    }
+    // an influencer collaboration's influencer: their handle, tied to their Talent-list entry when there is one
+    const influencer = req.user && !fromForm ? await influencerFields(req.body?.influencerHandle) : {};
+    if (influencer.error) return res.status(400).json({ message: influencer.error });
+    // a marketing shoot / influencer collaboration booked as a work: the shoot plan it is for — picked on the form, else (a marketing
+    // shoot, or "Make a new shoot plan") a new draft (services/shootWork.js)
+    const shootChoice = req.user && !fromForm && isShootWorkType(workMoney.workType) ? await checkShootChoice(req.body?.shootId) : null;
+    if (shootChoice && !shootChoice.ok) return res.status(400).json({ message: shootChoice.message });
     const summaryAssignedStaff =
       normalizedBookingItems.length > 0
         ? summarizeAssignedStaff(normalizedBookingItems, normalizedAssignedStaff)
@@ -1577,12 +1607,16 @@ export const createBooking = async (req, res) => {
       staffInstructions,
       internalRemarks,
       contentCreationRequired,
-      influencerWork,
+      influencerWork: workMoney.workType === 'influencer' ? true : influencerWork,
+      workType: workMoney.workType,
+      valueGiven: workMoney.valueGiven,
+      ...(influencer.influencerHandle !== undefined ? { influencerHandle: influencer.influencerHandle } : {}),
+      ...(influencer.talentId ? { talentId: influencer.talentId } : {}),
       bookingDate: effectiveSchedule.bookingDateValue,
       selectedDates: effectiveSchedule.selectedDates,
       serviceStart: effectiveSchedule.serviceStartValue,
       serviceEnd: effectiveSchedule.serviceEndValue,
-      totalPrice: finalTotalPrice,
+      totalPrice: totalToSave,
       advanceAmount: advanceToSave,
       discountAmount: discountToSave,
       discountType,
@@ -1590,7 +1624,7 @@ export const createBooking = async (req, res) => {
       discountReason: (discountReason ?? discountNote ?? '').toString().trim(),
       assignedStaff: summaryAssignedStaff,
       addons: normalizedAddons,
-      bookingItems: normalizedBookingItems,
+      bookingItems: itemsToSave,
       pocId: pocId ?? '',
       pocName: pocName ?? '',
       pocPhone: pocPhone ?? '',
@@ -1650,9 +1684,13 @@ export const createBooking = async (req, res) => {
       console.error('trip_assigned notify failed:', notifyErr.message);
     }
 
+    // a no-income work is out of the sales figures at once (they cache the list for a minute)
+    if (!workMoney.charge) invalidateSalesRules();
+
     let invoiceEmailSent = false;
     if (
       normalizedStatus === 'confirmed' &&
+      workMoney.charge && // a no-income work is charged nothing: no advance invoice to send
       !isLegacyBooking &&
       !isPlaceholderEmail(normalizedEmail)
     ) {
@@ -1681,7 +1719,9 @@ export const createBooking = async (req, res) => {
       : null;
     // automatic allocation (when switched on): a staff-made booking is confirmed — clean matches get their team now
     const allocation = fourthPlan || choice ? null : await safeAllocation(() => autoAllocateBooking(booking.toObject(), { user: req.user, source: 'create' }));
-    const fresh = allocation || fourthWork || artistPick ? await Booking.findById(booking._id) : null;
+    // its shoot plan (after the artists went on, so the plan's crew has them)
+    const linkedShoot = shootChoice ? await afterWorkSaved(booking._id, { user: req.user, choice: shootChoice }) : null;
+    const fresh = allocation || fourthWork || artistPick || linkedShoot ? await Booking.findById(booking._id) : null;
 
     res.status(201).json({
       ...(fresh ?? booking).toObject(),
@@ -1928,6 +1968,8 @@ export const updateBooking = async (req, res) => {
 
     if (
       nextStatus == 'confirmed' &&
+      // a Marketing shoot's makeup booking has no client to send an invoice to (services/shootMakeup.js)
+      workTypeOf(booking.workType) !== 'marketing_shoot' &&
       (!effectiveNextEmail ||
         (isPlaceholderEmail(effectiveNextEmail) && !nextLegacyBooking))
     ) {
@@ -2016,6 +2058,35 @@ export const updateBooking = async (req, res) => {
     booking.assignedStaff = finalAssignedStaff;
     booking.addons = addons != null ? normalizedAddons : booking.addons;
     booking.bookingItems = bookingItems != null ? finalBookingItems : booking.bookingItems;
+    // The work type (utils/workType.js): a no-income work keeps its package price as the value given and is
+    // charged nothing — an edit that sends no prices keeps the value saved before.
+    const wasWorkType = booking.workType || 'client';
+    const workMoney = moneyForWorkType({
+      workType: req.body?.workType !== undefined && req.body?.workType !== null ? req.body.workType : booking.workType,
+      totalPrice: finalTotalPrice,
+      previousValue: booking.valueGiven,
+    });
+    booking.workType = workMoney.workType;
+    booking.valueGiven = workMoney.valueGiven;
+    if (!workMoney.charge) {
+      booking.totalPrice = 0;
+      booking.advanceAmount = 0;
+      booking.discountAmount = 0;
+      booking.discountValue = 0;
+      booking.bookingItems = zeroItemCharges(booking.bookingItems);
+      if (workMoney.workType === 'influencer') booking.influencerWork = true;
+    }
+    const workTypeTouched = wasWorkType !== workMoney.workType || !workMoney.charge;
+    const influencer = await influencerFields(req.body?.influencerHandle, { currentTalentId: booking.talentId ?? null });
+    if (influencer.error) return res.status(400).json({ message: influencer.error });
+    // a marketing shoot / influencer collaboration: a shoot plan picked for it (services/shootWork.js); none sent = the one it has (a
+    // marketing shoot with none gets a new one); 'none' = an influencer collaboration's plan lets go
+    // a Marketing shoot is made only from Marketing → Shoot Planner (services/shootMakeup.js) — no work becomes one here
+    if (wasWorkType !== 'marketing_shoot' && workMoney.workType === 'marketing_shoot') return res.status(400).json({ message: MARKETING_SHOOT_FROM_PLANNER });
+    const shootChoice = isShootWorkType(workMoney.workType) ? await checkShootChoice(req.body?.shootId, booking._id) : null;
+    if (shootChoice && !shootChoice.ok) return res.status(400).json({ message: shootChoice.message });
+    if (influencer.influencerHandle !== undefined) booking.influencerHandle = influencer.influencerHandle;
+    if (influencer.talentId) booking.talentId = influencer.talentId;
     booking.pocId = pocId ?? booking.pocId;
     booking.pocName = pocName ?? booking.pocName;
     booking.pocPhone = pocPhone ?? booking.pocPhone;
@@ -2038,6 +2109,10 @@ export const updateBooking = async (req, res) => {
     } catch (driverDayErr) {
       console.error('driver-day rule failed (booking saved without it):', driverDayErr);
     }
+    // a Marketing shoot's makeup booking: its day, time, place, packages, type and cancelling are its shoot's (Marketing → Shoot
+    // Planner, services/shootMakeup.js) — here only the artists, vehicle and notes
+    const shootOwned = shootOwnedEditMessage(intelBefore, booking.toObject());
+    if (shootOwned) return res.status(409).json({ message: shootOwned });
     // the venue moved (pincode / address / map link changed): its stored geography follows — best effort, never blocks the save
     if (geoInputsChanged(geoBefore, booking)) {
       const venueGeo = await geographyOf({ pincode: booking.pincode, address: booking.address, mapUrl: booking.mapUrl });
@@ -2079,10 +2154,14 @@ export const updateBooking = async (req, res) => {
     const shouldSendCompletionInvoice =
       previousStatus != 'completed' &&
       String(updatedBooking.status ?? '').toLowerCase() == 'completed' &&
-      !updatedBooking.completionInvoiceSentAt;
+      !updatedBooking.completionInvoiceSentAt &&
+      !isNonPayingWork(updatedBooking); // a no-income work has no invoice
+
+    // the sales figures cache the no-income works for a minute: a work made / unmade free counts again at once
+    if (workTypeTouched) invalidateSalesRules();
 
     let invoiceEmailSent = false;
-    if (shouldSendAdvanceInvoice) {
+    if (shouldSendAdvanceInvoice && !isNonPayingWork(updatedBooking)) {
       try {
         if (
           !updatedBooking.legacyBooking &&
@@ -2146,8 +2225,16 @@ export const updateBooking = async (req, res) => {
       clientMediaUrl = await clientMediaUrlFor(updatedBooking, req.user);
     }
 
+    // a shoot work (marketing shoot, influencer collaboration): its plan follows it (day, time, place, artists, cancelled, done); one
+    // that stopped being one lets its plan go
+    let linkedShoot = updatedBooking.shootId ?? null;
+    if (shootChoice || isShootWorkType(wasWorkType)) {
+      linkedShoot = await afterWorkSaved(updatedBooking._id, { user: req.user, choice: shootChoice, before: { workType: wasWorkType } });
+    }
+
     res.json({
       ...updatedBooking.toObject(),
+      shootId: linkedShoot,
       invoiceEmailSent,
       completionInvoiceEmailSent,
       reviewUrl,
@@ -2169,6 +2256,8 @@ export const deleteBooking = async (req, res) => {
     if (booking) {
       const intelBefore = booking.toObject();
       await booking.deleteOne();
+      // a shoot plan that named it lets go of it (services/shootWork.js)
+      await afterWorkDeleted(booking);
       // its artists' slots are free again, and the freed days are recorded (booking intelligence)
       await safeIntel(() => releaseAllocationsOf(booking._id));
       await safeIntel(() => recordBookingChange({ before: intelBefore, after: null, user: req.user }));

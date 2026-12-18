@@ -105,15 +105,23 @@ export const timeboxLinks = async (members) => {
   const userIds = members.map((m) => m.userId).filter((v) => v && mongoose.isValidObjectId(String(v)));
   const users = userIds.length ? await User.find({ _id: { $in: userIds } }).select('employeeId').lean() : [];
   const empByUser = new Map(users.filter((u) => u.employeeId).map((u) => [idOf(u), idOf(u.employeeId)]));
-  const empIds = [...new Set([...empByUser.values()])];
+  const direct = members.map((m) => idOf(m.employeeId)).filter((v) => v && mongoose.isValidObjectId(v));
+  const empIds = [...new Set([...empByUser.values(), ...direct])];
   const emps = empIds.length ? await Employee.find({ _id: { $in: empIds } }).select('timeboxEmployeeId').lean() : [];
   const tbByEmp = new Map(emps.filter((e) => e.timeboxEmployeeId != null).map((e) => [idOf(e), e.timeboxEmployeeId]));
   for (const m of members) {
     const emp = m.userId ? empByUser.get(idOf(m.userId)) : null;
     if (emp && tbByEmp.has(emp)) out.set(idOf(m), { timeboxId: Number(tbByEmp.get(emp)), employeeId: emp, via: 'login' });
   }
+  // HR's record of the member (2026-12-17: members put on the team from HR, often with no login yet — services/marketingTeamSync.js)
   for (const m of members) {
-    if (out.has(idOf(m)) || (m.userId && empByUser.get(idOf(m.userId)))) continue; // a login with its own employee is never second-guessed
+    const emp = idOf(m.employeeId);
+    if (!out.has(idOf(m)) && emp && tbByEmp.has(emp)) out.set(idOf(m), { timeboxId: Number(tbByEmp.get(emp)), employeeId: emp, via: 'hr' });
+  }
+  for (const m of members) {
+    // not linked yet: the ONE person of that exact name with a Timebox id (2026-12-17: also when her login's HR record has no Timebox
+    // id — the Timebox import often made a second record for her, which carries it)
+    if (out.has(idOf(m))) continue;
     const name = String(m.name ?? '').trim();
     if (!name) continue;
     const rx = new RegExp(`^\\s*${escapeRx(name)}\\s*$`, 'i');

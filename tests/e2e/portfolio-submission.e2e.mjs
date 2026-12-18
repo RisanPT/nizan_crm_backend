@@ -263,6 +263,11 @@ await check('submit: the edited film + a raw clip, her own finished unused files
   assert.ok(!(await galleryIds()).includes(SUB));
   assert.equal((await myPost(nihala, SUB))?.review?.state, 'submitted', 'her My Works shows it, waiting');
   assert.equal((await myPost(sana, SUB))?.review?.state, 'submitted');
+  // an older app sends no look: the full look, the day's team (the user, 2026-12-16)
+  assert.equal(it.look, 'full');
+  const leadView = (await myPost(nihala, SUB)).review;
+  assert.deepEqual([leadView.look, leadView.label, leadView.byMe], ['full', 'Full look', true]);
+  assert.equal((await myPost(sana, SUB)).review.byMe, false, 'her team-mate sees it, but did not send it (no "Take it back")');
 });
 
 await check('the CD\'s list: the work, who, her note, the raw clips; the CDs are told (admin copied); nobody else gets the list', async () => {
@@ -279,6 +284,7 @@ await check('the CD\'s list: the work, who, her note, the raw clips; the CDs are
   assert.notEqual(x.raw[0].name, x.raw[1].name);
   assert.ok(x.raw.every((r) => r.saved && r.saved !== r.name), 'its Dropbox name too');
   assert.deepEqual(x.people.map((p) => p.name).sort(), ['Nihala P T', 'Sana Hair']);
+  assert.deepEqual([x.look, x.label], ['full', 'Full look']);
   assert.equal(x.mine, false);
   assert.ok(list.body.reasons.length >= 5);
   for (const who of [nihala, mkt, fida]) assert.equal((await call('GET', '/manage/submissions', who)).status, 403);
@@ -291,8 +297,14 @@ await check('the CD\'s list: the work, who, her note, the raw clips; the CDs are
   assert.equal((await notes(nihala, 'portfolio_submitted')).length, 0, 'not the one who sent it');
 });
 
-await check('who plays it and its raw clips: its own artists and the CD — nobody else', async () => {
-  for (const who of [nihala, sana, cd, admin]) assert.equal((await call('GET', `/items/${SUB}/media`, who)).status, 200, who.user.name);
+await check('who plays it while it waits: the CD (and admin) only — its own artists see it "90%" till approved; nobody else', async () => {
+  for (const who of [cd, admin]) assert.equal((await call('GET', `/items/${SUB}/media`, who)).status, 200, who.user.name);
+  // the user, 2026-12-16: "only play when the creative director approved"
+  for (const who of [nihala, sana]) {
+    const r = await call('GET', `/items/${SUB}/media`, who);
+    assert.equal(r.status, 403, who.user.name);
+    assert.equal(r.body.message, 'It plays once the Creative Director approves it.');
+  }
   for (const who of [fida, mkt]) assert.equal((await call('GET', `/items/${SUB}/media`, who)).status, 404, who.user.name);
   const clip = await call('GET', `/items/${SUB}/raw/1`, cd);
   assert.equal(clip.status, 200, JSON.stringify(clip.body));
@@ -314,9 +326,12 @@ await check('approve: into Reels at the top (above an older one), the one who se
   const ids = await reelIds(fida);
   assert.deepEqual(ids.slice(0, 2), [SUB, String(OLD)], 'newest live first; the older one (no liveAt) after');
   assert.ok((await galleryIds()).includes(SUB));
+  assert.equal((await call('GET', `/items/${SUB}/media`, nihala)).status, 200, 'approved: it plays for her now');
+  assert.equal((await call('GET', `/items/${SUB}/media`, fida)).status, 200, 'and for everyone in the gallery');
   const told = await notes(nihala, 'portfolio_approved');
   assert.equal(told.length, 1);
   assert.equal(told[0].title, 'Your video is in Reels');
+  assert.equal((await notes(sana, 'portfolio_approved')).length, 1, 'a full look: the assistant is told too — it is in her portfolio as well');
   assert.equal((await call('PUT', `/manage/items/${SUB}/review`, cd, { action: 'approve' })).status, 409, 'in Reels already');
   assert.ok(await waitFor(async () => (await Item.findById(SUB).lean()).reviewRound === 1), 'sent to the panel (Auto-send on)');
   assert.equal(await ReelTask.countDocuments({ itemId: SUB, status: 'open' }), 1);
@@ -374,6 +389,7 @@ await check('send back a reel in Reels: a note is required; gone for everyone el
   assert.equal((await call('PUT', `/manage/items/${SUB}/review`, cd, { action: 'send_back', reasons: ['audio'], note: 'Again please' })).status, 409, 'with her already');
   assert.equal((await call('PUT', `/manage/items/${SUB}/review`, cd, { action: 'approve' })).status, 409, 'wait for the new version');
   assert.equal((await call('GET', `/items/${SUB}/media`, fida)).status, 404);
+  assert.equal((await call('GET', `/items/${SUB}/media`, nihala)).status, 200, 'sent back: she watches it to re-edit');
   assert.equal((await call('GET', '/manage/submissions?state=returned', cd)).body.counts.returned, 1);
 });
 
@@ -402,12 +418,13 @@ await check('hers only; the old file goes into its history with why; a stale app
   assert.ok(!(await reelIds(nihala)).includes(SUB), 'not locked any more, and not in Reels till approved');
   const told = await notes(cd, 'portfolio_submitted');
   assert.equal(told[told.length - 1].title, 'New version (v2) from Nihala P T');
-  // the earlier file plays for the CD and her, nobody else
+  // the earlier file plays for the CD; for her not while the new one waits (2026-12-16), nobody else ever
   const v1 = await call('GET', `/items/${SUB}/versions/0/media`, cd);
   assert.equal(v1.status, 200);
   assert.equal(v1.body.version, 1);
   assert.match(v1.body.stream, /^\/marketing\/media\/stream\//);
-  assert.equal((await call('GET', `/items/${SUB}/versions/0/media`, nihala)).status, 200);
+  assert.equal((await call('GET', `/items/${SUB}/versions/0/media`, nihala)).status, 403);
+  assert.equal((await call('GET', `/items/${SUB}/media`, nihala)).status, 403, 'v2 waits: hers to see at 90%');
   assert.equal((await call('GET', `/items/${SUB}/versions/0/media`, fida)).status, 404);
   assert.equal((await call('GET', `/items/${SUB}/versions/3/media`, cd)).status, 404);
   const stale = await call('PUT', `/manage/items/${SUB}/review`, cd, { action: 'approve', version: 1 });
@@ -556,6 +573,139 @@ await check('a double tap on Submit: ONE goes in; its files stay taken by it (th
   assert.ok(ups[0].usedBy);
   assert.equal((await call('POST', `/works/${B1}/submit`, nihala, body)).status, 409, 'and cannot be sent again');
   assert.equal(await Item.countDocuments({ title: 'Double tap' }), 1);
+});
+
+console.log('Full look or one part (the user, 2026-12-16)');
+await check('her guessed part on each work comes with it: put down as "Hair" → hair; nothing says (no skills, a plain role) → none, she picks', async () => {
+  const w = async (who) => ((await call('GET', '/me?month=all', who)).body.works ?? []).find((x) => x.bookingId === String(B1));
+  assert.deepEqual((await w(nihala)).myParts, []);
+  assert.deepEqual((await w(sana)).myParts, ['hair']);
+});
+
+await check('one part: only she who sent it is credited, for that part — her team-mate never sees it; approved, only she is told', async () => {
+  const body = async (extra) => ({ day: yesterday, editedUploadId: await edited(sana), rawUploadIds: [await rawClip(sana)], title: 'Hair only', ...extra });
+  assert.match((await call('POST', `/works/${B1}/submit`, sana, await body({ look: 'part' }))).body.message, /makeup, hair or saree draping/);
+  assert.match((await call('POST', `/works/${B1}/submit`, sana, await body({ look: 'part', part: 'nails' }))).body.message, /makeup, hair or saree draping/);
+  assert.match((await call('POST', `/works/${B1}/submit`, sana, await body({ look: 'team' }))).body.message, /full look, or just your part/);
+  const ok = await call('POST', `/works/${B1}/submit`, sana, await body({ look: 'part', part: 'hair' }));
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  const id = ok.body.id;
+  const it = await Item.findById(id).lean();
+  assert.equal(it.look, 'part');
+  assert.deepEqual(it.artistIds.map(String), [sana.id], 'her alone, not the lead');
+  assert.deepEqual(it.credits.map((c) => [String(c.employeeId), c.part]), [[sana.id, 'hair']]);
+  const mine = (await myPost(sana, id)).review;
+  assert.deepEqual([mine.state, mine.look, mine.label, mine.byMe], ['submitted', 'part', 'Hair', true]);
+  assert.equal(await myPost(nihala, id), undefined, 'the lead does not see her team-mate\'s hair video');
+  assert.equal((await call('GET', `/items/${id}/media`, nihala)).status, 404, 'nor play it');
+  assert.equal((await call('DELETE', `/items/${id}/submission`, nihala)).status, 409, 'nor take it back');
+  const x = (await call('GET', '/manage/submissions', cd)).body.items.find((i) => i.id === id);
+  assert.deepEqual([x.look, x.label, x.people.map((p) => `${p.name}:${p.part}`)], ['part', 'Hair', ['Sana Hair:hair']]);
+  const [herBefore, leadBefore] = [(await notes(sana, 'portfolio_approved')).length, (await notes(nihala, 'portfolio_approved')).length];
+  assert.equal((await call('PUT', `/manage/items/${id}/review`, cd, { action: 'approve' })).status, 200);
+  assert.equal((await notes(sana, 'portfolio_approved')).length, herBefore + 1);
+  assert.equal((await notes(nihala, 'portfolio_approved')).length, leadBefore, 'the lead is not told: it is not in her portfolio');
+  // in the gallery as Sana's hair video
+  const g = ((await call('GET', '/others?scope=gallery', cd)).body.posts ?? []).find((p) => p.id === id);
+  assert.ok(g, 'in the gallery');
+});
+
+await check('the full look, sent by the assistant: the day\'s team, each with her part; the lead can see it but not take it back', async () => {
+  const ok = await call('POST', `/works/${B1}/submit`, sana, { day: yesterday, editedUploadId: await edited(sana), rawUploadIds: [await rawClip(sana)], title: 'Bride', look: 'full' });
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  const it = await Item.findById(ok.body.id).lean();
+  assert.deepEqual(it.credits.map((c) => `${String(c.employeeId) === nihala.id ? 'lead' : 'sana'}:${c.part}`).sort(), ['lead:', 'sana:hair'], 'the lead\'s part unknown here (the CD sets it) — as for any video added');
+  const lead = (await myPost(nihala, ok.body.id)).review;
+  assert.deepEqual([lead.look, lead.byMe, lead.submittedByName], ['full', false, 'Sana Hair']);
+  assert.equal((await call('DELETE', `/items/${ok.body.id}/submission`, nihala)).status, 409, 'only Sana takes it back');
+  assert.equal((await call('DELETE', `/items/${ok.body.id}/submission`, sana)).status, 200);
+});
+
+console.log('\nFixes of 2026-12-17 (the portfolio review audit)');
+await check('while a full look waits, only the one who sent it sends a newer one — her team-mate cannot replace it unseen; once sent back, any of them can', async () => {
+  dropboxOn();
+  const ok = await call('POST', `/works/${B1}/submit`, sana, { day: yesterday, editedUploadId: await edited(sana), rawUploadIds: [await rawClip(sana)], title: 'Bride', look: 'full' });
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  const ID = ok.body.id;
+  const mine = await edited(nihala);
+  const refused = await call('PUT', `/items/${ID}/version`, nihala, { editedUploadId: mine });
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.message, /Sana Hair sent this video — only she/);
+  const start = await call('POST', `/works/${B1}/submission-video`, nihala, { size: 200, day: yesterday, fileName: 'x.mp4', itemId: ID });
+  assert.equal(start.status, 409, 'not even started for it');
+  assert.equal((await Item.findById(ID).lean()).version ?? 1, 1);
+  const back = await call('PUT', `/manage/items/${ID}/review`, cd, { action: 'send_back', reasons: ['colour'], note: 'Warmer colour please', version: 1 });
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  // Marketing's answer on the old file (as if it had been posted before it was sent back): the new file is decided afresh
+  await Item.updateOne({ _id: ID }, { $set: { post: { state: 'posted', permalink: 'https://www.instagram.com/reel/OLD1/', byName: 'Meera' } } });
+  const v2 = await call('PUT', `/items/${ID}/version`, nihala, { editedUploadId: mine });
+  assert.equal(v2.status, 200, JSON.stringify(v2.body));
+  assert.equal(v2.body.version, 2);
+  const after = await Item.findById(ID).lean();
+  assert.equal(after.post, undefined, 'v2 goes to Ready to post afresh');
+  assert.equal(after.versions[0].post.state, 'posted', 'the old file keeps what was said of it');
+  assert.equal(after.versions[0].byArtist, undefined, 'an artist\'s file: counted on the scorecard');
+  // a sent back from WAITING video cannot be "put back" (it was never in Reels)
+  const again = await call('PUT', `/manage/items/${ID}/review`, cd, { action: 'send_back', reasons: ['colour'], note: 'Still too cold', version: 2 });
+  assert.equal(again.status, 200);
+  const pb = await call('PUT', `/manage/items/${ID}/review`, cd, { action: 'put_back', version: 2 });
+  assert.equal(pb.status, 409);
+  assert.match(pb.body.message, /Only a video that was in Reels/);
+  assert.equal((await call('GET', '/manage/submissions?state=returned', cd)).body.items.find((i) => i.id === ID).canPutBack, false);
+});
+
+await check('a published v2 is sent back from the gallery with the version the gallery shows; a send-back by mistake is put back as it was', async () => {
+  dropboxOn();
+  const ok = await call('POST', `/works/${B1}/submit`, nihala, { day: yesterday, editedUploadId: await edited(), rawUploadIds: [await rawClip()], title: 'Second look', look: 'full' });
+  const ID = ok.body.id;
+  assert.equal((await call('PUT', `/manage/items/${ID}/review`, cd, { action: 'send_back', reasons: ['colour'], note: 'Warmer colour please', version: 1 })).status, 200);
+  assert.equal((await call('PUT', `/items/${ID}/version`, nihala, { editedUploadId: await edited() })).status, 200);
+  assert.equal((await call('PUT', `/manage/items/${ID}/review`, cd, { action: 'approve', version: 2 })).status, 200);
+  const shown = (await call('GET', '/others?scope=gallery', cd)).body.posts.find((p) => p.id === ID);
+  assert.equal(shown.version, 2, 'the gallery says which file it shows');
+  assert.equal((await call('GET', '/reels', fida)).body.posts.find((p) => p.id === ID).version, 2, 'and Reels');
+  const liveAt = (await Item.findById(ID).lean()).liveAt;
+  const back = await call('PUT', `/manage/items/${ID}/review`, cd, { action: 'send_back', reasons: ['colour'], note: 'Oops — wrong video', version: shown.version });
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  assert.equal((await Item.findById(ID).lean()).sentBack.fromStatus, 'published');
+  const listed = (await call('GET', '/manage/submissions?state=returned', cd)).body.items.find((i) => i.id === ID);
+  assert.equal(listed.canPutBack, true);
+  assert.equal((await call('PUT', `/manage/items/${ID}/review`, nihala, { action: 'put_back', version: 2 })).status, 403, 'the CD only');
+  const pb = await call('PUT', `/manage/items/${ID}/review`, cd, { action: 'put_back', version: 2 });
+  assert.equal(pb.status, 200, JSON.stringify(pb.body));
+  const it = await Item.findById(ID).lean();
+  assert.deepEqual([it.status, it.sentBack ?? null, String(it.liveAt)], ['published', null, String(liveAt)], 'as it was, in its old place');
+  assert.ok((await reelIds(fida)).includes(ID));
+  assert.equal((await call('PUT', `/manage/items/${ID}/review`, cd, { action: 'put_back', version: 2 })).status, 409, 'not sent back any more');
+});
+
+await check('a video nobody credited can upload to is not sent back (it would stay out of Reels for good)', async () => {
+  const ghost = await Employee.create({ name: 'Outsource Artist', department: 'Artists', status: 'active', artistRole: 'artist' });
+  const it = await Item.create({
+    link: 'https://www.dropbox.com/scl/fi/gh/Ghost.mp4?rlkey=g', fileUrl: 'https://www.dropbox.com/scl/fi/gh/Ghost.mp4?rlkey=g&raw=1', fileName: 'Ghost.mp4', mediaType: 'video', contentType: 'video',
+    bookingId: B1, artistIds: [ghost._id], publishedDate: new Date(), workDay: yesterday,
+  });
+  const r = await call('PUT', `/manage/items/${it._id}/review`, cd, { action: 'send_back', reasons: ['colour'], note: 'Warmer colour please' });
+  assert.equal(r.status, 409);
+  assert.match(r.body.message, /Nobody on this video has an artist login/);
+  assert.equal((await Item.findById(it._id).lean()).status, 'published');
+});
+
+await check('a new version goes by her credit on the video, not the booking\'s team today (credited by the CD, or moved off the booking)', async () => {
+  dropboxOn();
+  const it = await Item.create({
+    link: 'https://www.dropbox.com/scl/fi/cr/Credit.mp4?rlkey=c', fileUrl: 'https://www.dropbox.com/scl/fi/cr/Credit.mp4?rlkey=c&raw=1', fileName: 'Credit.mp4', mediaType: 'video', contentType: 'video',
+    bookingId: B1, artistIds: [fida.emp._id], publishedDate: new Date(), workDay: yesterday, status: 'returned',
+    sentBack: { kind: 'reedit', reasons: ['colour'], note: 'Warmer colour please', at: new Date() },
+  });
+  const plain = await call('POST', `/works/${B1}/submission-video`, fida, { size: 200, day: yesterday, fileName: 'x.mp4' });
+  assert.equal(plain.status, 403, 'not on this booking — a new video of it is not hers to send');
+  const up = await upload(fida, `/works/${B1}/submission-video`, { day: yesterday, fileName: 'Fixed.mp4', itemId: String(it._id) });
+  const v = await call('PUT', `/items/${it._id}/version`, fida, { editedUploadId: up, note: 'Warmer now' });
+  assert.equal(v.status, 200, JSON.stringify(v.body));
+  assert.deepEqual([v.body.status, v.body.version], ['submitted', 2]);
+  const other = await call('POST', `/works/${B1}/submission-video`, rev1, { size: 200, day: yesterday, fileName: 'x.mp4', itemId: String(it._id) });
+  assert.equal(other.status, 403, 'not an artist');
 });
 
 noCloudinary();

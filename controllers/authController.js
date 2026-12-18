@@ -17,6 +17,7 @@ import { canManageEmployee } from '../utils/hrDeptScope.js';
 import { LEADERSHIP_ROLES } from '../utils/leadership.js';
 import { logChange } from '../utils/audit.js';
 import { isReelReviewer } from '../services/reelReview.js';
+import { marketingManagerFlag } from './marketingEodController.js';
 
 
 const NOT_ALLOWED_TO_MANAGE_USERS = 'You are not allowed to manage users.';
@@ -62,6 +63,9 @@ const toAuthResponse = async (user) => ({
     isDepartmentHead: user.isDepartmentHead ?? false,
     artistHead: user.artistHead ?? false,
     creativeDirector: user.creativeDirector ?? false,
+    // the Marketing Manager through the team (holds that role this month, or heads Marketing) — the app opens the Marketing screens
+    // the server already allows them, whatever the login's own role (audit TM-18)
+    marketingManager: await marketingManagerFlag(user),
     // on the reel review panel, or with reviews of theirs: the app shows "Reels to review" (services/reelReview.js)
     reelReviewer: await isReelReviewer(user),
     countInSalesTotals: user.countInSalesTotals !== false,
@@ -118,6 +122,7 @@ export const getMe = async (req, res) => {
       isDepartmentHead: req.user.isDepartmentHead ?? false,
       artistHead: req.user.artistHead ?? false,
       creativeDirector: req.user.creativeDirector ?? false,
+      marketingManager: await marketingManagerFlag(req.user),
       reelReviewer: await isReelReviewer(req.user),
       managedBy: req.user.managedBy?.toString() ?? null,
       employeeId: req.user.employeeId?.toString() ?? null,

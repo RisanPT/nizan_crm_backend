@@ -51,5 +51,7 @@ const workFootageSchema = new mongoose.Schema(
 workFootageSchema.index({ bookingId: 1, day: 1 }, { unique: true });
 workFootageSchema.index({ firstAt: -1 });
 workFootageSchema.index({ status: 1, firstAt: -1 });
+// the Team Dashboard asks which job a task belongs to (services/taskJobs.js)
+workFootageSchema.index({ taskId: 1 }, { partialFilterExpression: { taskId: { $type: 'objectId' } } });
 
 export default mongoose.model('WorkFootage', workFootageSchema);

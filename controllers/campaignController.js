@@ -4,12 +4,13 @@ import Booking from '../models/Booking.js';
 import { makeCountsTowardSales } from '../utils/salesRules.js';
 import { DEFAULT_CAMPAIGN_BRAND } from '../utils/marketingCampaignInput.js';
 import { CRM_HEAD_ROLE } from '../utils/crmAccess.js';
+import { canManageMarketing } from '../utils/marketingAccess.js';
 
-const MARKETING_ROLES = ['admin', 'manager', 'marketing_admin'];
 const DEAD_BOOKING = ['cancelled', 'canceled', 'rejected', 'lost', 'draft', 'pending'];
-const READ_ROLES = [...MARKETING_ROLES, 'accounts', 'finance_head', 'crm', CRM_HEAD_ROLE];
-const canManage = (u) => MARKETING_ROLES.includes(u?.role);
-const canRead = (u) => READ_ROLES.includes(u?.role);
+// Marketing manages campaigns (the one shared rule — audit TM-7); Accounts, Finance and CRM read them.
+const READ_ROLES = ['accounts', 'finance_head', 'crm', CRM_HEAD_ROLE];
+const canManage = (u) => canManageMarketing(u);
+const canRead = async (u) => READ_ROLES.includes(u?.role) || (await canManageMarketing(u));
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -35,7 +36,7 @@ const withMetrics = (c) => {
 // @route GET /api/marketing/campaigns?status=&from=&to=
 export const getCampaigns = async (req, res) => {
   try {
-    if (!canRead(req.user)) return res.status(403).json({ message: 'No marketing access' });
+    if (!(await canRead(req.user))) return res.status(403).json({ message: 'No marketing access' });
     const { status, from, to } = req.query;
     const filter = {};
     if (status && status !== 'all') filter.status = status;
@@ -146,7 +147,7 @@ const clean = (b) => ({
 // @route POST /api/marketing/campaigns
 export const createCampaign = async (req, res) => {
   try {
-    if (!canManage(req.user)) return res.status(403).json({ message: 'Not authorized' });
+    if (!(await canManage(req.user))) return res.status(403).json({ message: 'Not authorized' });
     const data = clean(req.body);
     if (!data.title) return res.status(400).json({ message: 'A campaign title is required.' });
     // this screen knows nothing of brands: a new campaign is Kerala (the ads run only on the Kerala account) — the Campaigns hub can change it
@@ -160,7 +161,7 @@ export const createCampaign = async (req, res) => {
 // @route PUT /api/marketing/campaigns/:id
 export const updateCampaign = async (req, res) => {
   try {
-    if (!canManage(req.user)) return res.status(403).json({ message: 'Not authorized' });
+    if (!(await canManage(req.user))) return res.status(403).json({ message: 'Not authorized' });
     const data = clean(req.body);
     if (!data.title) return res.status(400).json({ message: 'A campaign title is required.' });
     const doc = await Campaign.findByIdAndUpdate(req.params.id, { $set: data }, { new: true }).lean();
@@ -174,7 +175,7 @@ export const updateCampaign = async (req, res) => {
 // @route DELETE /api/marketing/campaigns/:id
 export const deleteCampaign = async (req, res) => {
   try {
-    if (!canManage(req.user)) return res.status(403).json({ message: 'Not authorized' });
+    if (!(await canManage(req.user))) return res.status(403).json({ message: 'Not authorized' });
     const doc = await Campaign.findByIdAndDelete(req.params.id);
     if (!doc) return res.status(404).json({ message: 'Campaign not found' });
     res.json({ message: 'Campaign removed' });

@@ -10,6 +10,8 @@ import PortfolioItem from '../models/PortfolioItem.js';
 import User from '../models/User.js';
 import WorkFootage from '../models/WorkFootage.js';
 import PortfolioReminder from '../models/PortfolioReminder.js';
+import PortfolioUpload from '../models/PortfolioUpload.js';
+import { dropboxEnabled, revokeSharedLink } from './dropbox.js';
 import { isPortfolioWork, photosDue, PHOTOS_DUE_DAYS } from '../utils/artistPortfolio.js';
 import { teamOfBooking } from '../utils/workReview.js';
 import { eventDaysOf } from '../utils/crmCare.js';
@@ -117,7 +119,7 @@ export const runStuckVideoReminders = async (now = new Date()) => {
     PortfolioItem.find({ status: 'submitted', submittedAt: { $ne: null, $lte: waitingSince } })
       .sort({ submittedAt: 1 })
       .limit(STUCK_LIST_MAX)
-      .select('bookingId title submittedAt')
+      .select('bookingId title submittedAt artistIds')
       .lean(),
     PortfolioItem.find({ status: 'returned', 'sentBack.at': { $ne: null, $lte: sentBackSince } })
       .sort({ 'sentBack.at': 1 })
@@ -135,6 +137,12 @@ export const runStuckVideoReminders = async (now = new Date()) => {
   if (fresh) {
     let recipients = await creativeDirectorIds();
     if (!recipients.length) recipients = (await getUserIdsByRoles(ADMIN_ROLES)).map(idOf);
+    else {
+      // a video every Creative Director worked on herself: none of them decides it — admin is chased too (2026-12-17)
+      const cds = (await User.find({ _id: { $in: recipients } }).select('employeeId').lean()).map((u) => idOf(u.employeeId));
+      const onIt = (it, emp) => !!emp && (it.artistIds ?? []).some((a) => idOf(a) === emp);
+      if (waiting.some((it) => cds.every((emp) => onIt(it, emp)))) recipients = [...new Set([...recipients, ...(await getUserIdsByRoles(ADMIN_ROLES)).map(idOf)])];
+    }
     const notice = waitingDigestNotice({
       items: waiting.map((it) => ({ client: works.get(idOf(it.bookingId))?.customerName ?? '', title: it.title ?? '', since: it.submittedAt })),
       total: waiting.length,
@@ -164,6 +172,29 @@ export const runStuckVideoReminders = async (now = new Date()) => {
     artistsTold += recipients.length;
   }
   return { waiting: waiting.length, cdTold, sentBack: returned.length, artistsTold };
+};
+
+/**
+ * An edited video an artist sent into Dropbox but never submitted (she closed the sheet, the send was refused) has a shared link no one
+ * will use: a day later its link is closed (2026-12-17). The file stays in the work's Edited folder; its upload record is let go. Never
+ * throws; → how many were closed.
+ */
+export const closeUnsentEdits = async (now = new Date()) => {
+  if (!dropboxEnabled()) return 0;
+  const before = new Date(now.getTime() - DAY_MS);
+  const left = await PortfolioUpload.find({ kind: 'submission', state: 'done', usedAt: null, updatedAt: { $lte: before }, 'media.link': { $gt: '' } }).select('media').limit(200).lean();
+  let closed = 0;
+  for (const u of left) {
+    try {
+      if (!(await revokeSharedLink(u.media.link))) continue;
+      await PortfolioUpload.deleteOne({ _id: u._id, usedAt: null });
+      closed += 1;
+    } catch (err) {
+      console.error('[Portfolio] Closing an unsent edit\'s link failed:', err?.message || err);
+      break; // Dropbox's trouble: try again tomorrow
+    }
+  }
+  return closed;
 };
 
 /** Starts the daily run (10:00 IST, checked every 10 minutes). Safe to call once at boot. */
@@ -196,6 +227,8 @@ export const startPortfolioReminders = () => {
     } catch (err) {
       console.error('[Portfolio] Stuck-video reminders failed:', err?.message || err);
     }
+    const closed = await closeUnsentEdits(new Date()).catch(() => 0);
+    if (closed) console.log(`[Portfolio] Closed the links of ${closed} edited video(s) never sent.`);
   };
   const handle = setInterval(tick, 10 * 60 * 1000);
   handle.unref?.();

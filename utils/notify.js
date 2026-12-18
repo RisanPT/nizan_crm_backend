@@ -34,6 +34,19 @@ export const NOTIFICATION_TYPES = {
   PORTFOLIO_APPROVED: 'portfolio_approved',
   // Marketing posted an artist's approved video on Instagram (to its artists — services/readyToPost.js)
   PORTFOLIO_POSTED: 'portfolio_posted',
+  // a shoot's edit jobs (services/shootEdits.js): an edit given to an editor (or "choose an editor" to the reviewers), a version waiting
+  // for review (to the Creative Directors / Marketing Managers), changes asked and approved (to its editor)
+  SHOOT_EDIT_ASSIGNED: 'shoot_edit_assigned',
+  SHOOT_EDIT_REVIEW: 'shoot_edit_review',
+  SHOOT_EDIT_CHANGES: 'shoot_edit_changes',
+  SHOOT_EDIT_APPROVED: 'shoot_edit_approved',
+  // Portfolio automation's reminders (services/portfolioAutomation.js): shoot tomorrow, cost not approved, no raw footage, not posted
+  SHOOT_REMINDER: 'shoot_reminder',
+  // an edit due tomorrow / late, and the managers' late-edits digest
+  SHOOT_EDIT_DUE: 'shoot_edit_due',
+  // a marketing shoot booked as a work ↔ its shoot plan (services/shootWork.js): a draft plan made from a booked work, a plan moved or
+  // cancelled with its work (to Marketing's reviewers); a work cancelled with its plan (to the booking team)
+  SHOOT_WORK: 'shoot_work',
   // an artist's story taken down by the Creative Director / admin, and why (to her — controllers/artistStoryController.js)
   STORY_REMOVED: 'story_removed',
   // the smart booking allocation (services/artistAllocation.js): a work given to an artist team / taken off it; an EXTRA slot to OK

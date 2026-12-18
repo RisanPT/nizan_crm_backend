@@ -18,6 +18,7 @@ import Holiday from '../models/Holiday.js';
 import User from '../models/User.js';
 import Department from '../models/Department.js';
 import { sendMemberReminder } from '../services/marketingEodReminders.js';
+import { syncMarketingTeamSoon } from '../services/marketingTeamSync.js';
 import { reportPagesFor, submittedDays, dailyRuleApplies } from '../services/marketingReportPages.js';
 import { LEADERSHIP_ROLES } from '../utils/leadership.js';
 
@@ -51,24 +52,42 @@ export const canManageCreative = (user) => isManagerOrAdmin(user) || isCreativeD
 // Route middleware: flags the user as a Marketing Manager when their team-member
 // record currently holds the "Marketing Manager" role, or they head the
 // Marketing department. Keeps the sync access checks above data-driven.
+/**
+ * Is this login a Marketing Manager through the team rather than its role — its member holds the "Marketing Manager" role this month,
+ * or it heads the Marketing department? Worked out once per request and kept on the user (user.isMarketingManager). Also read by
+ * /me, so the app opens the same screens the server allows (audit TM-18). Never throws.
+ */
+export const marketingManagerFlag = async (user) => {
+  if (!user) return false;
+  if (user.isMarketingManager !== undefined) return user.isMarketingManager === true;
+  let flag = false;
+  try {
+    const own = await findOwnMember(user);
+    // a member found only by name never makes anyone a Marketing Manager (audit TM-1)
+    if (own && !own.$locals?.byName) {
+      // the role held THIS month — one starting next month does not count yet (audit TM-13)
+      const current = await MarketingMemberRole.findOne({ memberId: own._id, fromMonth: { $lte: toMonthStr() } })
+        .sort({ fromMonth: -1 })
+        .populate('roleId');
+      flag = /^marketing manager$/i.test(current?.roleId?.name || '');
+    }
+    if (!flag && user.isDepartmentHead && user.departmentId) {
+      const dept = await Department.findById(user.departmentId).select('key');
+      flag = dept?.key === 'marketing';
+    }
+  } catch (err) {
+    console.error('marketing manager check failed:', err.message);
+  }
+  user.isMarketingManager = flag;
+  return flag;
+};
+
 export const attachMarketingAccess = async (req, res, next) => {
   try {
-    const user = req.user;
-    if (user && user.isMarketingManager === undefined) {
-      let flag = false;
-      const own = await findOwnMember(user);
-      if (own) {
-        const current = await MarketingMemberRole.findOne({ memberId: own._id })
-          .sort({ fromMonth: -1 })
-          .populate('roleId');
-        flag = /^marketing manager$/i.test(current?.roleId?.name || '');
-      }
-      if (!flag && user.isDepartmentHead && user.departmentId) {
-        const dept = await Department.findById(user.departmentId).select('key');
-        flag = dept?.key === 'marketing';
-      }
-      user.isMarketingManager = flag;
-    }
+    // HR's Marketing department onto the team list first (at most every 5 minutes) — 2026-12-17: people HR or the Timebox import
+    // put in Marketing never showed on these screens
+    await syncMarketingTeamSoon();
+    await marketingManagerFlag(req.user);
   } catch (err) {
     console.error('attachMarketingAccess failed:', err.message);
   }
@@ -103,25 +122,34 @@ const addMonths = (monthStr, delta) => {
 };
 
 // ── Helper: Is this team member the logged-in user? ─────────────────────────
-// Linked by userId; members not linked yet fall back to an exact (case-
-// insensitive) name match, same as resolveMemberForUser used to.
+// Linked by userId, else by HR's record (employeeId). Only a member typed in by hand — no login, no HR record — falls back to an exact
+// (case-insensitive) name match (audit TM-1: two people with the same name had read each other's EOD and Marketing-manager powers).
+const sameName = (a, b) => {
+  const n = (x) => String(x || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return !!n(a) && n(a) === n(b);
+};
 export const isOwnMember = (user, member) => {
   if (!user || !member) return false;
   if (member.userId) return String(member.userId) === String(user._id);
-  return (
-    String(member.name || '').trim().toLowerCase() ===
-    String(user.name || '').trim().toLowerCase()
-  );
+  if (member.employeeId) return !!user.employeeId && String(member.employeeId) === String(user.employeeId);
+  return sameName(member.name, user.name);
 };
 
 export const findOwnMember = async (user) => {
   if (!user) return null;
   let member = await MarketingTeamMember.findOne({ userId: user._id, isActive: true });
   if (member) return member;
-  const name = String(user.name || '').trim().toLowerCase();
-  if (!name) return null;
-  const candidates = await MarketingTeamMember.find({ userId: null, isActive: true });
-  return candidates.find((m) => String(m.name || '').trim().toLowerCase() === name) || null;
+  // …or by HR's record of them (a member put on the team from HR before they had a login)
+  if (user.employeeId) {
+    member = await MarketingTeamMember.findOne({ employeeId: user.employeeId, isActive: true });
+    if (member) return member;
+  }
+  // a member typed in by hand (no login, no HR record) — by name, only when exactly one has it; marked so it grants no manager role
+  const candidates = await MarketingTeamMember.find({ userId: null, employeeId: null, isActive: true });
+  const named = candidates.filter((m) => sameName(m.name, user.name));
+  if (named.length !== 1) return null;
+  named[0].$locals.byName = true;
+  return named[0];
 };
 
 // ── Helper: Resolve Team Member for Logged-in User ──────────────────────────
@@ -290,6 +318,12 @@ const replaceMemberActivitySet = async (memberId, month, metricIds) => {
 
 export const getSetupData = async (req, res) => {
   try {
+    // the team's setup (every member, their roles and logins) is Marketing's: team viewers, Marketing staff and the team's own members
+    // — not any login (audit TM-2)
+    if (!canViewTeam(req.user) && !(await findOwnMember(req.user))) {
+      const { canEnterCreative } = await import('./contentController.js');
+      if (!(await canEnterCreative(req.user))) return res.status(403).json({ message: 'The Marketing team setup is for the Marketing team.' });
+    }
     const groups = await MarketingGroup.find().sort({ sortOrder: 1, name: 1 });
     const metrics = await MarketingMetric.find().sort({ sortOrder: 1, code: 1 });
     const roles = await MarketingRole.find().sort({ sortOrder: 1, name: 1 });

@@ -1,12 +1,13 @@
 // A photo / video of a work was rejected (kept out of the gallery "for training") → HR is told: who was on it, why, and to assign a
 // training — the notice opens HRMS → Artist Training, where it is the newest (utils/artistTraining.js trainingNeedNotice says what).
 // The artists on it are NOT told of the rejection: they hear of it only when HR assigns the training (services/trainingNotify.js;
-// user, 2026-12-08). Best-effort: a notice that fails never undoes the rejection.
+// user, 2026-12-08). Admins get their copy, as of every notice (2026-12-17 — it was left out while the artists were told too); with no
+// HR login at all, the admins are told instead of nobody. Best-effort: a notice that fails never undoes the rejection.
 import mongoose from 'mongoose';
 import Booking from '../models/Booking.js';
 import Employee from '../models/Employee.js';
 import User from '../models/User.js';
-import { notify, NOTIFICATION_TYPES } from '../utils/notify.js';
+import { notify, getUserIdsByRoles, ADMIN_ROLES, NOTIFICATION_TYPES } from '../utils/notify.js';
 import { ARTIST_TRAINING_LINK, trainingNeedNotice } from '../utils/artistTraining.js';
 import { hrUserIds } from './hrPeople.js';
 
@@ -29,7 +30,9 @@ export const notifyTrainingNeeded = async ({ items, work = null, actor = null } 
   try {
     const rejected = (items ?? []).filter((i) => i?.status === 'rejected');
     if (!rejected.length) return;
-    const recipients = await hrTrainingRecipients();
+    // no HR login (yet): the admins, rather than nobody (2026-12-17)
+    const hr = await hrTrainingRecipients();
+    const recipients = hr.length ? hr : (await getUserIdsByRoles(ADMIN_ROLES)).map(idOf);
     if (!recipients.length) return;
     const booking =
       work?.bookingNumber !== undefined || !mongoose.isValidObjectId(idOf(rejected[0].bookingId))
@@ -53,7 +56,6 @@ export const notifyTrainingNeeded = async ({ items, work = null, actor = null } 
       link: ARTIST_TRAINING_LINK,
       createdBy: actor?._id ?? null,
       excludeUserId: actor?._id ?? null,
-      copyAdmins: false,
     });
   } catch (err) {
     console.error('[training-needed] notify failed:', err?.message ?? err);

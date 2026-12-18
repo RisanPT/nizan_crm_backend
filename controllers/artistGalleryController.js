@@ -24,7 +24,8 @@ import { canHeadReview, canOpenPortfolio, isGalleryViewer, isPortfolioArtist, ma
 import { cleanCredits, cleanSkills, creditIds, creditsFromTeam, effectiveCredits } from '../utils/workParts.js';
 import { fillUnsetParts } from '../services/postCredit.js';
 import { ITEM_REJECTION_REASONS, cleanOutcome, itemRejectionView } from '../utils/portfolioRejection.js';
-import { SUBMISSION_STATES, isCreditedOn, sentBackView } from '../utils/portfolioSubmission.js';
+import { SUBMISSION_STATES, WAITING_PLAY_MESSAGE, artistMayPlay, isCreditedOn, sentBackView, versionMatch } from '../utils/portfolioSubmission.js';
+import { tieOnReturn, untieOnLeave } from '../services/readyToPost.js';
 import { notifyTrainingNeeded } from '../services/trainingNeedNotify.js';
 import { teamOfBooking } from '../utils/workReview.js';
 import { eventDaysOf } from '../utils/crmCare.js';
@@ -38,7 +39,7 @@ import { canEnterCreative } from './contentController.js';
 import { attachRolePermissions } from '../middleware/authMiddleware.js';
 import { mayOpenArtistTraining, seesAnyOf } from '../utils/artistTrainingAccess.js';
 import { istDayKey } from '../utils/istDate.js';
-import { cancelReelTasks, onReelCreditsChanged, queueReelReviews } from '../services/reelReview.js';
+import { cancelReelTasks, onReelCreditsChanged, queueReelReviews, reviewerMayPlay, reviewerMediaOf, taskPlayCheck } from '../services/reelReview.js';
 import {
   addDays,
   dayTeamOf,
@@ -389,7 +390,7 @@ export const addItemsToWork = async ({ work, on, entries, outcome = { rejected: 
           ? { status: 'rejected', rejection: { reasons: outcome.reasons, note: outcome.note, at: now, by: user?._id ?? null, byName: user?.name ?? '' } }
           : submission
             ? // an artist's video for the Creative Director (utils/portfolioSubmission.js): out of the gallery till approved
-              { status: 'submitted', submittedBy: submission.by, submittedAt: now, submitNote: submission.note ?? '', raw: submission.raw ?? [] }
+              { status: 'submitted', submittedBy: submission.by, submittedAt: now, submitNote: submission.note ?? '', raw: submission.raw ?? [], look: submission.look ?? 'full' }
             : { liveAt: now }),
         addedBy: user?._id ?? null,
         addedByName: user?.name ?? '',
@@ -484,6 +485,7 @@ export const removeDropboxWork = asyncHandler(async (req, res) => {
   ).lean();
   if (!it) bad(res, 'That work is not in the gallery (already removed?).', 404);
   await cancelReelTasks(it._id, 'taken out of the gallery').catch(() => {}); // its open panel reviews stop
+  await untieOnLeave(it); // posted on Instagram: that post shows in the gallery again
   res.json(itemView(it));
 });
 
@@ -517,6 +519,10 @@ export const setItemCredits = asyncHandler(async (req, res) => {
   const before = new Set((it.artistIds ?? []).map(idOf));
   const set = { credits: creditDocs(credits), artistIds: creditIds(credits).map((id) => new mongoose.Types.ObjectId(id)) };
   if (Model === ContentItem) set.creditSource = 'manual'; // the automatic credit never changes it back
+  // a "just my part" video credited to more people (or not to the one who sent it) is a team's video now: its artists see it so
+  // (2026-12-17 — it kept saying "only your portfolio")
+  const sender = idOf(it.submittedBy?.employeeId);
+  if (Model === PortfolioItem && it.look === 'part' && (creditIds(credits).length > 1 || (sender && creditIds(credits)[0] !== sender))) set.look = 'full';
   await Model.updateOne({ _id: it._id }, { $set: set });
   const added = creditIds(credits).filter((id) => !before.has(id));
   if (Model === PortfolioItem && added.length) await creditsChanged(it._id, added);
@@ -570,13 +576,29 @@ export const setItemOutcome = asyncHandler(async (req, res) => {
   // where it goes back to on a put-back: where it was when rejected — an artist's video the Creative Director has not approved (waiting,
   // or sent back to her) goes back to that, never straight into the gallery
   const fromStatus = current.status === 'rejected' ? current.rejection?.fromStatus || '' : current.status;
+  // a video an artist sent (waiting for / sent back by the Creative Director) is the CD's to decide on — the Artist Head cannot even
+  // open it (2026-12-17)
+  if (SUBMISSION_STATES.includes(fromStatus) && !mayManageGallery(req.user)) bad(res, 'A video waiting for the Creative Director is hers to decide on.', 403);
+  // [version] = the file she looked at (the CD's card): a newer one came in → refused, as Approve / Send back are (2026-12-17)
+  const seen = req.body?.version == null ? null : Number(req.body.version);
+  if (seen != null && seen !== (current.version ?? 1)) bad(res, 'A new version just came in. Look again.', 409);
   const back = SUBMISSION_STATES.includes(fromStatus) ? fromStatus : 'published';
+  const now = new Date();
+  // already rejected, its reasons changed: the day it was rejected (and by whom) stays — HRMS counts the trainings given since then
+  // (utils/artistTraining.js); only the change is stamped (2026-12-17)
+  const was = current.status === 'rejected' ? current.rejection ?? {} : null;
+  const rejection = was
+    ? { reasons, note, at: was.at ?? now, by: was.by ?? null, byName: was.byName ?? '', fromStatus, editedAt: now, editedByName: req.user?.name ?? '' }
+    : { reasons, note, at: now, by: req.user?._id ?? null, byName: req.user?.name ?? '', fromStatus };
   const update = rejected
-    ? { $set: { status: 'rejected', rejection: { reasons, note, at: new Date(), by: req.user?._id ?? null, byName: req.user?.name ?? '', fromStatus } } }
-    : { $set: { status: back, ...(back === 'published' ? { liveAt: new Date() } : {}) }, $unset: { rejection: 1 } };
-  // only from the state it was read in — two heads at once: the second is told
-  const it = await PortfolioItem.findOneAndUpdate({ _id: current._id, status: current.status }, update, { new: true }).lean();
+    ? { $set: { status: 'rejected', rejection } }
+    : { $set: { status: back, ...(back === 'published' ? { liveAt: now } : {}) }, $unset: { rejection: 1 } };
+  // only from the state (and file) it was read in — two heads at once: the second is told
+  const it = await PortfolioItem.findOneAndUpdate({ _id: current._id, status: current.status, version: versionMatch(current.version) }, update, { new: true }).lean();
   if (!it) bad(res, 'Someone changed this one just now. Look again.', 409);
+  // posted on Instagram: while it is out, that post shows in the gallery; put back into the gallery, it is the video's again
+  if (rejected && current.status === 'published') await untieOnLeave(current);
+  else if (!rejected && it.status === 'published') await tieOnReturn(it);
   // HR only (rejected → needs a training); the artists are not told of a reject or a put-back — the training HR assigns tells them
   if (current.status !== it.status && rejected) await notifyTrainingNeeded({ items: [it], actor: req.user });
   // the review panel: a rejected reel's open reviews stop; one put back goes to the panel if it never went
@@ -652,7 +674,8 @@ export const mediaViewFor = (user, it, { hasTask = false } = {}) => {
   const full = itemView(it);
   const manager = mayManageGallery(user);
   const own = isCreditedOn(it, user?.employeeId);
-  if (hasTask && !manager && !own) return { id: full.id, source: 'dropbox', mediaType: it.mediaType, picture: full.picture, workDay: full.workDay, link: '' };
+  // no work day either: with the reel's look it narrows down whose it is (2026-12-17)
+  if (hasTask && !manager && !own) return { id: full.id, source: 'dropbox', mediaType: it.mediaType, picture: full.picture, link: '' };
   if (manager || own || !isPortfolioArtist(user)) return full;
   return { ...full, fileName: '', title: '', bookingId: '' };
 };
@@ -663,12 +686,23 @@ export const mediaViewFor = (user, it, { hasTask = false } = {}) => {
 // as Rejected — for training: also HR, the Artist Head and the artists' department head, for an artist / assistant whose work they see
 // in HRMS → Artist Training (utils/artistTrainingAccess.js; the user, 2026-12-08).
 export const getItemMedia = asyncHandler(async (req, res) => {
+  // an installed app's reviewer plays by the id /reel-reviews/mine gave it — now its TASK's id (2026-12-17): blind, through the task
+  // (GET /api/reel-reviews/tasks/:id/media is the new app's way)
+  if (mongoose.isValidObjectId(req.params.id)) {
+    const task = await ReelReviewTask.findOne({ _id: req.params.id, reviewer: req.user._id }).lean();
+    if (task) {
+      const { item, refusal } = await taskPlayCheck(task);
+      if (refusal) bad(res, refusal.message, refusal.status);
+      return res.json({ source: 'dropbox', link: '', ...reviewerMediaOf(item, req.user) });
+    }
+  }
   const inGallery = canOpenPortfolio(req.user) || isGalleryViewer(req.user) || (await canEnterCreative(req.user));
   // a reviewer of the review panel (any department) opens the reel given to them — that one only, and blind (services/reelReview.js)
   const hasTask =
     mongoose.isValidObjectId(req.params.id) &&
     !!(await ReelReviewTask.exists({ itemId: req.params.id, reviewer: req.user._id, status: { $in: ['open', 'done'] } }));
-  const reviewing = !inGallery && hasTask;
+  // …only while it is hers to review: open, or done and still changeable; in the gallery and not rejected (2026-12-17 — it was for ever)
+  const reviewing = !inGallery && hasTask && (await reviewerMayPlay(req.params.id, req.user._id));
   if (!inGallery) {
     // these routes do not load the role's permissions (routes/artistPortfolioRoutes.js) — HR's come from them
     if (!Array.isArray(req.user?.permissions)) await new Promise((next) => attachRolePermissions(req, res, next));
@@ -687,6 +721,8 @@ export const getItemMedia = asyncHandler(async (req, res) => {
         ? mayManageGallery(req.user) || (canOpenPortfolio(req.user) && isCreditedOn(it, req.user?.employeeId))
         : inGallery || reviewing);
   if (!allowed) bad(res, 'That work is not in the gallery.', 404);
+  // hers, waiting for the Creative Director: it plays for her once approved (utils/portfolioSubmission.js)
+  if (!artistMayPlay(it) && !mayManageGallery(req.user)) bad(res, WAITING_PLAY_MESSAGE, 403);
   if (it.mediaType === 'video' && !it.portfolioThumbUrl) queueVideoThumbs([it]); // one that has none yet (it failed earlier, or is older)
   const out = { ...mediaViewFor(req.user, it, { hasTask }), stream: null, direct: null };
   if (secret()) {
@@ -694,7 +730,9 @@ export const getItemMedia = asyncHandler(async (req, res) => {
     const token = signMediaToken(it.fileUrl, { secret: secret(), viewer: idOf(req.user), ttlMs: PORTFOLIO_TOKEN_TTL_MS });
     out.stream = `/marketing/media/stream/${token}`;
     // the phone app takes a .mov straight from Dropbox too (utils/mediaProxy.js directPlayable); a browser gets it through the relay
-    out.direct = await directLinkFor(it.link, null, it.fileName, { app: fromPhoneApp(req) }).catch(() => null);
+    // …never to a blind reviewer: a Dropbox link carries the file's name (2026-12-17)
+    const blind = hasTask && !mayManageGallery(req.user) && !isCreditedOn(it, req.user?.employeeId);
+    if (!blind) out.direct = await directLinkFor(it.link, null, it.fileName, { app: fromPhoneApp(req) }).catch(() => null);
   }
   res.json(out);
 });
@@ -707,6 +745,7 @@ export const getVersionMedia = asyncHandler(async (req, res) => {
   const it = await PortfolioItem.findOne({ _id: req.params.id, status: { $in: ['published', 'rejected', ...SUBMISSION_STATES] } }).lean();
   const mayOpen = !!it && (mayManageGallery(req.user) || (canOpenPortfolio(req.user) && isCreditedOn(it, req.user?.employeeId)));
   if (!mayOpen) bad(res, 'That video was not found.', 404);
+  if (!artistMayPlay(it) && !mayManageGallery(req.user)) bad(res, WAITING_PLAY_MESSAGE, 403);
   const n = Number.parseInt(req.params.n, 10);
   const v = Number.isInteger(n) && n >= 0 ? (it.versions ?? [])[n] : null;
   if (!v?.fileUrl) bad(res, 'That version was not found.', 404);

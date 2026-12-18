@@ -16,7 +16,7 @@ const sentVideos = (from, to, employeeIds = null) =>
     workDay: { $gte: from, $lte: to },
     ...(employeeIds ? { artistIds: { $in: employeeIds.filter((x) => mongoose.isValidObjectId(x)).map(oid) } } : {}),
   })
-    .select('artistIds status approvedAt version versions.at versions.sentBack sentBack submittedAt workDay')
+    .select('artistIds status approvedAt version versions.at versions.sentBack versions.byArtist sentBack submittedAt workDay')
     .lean();
 
 /** Every artist with a video sent for a work in [from]–[to], the ones needing a look first → [{ id, name, ...card }]. */

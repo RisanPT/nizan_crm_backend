@@ -36,6 +36,13 @@ const marketingTeamMemberSchema = new mongoose.Schema(
     // The Daily EOD pages this member files (not set = their role's) and the Instagram pages they handle (not set = every page).
     reportPages: { type: [{ type: String, enum: ['social', 'production'] }], default: undefined },
     reportBrands: { type: [{ type: String, enum: ['main', 'kerala'] }], default: undefined },
+    // HR's record of the person (2026-12-17): links Timebox even without a login. source 'hr' = put on the team because HR has them
+    // in the Marketing department (services/marketingTeamSync.js) — only those are taken off again when they leave it.
+    employeeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', default: null },
+    source: { type: String, enum: ['manual', 'hr'], default: 'manual' },
+    // their own Dropbox account's email (optional, 2026-12-17): an editor is added to the folders of the shoots they edit, so the raw
+    // footage syncs to their computer (services/shootDropbox.js)
+    dropboxEmail: { type: String, default: '', trim: true, lowercase: true, maxlength: 120 },
   },
   { timestamps: true }
 );

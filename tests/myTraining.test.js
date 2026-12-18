@@ -12,8 +12,13 @@ import {
   trainingNotices,
   TRAINING_APPROVAL_LINK,
   isOwnSession,
+  isOwnTraining,
   orientationView,
+  photosLocked,
+  rowForTrainer,
+  trainerNote,
   trainingSubmittedNotice,
+  TRAINING_CHANGED,
 } from '../utils/myTraining.js';
 
 const row = (o = {}) => ({
@@ -202,4 +207,45 @@ test("a new joiner's orientation, day by day: signed / the current day / an earl
   const all = orientationView({ days: [{ dayNumber: 1, title: 'x', signedOff: true }], currentDay: 1 });
   assert.equal(all.done, true);
   assert.equal(orientationView({ days: [] }).done, false, 'an empty plan is not done');
+});
+
+// ── 2026-12-17 ────────────────────────────────────────────────────────────────
+
+test('nobody approves her own training: isOwnTraining', () => {
+  assert.equal(isOwnTraining({ trainerId: 'e1', traineeId: 'e2' }, 'e2'), true);
+  assert.equal(isOwnTraining({ traineeId: { _id: 'e2' } }, 'e2'), true, 'a populated trainee');
+  assert.equal(isOwnTraining({ traineeId: 'e2' }, 'e1'), false);
+  assert.equal(isOwnTraining({ traineeId: 'e2' }, ''), false);
+  assert.equal(isOwnTraining(null, 'e2'), false);
+  assert.equal(TRAINING_CHANGED, 'This training changed — look again.');
+});
+
+test('result photos change only while In training', () => {
+  assert.equal(photosLocked('in_training'), '');
+  for (const s of ['assigned', 'submitted', 'approved', 'odd']) assert.ok(photosLocked(s).length > 10, s);
+  assert.match(photosLocked('assigned'), /Start the training first/);
+  assert.match(photosLocked('submitted'), /sent for approval/);
+});
+
+test("the trainer reads the note without whose work was rejected — the bride's name and booking number are left out", () => {
+  assert.equal(trainerNote('For the rejected video of Riya Menon (#BK-2425): Editing (colour, cuts, music)'), 'For a rejected video: Editing (colour, cuts, music)');
+  assert.equal(trainerNote('For the rejected photo of Amina K: Look; Angles'), 'For a rejected photo: Look; Angles');
+  assert.equal(trainerNote('For the rejected video of #BK-1'), 'For a rejected video', 'no reasons');
+  assert.equal(trainerNote('For a rejected video: Editing'), 'For a rejected video: Editing', 'the new note is already the trainer’s');
+  assert.equal(trainerNote('Week 1 practical'), 'Week 1 practical');
+  assert.equal(trainerNote(''), '');
+  assert.equal(trainerNote(undefined), '');
+  const notes = 'For the rejected video of Riya Menon (#BK-2425): Editing (colour, cuts, music)';
+  const stored = row({ notes, portfolioItemId: 'p1' });
+  const r = rowForTrainer(stored);
+  assert.equal(r.notes, 'For a rejected video: Editing (colour, cuts, music)');
+  assert.equal('portfolioItemId' in r, false);
+  assert.equal(r.traineeName, 'Nihala');
+  assert.equal(stored.notes, notes, 'a copy: the row itself is untouched');
+  assert.equal(stored.portfolioItemId, 'p1');
+  const doc = { toObject: () => ({ ...stored }) };
+  assert.equal(rowForTrainer(doc).notes, 'For a rejected video: Editing (colour, cuts, music)', 'a mongoose document');
+  // My Training: the one she gives (asTrainer) — the trainee's own card keeps the whole note
+  assert.equal(myTrainingView(row({ notes }), { today: '2026-12-08', asTrainer: true }).notes, 'For a rejected video: Editing (colour, cuts, music)');
+  assert.equal(myTrainingView(row({ notes }), { today: '2026-12-08' }).notes, notes);
 });

@@ -7,6 +7,7 @@ import { ensureGstConfig } from './posting.js';
 import { DEAD_STATUSES } from './dayTrip.js';
 import { isSale } from '../controllers/dashboardController.js';
 import { makeCountsTowardSales } from '../utils/salesRules.js';
+import { isNonPayingWork, workTypeOf } from '../utils/workType.js';
 import { allocateExpenses, toPaise, toRupees } from '../utils/expenseAllocation.js';
 import { addDays, istDayKey, istEnd, istStart } from '../utils/istDate.js';
 import { artistsOf } from '../utils/workArtists.js';
@@ -27,23 +28,26 @@ import { addCost, newCosts, profitRow } from '../utils/workProfit.js';
 
 const PICK =
   'bookingNumber customerName service status serviceStart serviceEnd totalPrice discountAmount advanceAmount collectedAmount ' +
-  'createdBy driverId district region assignedStaff bookingItems.assignedStaff';
+  'createdBy driverId district region assignedStaff bookingItems.assignedStaff workType valueGiven';
 
 const id = (v) => (v == null ? '' : String(v._id ?? v));
 
 /**
- * @param {{ from: string, to: string }} range  IST days, inclusive
+ * @param {{ from: string, to: string, only?: 'non_paying' }} range  IST days, inclusive; only='non_paying' → just the
+ *   no-income works (Marketing Revenue counts their costs as marketing cost)
  * @returns {{ works: Array<{ booking, row }>, unallocated: { artist, fleet }, gst: object }}
  *   row = utils/workProfit.js profitRow result
  */
-export const workProfitFor = async ({ from, to }) => {
+export const workProfitFor = async ({ from, to, only = '' }) => {
   const gst = await ensureGstConfig();
-  const counts = await makeCountsTowardSales();
+  // a no-income work (influencer / marketing shoot / complimentary) is out of sales but IS a work: its costs are
+  // shown on it, as marketing cost (utils/workType.js)
+  const counts = await makeCountsTowardSales({ includeNonPaying: true });
 
   const bookings = await Booking.find({ serviceStart: { $gte: istStart(from), $lte: istEnd(to) } })
     .select(PICK)
     .lean();
-  const works = bookings.filter((b) => isSale(b) && counts(b));
+  const works = bookings.filter((b) => isSale(b) && counts(b) && (only !== 'non_paying' || isNonPayingWork(b)));
   const empty = { works: [], unallocated: { artist: 0, fleet: 0 }, gst };
   if (works.length === 0) return empty;
 
@@ -156,4 +160,6 @@ export const identityOf = (b) => ({
   serviceStart: b.serviceStart,
   place: [b.district, b.region].map((x) => String(x ?? '').trim()).filter(Boolean)[0] ?? '',
   artists: artistsOf(b).map((a) => a.name).filter(Boolean),
+  workType: workTypeOf(b.workType),
+  valueGiven: Number(b.valueGiven) || 0,
 });

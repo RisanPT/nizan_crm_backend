@@ -209,6 +209,9 @@ await check('the trainer sees it under the trainings she gives (whom and when �
   assert.deepEqual(r.body.counts, { open: 0, done: 0, giving: 1, orientations: 0 });
   assert.equal(r.body.giving[0].traineeName, 'Nihala P T');
   assert.equal(r.body.giving[0].work, null);
+  // 2026-12-17: nor whose work it was — the bride's name and booking number are left out of the note
+  assert.equal(r.body.giving[0].notes, 'For a rejected video: Editing (colour, cuts, music)');
+  assert.ok(!r.text.includes('Riya Menon') && !r.text.includes('BK-2425'), r.text);
 });
 
 await check('a rejected work that is not a rejected one (or not there) is refused; nothing is assigned, nobody is told', async () => {
@@ -342,7 +345,7 @@ await check('another artist may not run her session; the trainer may not delete 
   assert.ok(await Training.exists({ _id: session }));
 });
 
-await check('with a photo she submits it → HR (each HR login) is told “Training to approve”, linked to the assignments; no artist, no admin', async () => {
+await check('with a photo she submits it → HR (each HR login) is told “Training to approve”, linked to the assignments, the admins copied; no artist', async () => {
   const artistsBefore = await Notification.countDocuments({ recipient: { $in: [fathima, neha, hasna, nihala].map((p) => p.user._id) } });
   await Training.updateOne({ _id: session }, { $push: { photos: photo(1) } });
   const r = await call(`/lms/training/${session}/advance`, fathima, { method: 'POST' });
@@ -358,7 +361,7 @@ await check('with a photo she submits it → HR (each HR login) is told “Train
   const hrManager = await User.findOne({ name: 'Huda (HR manager)' }).lean();
   assert.equal((await Notification.countDocuments({ recipient: hrManager._id, type: 'training_submitted' })), 1, 'the HR-department manager too');
   assert.equal(await Notification.countDocuments({ recipient: { $in: [fathima, neha, hasna, nihala].map((p) => p.user._id) } }), artistsBefore, 'no artist is told');
-  assert.equal((await submitted(admin)).length, 0, 'no admin copy');
+  assert.equal((await submitted(admin)).length, 1, 'the admins get their copy, as of every notice (2026-12-17)');
   assert.equal((await call('/lms/training/mine', fathima)).body.giving[0].statusLabel, 'Submitted');
 });
 
@@ -436,6 +439,165 @@ await check('the new joiner sees her orientation plan day by day (read-only); no
   for (const who of [fathima, rinu, hasna]) {
     const other = await call('/lms/training/mine', who);
     assert.deepEqual(other.body.orientations, [], `${who.user.name} sees no one else’s orientation`);
+  }
+});
+
+// ── The review fixes (2026-12-17) ────────────────────────────────────────────────────────────────────────────────────────────────────
+const { notifyTrainingNeeded } = await import(new URL('services/trainingNeedNotify.js', root));
+const lekha = await login('Lekha (artist, also Artist Head)', 'artist');
+await User.updateOne({ _id: lekha.user._id }, { $set: { artistHead: true } });
+const CHANGED = 'This training changed — look again.';
+const assign = async (who, body) => {
+  const r = await call('/lms/training', who, { method: 'POST', body: { courseId: String(lighting._id), date: day(1), time: '09:00', ...body } });
+  assert.equal(r.status, 201, r.text);
+  return String(r.body.rows[0]._id);
+};
+const step = (id, who, from) => call(`/lms/training/${id}/advance`, who, { method: 'POST', ...(from ? { body: { from } } : {}) });
+const sendBack = (id, who, from) => call(`/lms/training/${id}/reopen`, who, { method: 'POST', ...(from ? { body: { from } } : {}) });
+const toSubmitted = (id, k) => Training.updateOne({ _id: id }, { $set: { status: 'submitted' }, $push: { photos: photo(k) } });
+const jpeg = () => new Blob([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])], { type: 'image/jpeg' });
+const upload = async (id, who) => {
+  const fd = new FormData();
+  fd.append('file', jpeg(), 'r.jpg');
+  const res = await fetch(`${base}/lms/training/${id}/photos`, { method: 'POST', headers: { authorization: `Bearer ${who.token}` }, body: fd });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+};
+
+console.log('\nThe review fixes (2026-12-17)');
+
+await check('the Artist Head flag on an artist: she approves a submitted training and sends one back (was 403)', async () => {
+  const id = await assign(hr, { trainerId: fathima.id, traineeIds: [neha.id] });
+  await toSubmitted(id, 10);
+  const ok = await step(id, lekha, 'submitted');
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.body.status, 'approved');
+  assert.equal(ok.body.approvedByName, 'Lekha (artist, also Artist Head)');
+  const back = await sendBack(id, lekha, 'approved');
+  assert.equal(back.status, 200, back.text);
+  assert.equal(back.body.status, 'in_training');
+  // …never one she trains herself
+  const own = await assign(hr, { trainerId: lekha.id, traineeIds: [neha.id] });
+  await toSubmitted(own, 11);
+  assert.equal((await step(own, lekha, 'submitted')).status, 403);
+  assert.equal((await Training.findById(own).lean()).status, 'submitted');
+});
+
+await check('nobody approves her own training — not even HR; another HR / an admin does. A trainer may not be her own trainee', async () => {
+  const id = await assign(admin, { trainerId: fathima.id, traineeIds: [hr.id] });
+  await toSubmitted(id, 12);
+  const mine = await step(id, hr, 'submitted');
+  assert.equal(mine.status, 403, mine.text);
+  assert.equal(mine.body.message, 'HR or the Artist Head approves your training — not you');
+  const back = await sendBack(id, hr, 'submitted');
+  assert.equal(back.status, 403, back.text);
+  assert.equal(back.body.message, 'HR or the Artist Head sends back your training — not you');
+  assert.equal((await Training.findById(id).lean()).status, 'submitted');
+  const byAdmin = await step(id, admin, 'submitted');
+  assert.equal(byAdmin.status, 200, byAdmin.text);
+  assert.equal(byAdmin.body.approvedByName, 'Adil Admin');
+  // assigning: the trainer among the trainees is refused — one course or a path; nothing is made
+  const before = await Training.countDocuments();
+  const one = await call('/lms/training', hr, { method: 'POST', body: { courseId: String(reels._id), trainerId: fathima.id, traineeIds: [neha.id, fathima.id], date: day(2) } });
+  assert.equal(one.status, 400, one.text);
+  assert.equal(one.body.message, 'The trainer can’t also be one of the trainees — choose another trainer');
+  const path = await LearningPath.findOne({ title: 'Bridal basics' }).lean();
+  const viaPath = await call(`/lms/paths/${path._id}/assign`, hr, { method: 'POST', body: { traineeIds: [fathima.id], trainerId: fathima.id, date: day(2) } });
+  assert.equal(viaPath.status, 400, viaPath.text);
+  assert.equal(await Training.countDocuments(), before);
+});
+
+let racing;
+await check('a stale button is refused (409) and nothing moves: a "Start" on a training already submitted is never an approval', async () => {
+  const id = await assign(hr, { trainerId: fathima.id, traineeIds: [neha.id] });
+  await toSubmitted(id, 13);
+  for (const [who, from] of [[fathima, 'assigned'], [fathima, 'in_training'], [hr, 'in_training']]) {
+    const r = await step(id, who, from);
+    assert.equal(r.status, 409, `${who.user.name} ${from}: ${r.text}`);
+    assert.equal(r.body.message, CHANGED);
+  }
+  const back = await sendBack(id, hr, 'approved');
+  assert.equal(back.status, 409, back.text);
+  assert.equal((await Training.findById(id).lean()).status, 'submitted');
+  assert.equal((await step(id, hr, 'submitted')).status, 200, 'what HR saw: approved');
+  racing = await assign(hr, { trainerId: fathima.id, traineeIds: [neha.id] });
+});
+
+await check('a double tap: two "Start"s at once — one starts it, the other is told it changed; no step skipped', async () => {
+  const both = await Promise.all([step(racing, fathima, 'assigned'), step(racing, fathima, 'assigned')]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409], both.map((r) => r.text).join(' | '));
+  assert.equal((await Training.findById(racing).lean()).status, 'in_training');
+  // an old app (no from) still moves it one step at a time
+  await Training.updateOne({ _id: racing }, { $push: { photos: photo(14) } });
+  const old = await step(racing, fathima);
+  assert.equal(old.status, 200, old.text);
+  assert.equal(old.body.status, 'submitted');
+});
+
+await check('result photos change only while In training: not before it starts, not once it is sent (409); while it runs, yes', async () => {
+  const id = await assign(hr, { trainerId: fathima.id, traineeIds: [neha.id] });
+  const early = await upload(id, fathima);
+  assert.equal(early.status, 409, JSON.stringify(early.body));
+  assert.equal(early.body.message, 'Start the training first, then add its result photos');
+  const sent = await upload(racing, fathima);
+  assert.equal(sent.status, 409, JSON.stringify(sent.body));
+  assert.match(sent.body.message, /sent for approval/);
+  const url = photo(14).url;
+  const del = await call(`/lms/training/${racing}/photos`, fathima, { method: 'DELETE', body: { url } });
+  assert.equal(del.status, 409, del.text);
+  const byHr = await call(`/lms/training/${racing}/photos`, hr, { method: 'DELETE', body: { url } });
+  assert.equal(byHr.status, 409, 'HR neither — send it back first');
+  assert.equal((await Training.findById(racing).lean()).photos.length, 1);
+  assert.equal((await sendBack(racing, hr, 'submitted')).status, 200);
+  const ok = await call(`/lms/training/${racing}/photos`, fathima, { method: 'DELETE', body: { url } });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.body.photos.length, 0);
+});
+
+await check('the trainer (a fellow artist) never reads whose work was rejected: not on the training sheet, not in the answer to her step', async () => {
+  const id = await assign(hr, { courseId: String(reels._id), trainerId: rinu.id, traineeIds: [nihala.id], notes: note, portfolioItemId: String(video._id) });
+  const sheet = await call('/lms/training', rinu);
+  assert.equal(sheet.status, 200, sheet.text);
+  const given = sheet.body.find((r) => r._id === id);
+  assert.equal(given.portfolioItemId, undefined);
+  assert.equal(given.notes, 'For a rejected video: Editing (colour, cuts, music)');
+  assert.ok(!sheet.text.includes('Riya Menon') && !sheet.text.includes('BK-2425'), 'nowhere on her sheet');
+  const taken = sheet.body.find((r) => r.traineeId === rinu.id && r.portfolioItemId);
+  assert.equal(taken.portfolioItemId, String(video._id), 'her own training keeps its work');
+  const started = await step(id, rinu, 'assigned');
+  assert.equal(started.status, 200, started.text);
+  assert.equal(started.body.portfolioItemId, undefined);
+  assert.equal(started.body.notes, 'For a rejected video: Editing (colour, cuts, music)');
+  const mine = await call('/lms/training/mine', rinu);
+  assert.equal(mine.body.giving.find((g) => g.id === id).notes, 'For a rejected video: Editing (colour, cuts, music)');
+  assert.ok(!mine.text.includes('Riya Menon') && !mine.text.includes('BK-2425'), 'nor on My Training');
+  // the trainee, HR and the heads still see it whole
+  for (const who of [nihala, hr, hasna, lekha]) {
+    const r = (await call('/lms/training', who)).body.find((x) => x._id === id);
+    assert.equal(r.notes, note, who.user.name);
+    assert.equal(String(r.portfolioItemId), String(video._id), who.user.name);
+  }
+  assert.equal((await Training.findById(id).lean()).notes, note, 'stored whole');
+});
+
+await check("a rejection tells HR and copies the admins; with no HR login at all the admins are told — never the artists", async () => {
+  const needed = (who) => Notification.countDocuments({ recipient: who.user._id, type: 'training_needed' });
+  const cd = await login('Cyra CD', 'artist');
+  const item = await Item.findById(video._id).lean();
+  await notifyTrainingNeeded({ items: [item], actor: cd.user });
+  assert.equal(await needed(hr), 1);
+  assert.equal(await needed(admin), 1, 'the admins get their copy');
+  for (const who of [nihala, safa, cd, rinu]) assert.equal(await needed(who), 0, who.user.name);
+  // nobody in HR: the admins, rather than nobody
+  await User.updateMany({ role: 'hr' }, { $set: { active: false } });
+  await Employee.updateMany({ department: 'HR' }, { $set: { status: 'inactive' } });
+  try {
+    await notifyTrainingNeeded({ items: [item], actor: cd.user });
+    assert.equal(await needed(hr), 1, 'HR (inactive) not told');
+    assert.equal(await needed(admin), 2, 'the admins are told instead');
+    for (const who of [nihala, safa, cd]) assert.equal(await needed(who), 0, who.user.name);
+  } finally {
+    await User.updateMany({ role: 'hr' }, { $set: { active: true } });
+    await Employee.updateMany({ department: 'HR' }, { $set: { status: 'active' } });
   }
 });
 

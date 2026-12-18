@@ -411,6 +411,21 @@ const bookingSchema = mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    // client = a sale; influencer / marketing_shoot / complimentary bring no income (utils/workType.js):
+    // charged nothing, left out of sales, their costs count as marketing cost (2026-12-17).
+    workType: {
+      type: String,
+      enum: ['client', 'influencer', 'marketing_shoot', 'complimentary'],
+      default: 'client',
+    },
+    // a no-income work: what it would have cost a client (its packages + add-ons), never charged
+    valueGiven: { type: Number, default: 0, min: 0 },
+    // an influencer collaboration: the influencer's Instagram handle (lower case, no @) — tied to their Talent-list
+    // entry (talentId) when one has it (services/influencerLink.js)
+    influencerHandle: { type: String, default: '', trim: true, maxlength: 30 },
+    // a marketing shoot booked as a work: its Shoot Plan in Marketing's Shoot Planner (MarketingShoot.bookingId points back) —
+    // the work holds the day, time, place and artists, the plan the content (services/shootWork.js)
+    shootId: { type: mongoose.Schema.Types.ObjectId, ref: 'MarketingShoot', default: null },
     bookingDate: {
       type: Date,
       required: true,
@@ -431,6 +446,8 @@ const bookingSchema = mongoose.Schema(
       type: Number,
       required: true,
     },
+    // the Talent-list person this booking is for (a celebrity booking makeup) or came through — their portfolio + Results (2026-12-17)
+    talentId: { type: mongoose.Schema.Types.ObjectId, ref: 'MarketingCelebrity', default: null },
     advanceAmount: {
       type: Number,
       default: 0,
@@ -674,6 +691,8 @@ bookingSchema.index({ origin: 1, createdAt: -1 });
 bookingSchema.index({ origin: 1, requestDecidedAt: 1 });
 // Marketing outcomes (utils/marketingOutcomes.js): the Lead Report, Campaigns hub and Weekly Report find a lead's booking by Booking.leadId.
 bookingSchema.index({ leadId: 1 });
+bookingSchema.index({ workType: 1 }); // the no-income works (utils/salesRules.js keeps them out of sales)
+bookingSchema.index({ shootId: 1 }, { sparse: true });
 // the day an artist / vehicle is out (allocation, fleet availability): these lists are searched by day and by person
 bookingSchema.index({ selectedDates: 1 });
 bookingSchema.index({ 'bookingItems.selectedDates': 1 });

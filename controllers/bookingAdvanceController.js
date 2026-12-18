@@ -5,6 +5,7 @@ import AccountingSetting from '../models/AccountingSetting.js';
 import { applyMoneyAccount } from '../utils/moneyAccount.js';
 import { postDoc, unpostDoc, safePost } from '../services/posting.js';
 import { ensureInvoiceNumber } from '../utils/invoiceNumber.js';
+import { isNonPayingWork } from '../utils/workType.js';
 
 // Same audience that verifies collections.
 const VERIFY_ROLES = ['admin', 'accounts', 'finance_head'];
@@ -172,6 +173,10 @@ export const updateBookingAdvanceAmount = async (req, res) => {
       newTotal = amount;
     }
 
+    // a no-income work (influencer / marketing shoot / complimentary) takes no advance — utils/workType.js
+    if (newTotal > 0 && isNonPayingWork(booking)) {
+      return res.status(409).json({ message: 'This work is charged nothing (no-income work), so it takes no advance. Change its work type to Client first.' });
+    }
     const previousAdvance = round2(booking.advanceAmount);
     if (newTotal === previousAdvance && itemChanges.length === 0) {
       return res.status(400).json({ message: 'The advance is unchanged' });

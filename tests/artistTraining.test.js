@@ -11,6 +11,7 @@ import {
   trainingSince,
   trainingState,
   trainingNeedNotice,
+  nameOnly,
   ARTIST_TRAINING_LINK,
 } from '../utils/artistTraining.js';
 
@@ -164,4 +165,30 @@ test('HR notice on a rejection: who, what, of which work, why — one per add', 
   assert.equal(trainingNeedNotice({ items: [rej({ status: 'published' })], work, people }), null);
   assert.equal(trainingNeedNotice({ items: [], work, people }), null);
   assert.equal(trainingNeedNotice(), null);
+});
+
+// 2026-12-17: editing a rejection's reasons moved rejection.at past the training given for it — the work showed "no training" again
+test('a training assigned FROM the rejected work counts for it whatever its date; otherwise the date rule', () => {
+  const rej = '2026-11-20T06:00:00Z';
+  const linked = training('assigned', '2026-11-18T00:00:00Z', { portfolioItemId: 'i1' }); // before the (edited) rejection moment
+  assert.equal(trainingSince([linked], rej, 'i1'), linked);
+  assert.equal(trainingSince([linked], rej, 'i2'), null, 'given for another work, before this one: not for it');
+  assert.equal(trainingSince([linked], rej), null, 'no work named: the date rule');
+  assert.equal(trainingSince([linked], null, 'i1'), linked, 'even with no rejection moment');
+  // the one given for it wins over any other since
+  const other = training('assigned', '2026-11-25T00:00:00Z');
+  assert.equal(trainingSince([linked, other], rej, 'i1'), linked);
+  // the linked finished one, when it is the only one for it
+  const done = training('approved', '2026-11-10T00:00:00Z', { portfolioItemId: { _id: 'i1' }, approvedAt: at('2026-11-12T00:00:00Z') });
+  assert.equal(trainingSince([done, other], rej, 'i1'), done);
+  // in the list: the item's own id is used
+  const items = [item('i1', { people: ['n1'] })];
+  const out = artistTrainingList({ items, peopleBy, trainingsBy: new Map([['n1', [linked]]]), view });
+  assert.equal(out.items[0].people[0].trainingState, 'open');
+  assert.equal(out.items[0].untrained, false);
+});
+
+test('someone the viewer may not manage: her name and part on the work only — no code, department, phone, photo', () => {
+  const p = { id: 'x1', name: 'Zara', artistRole: 'assistant', roleLabel: 'Assistant', employeeCode: 'NZ-0009', department: 'Sales', phone: '9000000009', photo: 'p.jpg', joined: '2026-01-01', active: true };
+  assert.deepEqual(nameOnly(p), { id: 'x1', name: 'Zara', artistRole: 'assistant', roleLabel: 'Assistant', limited: true });
 });

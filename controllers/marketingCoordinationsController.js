@@ -18,6 +18,7 @@ import { isDay } from '../utils/marketingActivityInput.js';
 import { cleanRequestInput, cleanApprovalInput, cleanDecisionInput, cleanMeetingInput, cleanFollowUpInput } from '../utils/marketingCoordinationInput.js';
 import * as S from '../utils/marketingCoordinationStats.js';
 import * as T from '../utils/marketingTeamStats.js';
+import { jobsOfTasks } from '../services/taskJobs.js';
 
 // Coordinations — Overview, Requests & Tasks, Inter-Department, Approvals, Meetings, Follow-ups. Routes:
 // routes/marketingCoordinationsRoutes.js, /api/marketing/coordinations. Every number is defined in
@@ -221,7 +222,7 @@ const followUpViews = async (list, c, today) => {
  * A Team Dashboard task as a row of the task table (utils/marketingCoordinationStats.js taskAsRequest). It is changed where it lives —
  * the app moves its status through /api/marketing/team/tasks — so it carries the team's statuses, not the request ones.
  */
-const taskRowView = (t, names, makers, c, today) => ({
+const taskRowView = (t, names, makers, c, today, job = null) => ({
   id: idOf(t),
   kind: 'task',
   title: t.title,
@@ -244,10 +245,11 @@ const taskRowView = (t, names, makers, c, today) => ({
   createdAt: t.createdAt,
   closedAt: t.closedAt ?? null,
   nextStatuses: [],
-  taskStatuses: S.TEAM_TASK_STATUSES.filter((x) => x !== t.taskStatus),
+  // a task made for an edit job or a work's footage moves with that work, in Portfolio Management (services/taskJobs.js)
+  taskStatuses: job ? [] : S.TEAM_TASK_STATUSES.filter((x) => x !== t.taskStatus),
   moveTo: [],
-  link: '/marketing/team?tab=tasks',
-  canEdit: c.manager || (!!c.ownId && idOf(t.assigneeId) === c.ownId),
+  link: job?.link ?? '/marketing/team?tab=tasks',
+  canEdit: !job && (c.manager || (!!c.ownId && idOf(t.assigneeId) === c.ownId)),
   canDelete: false,
 });
 
@@ -258,7 +260,8 @@ const tableViews = async (list, c, today) => {
   const names = await memberNames(list.flatMap((r) => [r.requestedById, r.assigneeId]));
   const makerIds = [...new Set(tasks.map((t) => idOf(t.createdBy)).filter((id) => mongoose.isValidObjectId(id)))];
   const makers = new Map(makerIds.length ? (await User.find({ _id: { $in: makerIds } }).select('name').lean()).map((u) => [idOf(u), u.name ?? '']) : []);
-  const views = new Map([...reqs.map((r) => [idOf(r), requestView(r, names, c, today)]), ...tasks.map((t) => [idOf(t), taskRowView(t, names, makers, c, today)])]);
+  const jobs = await jobsOfTasks(tasks.map((t) => idOf(t)));
+  const views = new Map([...reqs.map((r) => [idOf(r), requestView(r, names, c, today)]), ...tasks.map((t) => [idOf(t), taskRowView(t, names, makers, c, today, jobs.get(idOf(t)) ?? null)])]);
   return list.map((r) => views.get(idOf(r)));
 };
 

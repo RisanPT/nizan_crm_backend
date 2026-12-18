@@ -8,7 +8,7 @@ import Employee from '../models/Employee.js';
 import Department from '../models/Department.js';
 import TrainingAssignment from '../models/TrainingAssignment.js';
 import {
-  createTrainings, advanceTraining, deleteTraining, getTrainings, createPath,
+  createTrainings, advanceTraining, reopenTraining, deleteTraining, getTrainings, createPath,
 } from '../controllers/trainingController.js';
 
 const stubs = [];
@@ -21,6 +21,12 @@ const call = (fn, req, r) => new Promise((resolve) => {
   Promise.resolve(fn(req, r, done)).then(() => resolve(null), done);
 });
 const id = (c) => c.repeat(24);
+/// TrainingAssignment.findOneAndUpdate on [r]: written only when it is still at the status read (2026-12-17).
+const conditional = (r) => async (filter, update) => {
+  if (filter.status !== undefined && filter.status !== r.status) return null;
+  Object.assign(r, update.$set || {});
+  return r;
+};
 // An artist who also leads the artist team (no HR or staff permission).
 const HEAD = { _id: 'u9', name: 'Riya', role: 'artist', artistHead: true, permissions: ['dashboard', 'calendar'], employeeId: id('9') };
 const ARTIST = { _id: 'u8', name: 'Sneha', role: 'artist', permissions: ['dashboard'], employeeId: id('8') };
@@ -56,6 +62,7 @@ test('the Artist Head sees every training and can move or remove one', async (t)
 
   const row = { _id: id('a'), traineeId: id('f'), trainerId: id('e'), status: 'assigned', photos: [], save: async () => {}, deleteOne: async () => { row.deleted = true; } };
   stub(TrainingAssignment, 'findById', async () => row);
+  stub(TrainingAssignment, 'findOneAndUpdate', conditional(row));
   await call(advanceTraining, { user: HEAD, params: { id: row._id } }, res());
   assert.equal(row.status, 'in_training');
   const r = res();
@@ -70,4 +77,36 @@ test('the course catalogue stays with HR', async (t) => {
   const err = await call(createPath, { user: HEAD, body: { title: 'Artist path', courseIds: [id('c')] } }, r);
   assert.equal(r.statusCode, 403);
   assert.match(err.message, /Only HR/);
+});
+
+// 2026-12-17: the flagged Artist Head (an artist with artistHead) got 403 on Approve / Send back while the app showed her the buttons.
+test('the Artist Head approves a submitted training and sends one back — never one she trains or takes herself', async (t) => {
+  t.after(restore);
+  const row = { _id: id('a'), traineeId: id('f'), trainerId: id('e'), status: 'submitted', photos: [{ url: 'x' }] };
+  stub(TrainingAssignment, 'findById', async () => row);
+  stub(TrainingAssignment, 'findOneAndUpdate', conditional(row));
+  const ok = res();
+  await call(advanceTraining, { user: HEAD, params: { id: row._id }, body: { from: 'submitted' } }, ok);
+  assert.equal(ok.statusCode, 200);
+  assert.equal(row.status, 'approved');
+  assert.equal(row.approvedByName, 'Riya');
+  const back = res();
+  await call(reopenTraining, { user: HEAD, params: { id: row._id }, body: { from: 'approved' } }, back);
+  assert.equal(back.statusCode, 200);
+  assert.equal(row.status, 'in_training');
+
+  for (const [who, msg] of [
+    [{ trainerId: HEAD.employeeId }, /never the trainer/],
+    [{ traineeId: HEAD.employeeId }, /your training — not you/],
+  ]) {
+    Object.assign(row, { traineeId: id('f'), trainerId: id('e'), status: 'submitted' }, who);
+    const r = res();
+    const err = await call(advanceTraining, { user: HEAD, params: { id: row._id } }, r);
+    assert.equal(r.statusCode, 403);
+    assert.match(err.message, msg);
+    const r2 = res();
+    await call(reopenTraining, { user: HEAD, params: { id: row._id } }, r2);
+    assert.equal(r2.statusCode, 403);
+    assert.equal(row.status, 'submitted');
+  }
 });

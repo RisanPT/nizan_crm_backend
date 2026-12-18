@@ -5,7 +5,7 @@
 // celebrity's shoots and portfolio, a vendor's jobs and what was agreed with them — is read from the shoots, never typed twice.
 
 import mongoose from 'mongoose';
-import { CELEBRITY_PROFESSIONS, CELEBRITY_STATUSES, INTERACTION_KINDS } from '../models/MarketingCelebrity.js';
+import { CELEBRITY_PROFESSIONS, CELEBRITY_STATUSES, INTERACTION_KINDS, TALENT_KINDS } from '../models/MarketingCelebrity.js';
 import { VENDOR_TYPES, RATE_UNITS } from '../models/MarketingVendor.js';
 
 export { CELEBRITY_PROFESSIONS, CELEBRITY_STATUSES, INTERACTION_KINDS, VENDOR_TYPES, RATE_UNITS };
@@ -114,6 +114,29 @@ export const cleanCelebrityInput = (b = {}, existing = null) => {
   const bad = contactFields(b, has, out, { phoneKey: 'managerPhone', emailKey: 'managerEmail', phoneLabel: 'The manager’s phone' });
   if (bad) return bad;
   if (has('archived')) out.archived = b.archived === true;
+  // ── Talent (2026-12-17): who they are, their birthday, a minor's guardian, their usual fee, their agency, the day to follow up
+  if (has('kind')) {
+    if (!TALENT_KINDS.includes(b.kind)) return fail('Choose model, celebrity, influencer or other.', 'kind');
+    out.kind = b.kind;
+  }
+  if (has('birthday')) {
+    const d = str(b.birthday, 10);
+    // MM-DD, or a full date (its year is dropped — only the day is kept)
+    const m = /^(?:\d{4}-)?(\d{2})-(\d{2})$/.exec(d);
+    if (d && (!m || +m[1] < 1 || +m[1] > 12 || +m[2] < 1 || +m[2] > 31)) return fail('The birthday must be a day (MM-DD).', 'birthday');
+    out.birthday = m ? `${m[1]}-${m[2]}` : '';
+  }
+  if (has('isMinor')) out.isMinor = b.isMinor === true;
+  for (const [k, max] of [['guardianName', 100], ['rateCard', 300]]) if (has(k)) out[k] = str(b[k], max);
+  if (has('agencyId')) {
+    if (b.agencyId && !isId(b.agencyId)) return fail('Choose the agency from Vendors.', 'agencyId');
+    out.agencyId = b.agencyId || null;
+  }
+  if (has('followUpOn')) {
+    const d = str(b.followUpOn, 10);
+    if (d && !DAY_RE.test(d)) return fail('The follow-up day must be YYYY-MM-DD.', 'followUpOn');
+    out.followUpOn = d;
+  }
   return ok(out);
 };
 

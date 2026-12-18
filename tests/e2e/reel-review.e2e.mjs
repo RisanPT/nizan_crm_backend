@@ -35,7 +35,7 @@ await import(new URL('utils/asyncErrors.js', root));
 const { _setThumbCopier } = await import(new URL('services/portfolioThumbs.js', root));
 const { _setFrameGrabber, _setThumbUploader } = await import(new URL('services/videoThumbs.js', root));
 const { addItemsToWork } = await import(new URL('controllers/artistGalleryController.js', root));
-const { runReelReviewSweep, isReelReviewer, forgetSettings, sendReelForReview } = await import(new URL('services/reelReview.js', root));
+const { runReelReviewSweep, isReelReviewer, forgetSettings, sendReelForReview, reviewerMayPlay, panelReviewsOf, cancelReelTasks } = await import(new URL('services/reelReview.js', root));
 const { teamReviewsOf } = await import(new URL('services/workQuality.js', root));
 const { addDays, todayIst } = await import(new URL('utils/istDate.js', root));
 await ensureDefaultRoles();
@@ -219,20 +219,46 @@ await check('hand-picked reviewers: each checked — one credited on the reel is
   assert.deepEqual([...new Set((await tasksOf(V)).map((t) => t.source))], ['manual']);
 });
 
-await check('the reviewer sees the reel BLIND: the parts on it — never who did them, the bride, the booking or the file\'s name', async () => {
+await check('the reviewer sees the reel BLIND: the parts on it — never who did them, the bride, the booking, the day, the file\'s name or the reel\'s id', async () => {
   const m = await call('GET', '/reel-reviews/mine', hema);
   assert.equal(m.status, 200, m.text);
-  const t = m.body.tasks.find((x) => x.reel?.id === V);
+  const given = await Task.findOne({ itemId: V, reviewer: hema.user._id }).lean();
+  const t = m.body.tasks.find((x) => x.id === String(given._id));
   assert.ok(t, 'her reel');
   hemaTask = t.id;
+  assert.equal(t.reel.id, t.id, 'known by its task — never the reel\'s own id (Reels shows that one, with the names)');
   assert.deepEqual(t.reel.parts, ['makeup', 'hair']);
+  assert.equal(t.reel.month, yesterday.slice(0, 7), 'the month at most');
+  assert.ok(!('day' in t.reel), 'never the day');
   for (const secret of ['Nihala', 'Anu', 'Amina', 'BK-77', '.mp4', 'dropbox']) assert.ok(!m.text.includes(secret), secret);
+  // the reel's id is in no field but the picture's address (the kept thumbnail is named after it — a known limit)
+  const noPictures = JSON.stringify(m.body.tasks.map((x) => ({ ...x, reel: { ...x.reel, picture: '' } })));
+  assert.ok(!noPictures.includes(V), 'no item id');
   assert.equal((await call('GET', '/reel-reviews/mine/count', hema)).body.open, m.body.counts.open);
   assert.equal(await isReelReviewer(hema.user), true);
-  // she plays it — that one only, and blind
+  // she plays it through HER task — blind: a stream bound to her, never a Dropbox link, the file, the title, the booking or the credits
+  const own = await call('GET', `/reel-reviews/tasks/${t.id}/media`, hema);
+  assert.equal(own.status, 200, own.text);
+  assert.deepEqual(Object.keys(own.body).sort(), ['direct', 'mediaType', 'picture', 'stream']);
+  assert.equal(own.body.direct, null);
+  assert.match(own.body.stream, /^\/marketing\/media\/stream\/[\w-]+\.[\w-]+$/);
+  for (const secret of ['Amina', 'dropbox', nihala.empId, String(B1)]) assert.ok(!own.text.includes(secret), secret);
+  assert.equal((await call('GET', `/reel-reviews/tasks/${t.id}/media`, acc)).status, 404, 'not her task: not found');
+  assert.equal(await reviewerMayPlay(V, hema.id), true);
+  assert.equal(await reviewerMayPlay(V, acc.id), false);
+  // the gallery's own player (installed apps) — that one only, and blind
   const media = await call('GET', `/artist-portfolio/items/${V}/media`, hema);
   assert.equal(media.status, 200, media.text);
   assert.ok(!media.text.includes('Amina') && !media.text.includes(nihala.empId), 'no file name, no credits');
+  assert.equal(media.body.direct, null, 'no Dropbox link for a blind reviewer');
+  assert.equal(media.body.workDay, undefined, 'nor the work day');
+  // an installed app asks the gallery's player with the id /mine now gives — the task's: played blind, through her task
+  const byTask = await call('GET', `/artist-portfolio/items/${t.id}/media`, hema);
+  assert.equal(byTask.status, 200, byTask.text);
+  assert.equal(byTask.body.direct, null);
+  assert.match(byTask.body.stream, /^\/marketing\/media\/stream\//);
+  for (const secret of ['Amina', nihala.empId, String(B1)]) assert.ok(!byTask.text.includes(secret), secret);
+  assert.ok([403, 404].includes((await call('GET', `/artist-portfolio/items/${t.id}/media`, acc)).status), 'someone else\'s task id: nothing');
   const other = (await tasksOf(V)).length ? (await Item.findOne({ _id: { $ne: V }, status: 'published' }).lean())._id : null;
   const notHers = await Task.exists({ itemId: other, reviewer: hema.user._id });
   if (!notHers) assert.ok([403, 404].includes((await call('GET', `/artist-portfolio/items/${other}/media`, hema)).status), 'not a reel given to her');
@@ -424,6 +450,222 @@ await check('"Send next N old videos": the videos never sent, newest first', asy
   assert.equal(r.status, 200, r.text);
   assert.equal(r.body.asked, 1, 'the first video, never sent');
   assert.equal((await call('POST', '/reel-reviews/send', cd, { next: 0 })).status, 400);
+});
+
+// ── the review panel audit, 2026-12-17: blind, same-work reviewers, own reels, rounds, edits, orphans ─────
+await call('PUT', '/reel-reviews/panel/settings', cd, { mode: 'everyone', perReel: 7, days: 3, autoSend: false, pickFrom: [] });
+const adm = await login('Ada Admin', 'admin', { dept: 'management' });
+const tmp = await login('Tia Temp', 'driver', { dept: 'fleet', artistRole: 'driver', extra: { accessExpiresAt: new Date(Date.now() + 864e5 * 30) } });
+const hiba = await login('Hiba Hair', 'artist', { dept: 'artist', artistRole: 'assistant' });
+const dev = await login('Dev Driver', 'driver', { dept: 'fleet', artistRole: 'driver' });
+for (const p of [adm, tmp, hiba, dev]) tokens.set(p.id, p);
+const artistOnly = async (name) => Employee.create({ name, department: 'Artist', departmentId: depts.artist._id, artistRole: 'artist' });
+const member = (emp, roleType = 'lead') => ({ employeeId: emp._id, name: emp.name, artistName: emp.name, role: roleType === 'lead' ? 'artist' : roleType, roleType });
+const newWork = async (number, staffList, extra = {}) =>
+  (await Booking.collection.insertOne({ status: 'confirmed', bookingNumber: number, customerName: `Bride ${number}`, service: 'Bridal Makeup', district: 'Malappuram', selectedDates: [yesterday], assignedStaff: staffList, bookingItems: [], ...extra })).insertedId;
+const addOn = async (bookingId, team, creditList) => {
+  k += 1;
+  const w = await Booking.findById(bookingId).lean();
+  const r = await addItemsToWork({ work: w, on: { day: yesterday, team }, user: cd.user, credits: creditList, entries: [{ item: { link: `https://www.dropbox.com/scl/fi/w${k}/Secret-${k}.mp4?rlkey=x`, fileUrl: `https://www.dropbox.com/scl/fi/w${k}/Secret-${k}.mp4?raw=1`, fileName: `Secret-${k}.mp4`, mediaType: 'video' }, title: `Secret film ${k}` }] });
+  await settle();
+  return String(r.added[0]._id);
+};
+const taskOf = (itemId, who) => Task.findOne({ itemId, reviewer: who.user._id }).lean();
+const rate = (itemId, who, body) => taskOf(itemId, who).then((t) => call('PUT', `/reel-reviews/tasks/${t._id}`, who, body));
+
+await check('never a gallery manager (CD, admin) nor a temporary driver login — whatever the mode, even hand-picked', async () => {
+  forgetSettings();
+  const p = (await call('GET', '/reel-reviews/panel', cd)).body;
+  const names = p.reviewers.map((x) => x.name);
+  for (const name of ['Cee Director', 'Ada Admin', 'Tia Temp']) assert.ok(!names.includes(name), name);
+  const people = (await call('GET', '/reel-reviews/panel/people', cd)).body.people;
+  assert.ok(!people.some((x) => x.name === 'Tia Temp'), 'a temporary login is not staff here');
+  assert.deepEqual(people.filter((x) => x.name === 'Ada Admin').map((x) => [x.allowed, x.never]), [[false, 'Sees who did each reel']]);
+  assert.equal((await call('POST', '/reel-reviews/panel/people', cd, { userIds: [tmp.id] })).status, 400);
+  const addAdmin = await call('POST', '/reel-reviews/panel/people', cd, { userIds: [adm.id] });
+  assert.equal(addAdmin.status, 400, addAdmin.text);
+  assert.match(addAdmin.body.message, /never review/);
+  const v = await addVideo();
+  const r = await call('POST', '/reel-reviews/send', cd, { itemIds: [v], reviewers: [adm.id, tmp.id, sam.id] });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.body.results[0].refused.map((x) => [x.name, x.why]).sort(), [['', 'not active staff'], ['Ada Admin', 'sees who did each reel (manages the gallery)']]);
+  assert.deepEqual(ids(await tasksOf(v)), [sam.id]);
+  assert.equal(await isReelReviewer(tmp.user), false);
+  assert.equal(await isReelReviewer(adm.user), false);
+});
+
+let lina;
+let B2;
+await check('a "Just my part" video: nobody of that bride\'s day reviews it — the hair stylist on it, nor its driver (hand-picked or random)', async () => {
+  lina = await artistOnly('Lina');
+  B2 = await newWork('BK-91', [member(lina), member(hiba.emp, 'assistant')], { driverId: dev.emp._id });
+  const v = await addOn(B2, [{ id: String(lina._id), name: 'Lina' }], [{ employeeId: String(lina._id), part: 'makeup' }]);
+  const r = await call('POST', '/reel-reviews/send', cd, { itemIds: [v], reviewers: [hiba.id, dev.id, sam.id] });
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(r.body.results[0].refused.map((x) => [x.name, x.why]), [['Hiba Hair', 'worked on this reel\'s day'], ['Dev Driver', 'worked on this reel\'s day']]);
+  assert.deepEqual(ids(await tasksOf(v)), [sam.id]);
+  // at random, from the two departments they are in: everyone of them but the two
+  const w = await addOn(B2, [{ id: String(lina._id), name: 'Lina' }], [{ employeeId: String(lina._id), part: 'makeup' }]);
+  const rr = await sendReelForReview(w, { source: 'manual', by: cd.user._id, departments: ['artist', 'fleet'] });
+  assert.equal(rr.ok, true, JSON.stringify(rr));
+  assert.deepEqual(ids(await tasksOf(w)), [nihala.id, anu.id, fida.id, head.id, ravi.id].sort(), 'never Hiba, Dev, the CD or the temporary driver');
+});
+
+await check('never one\'s own reel: a head credited on it cannot send it — by its id, nor among "send next"; the CD sends it', async () => {
+  const B5 = await newWork('BK-95', [member(head.emp)]);
+  const other = await addOn(B2, [{ id: String(lina._id), name: 'Lina' }], [{ employeeId: String(lina._id), part: 'makeup' }]);
+  const hers = await addOn(B5, [{ id: head.empId, name: 'Hasna Head' }], [{ employeeId: head.empId, part: 'makeup' }]);
+  const r = await call('POST', '/reel-reviews/send', head, { itemIds: [hers] });
+  assert.equal(r.status, 403, r.text);
+  assert.equal(r.body.message, 'This is your own work — another head or the Creative Director sends it.');
+  const s2 = await sendReelForReview(hers, { source: 'manual', by: head.user._id, reviewers: [sam.id] });
+  assert.deepEqual([s2.ok, s2.own], [false, true]);
+  const next = await call('POST', '/reel-reviews/send', head, { next: 1 });
+  assert.equal(next.status, 200, next.text);
+  assert.deepEqual(next.body.results.map((x) => x.itemId), [other], 'the newest one that is not hers');
+  assert.equal((await Item.findById(hers).lean()).reviewRound, 0, 'hers: not sent');
+  const byCd = await call('POST', '/reel-reviews/send', cd, { itemIds: [hers], reviewers: [sara.id] });
+  assert.equal(byCd.body.sent, 1, byCd.text);
+});
+
+let zara;
+let Z; // Zara's reel, reviewed in two rounds (v1, then v2)
+await check('rounds: the reel\'s and the artist\'s averages take its LATEST round only; the results show each review\'s round and version', async () => {
+  zara = await artistOnly('Zara');
+  const B3 = await newWork('BK-93', [member(zara)]);
+  Z = await addOn(B3, [{ id: String(zara._id), name: 'Zara' }], [{ employeeId: String(zara._id), part: 'makeup' }]);
+  assert.equal((await call('POST', '/reel-reviews/send', cd, { itemIds: [Z], reviewers: [sam.id, sara.id] })).body.sent, 1);
+  for (const who of [sam, sara]) assert.equal((await rate(Z, who, { overall: 2, parts: [{ part: 'makeup', stars: 2 }] })).status, 200);
+  assert.equal((await call('GET', `/reel-reviews/results?artist=${zara._id}`, cd)).body.reels[0].average, 2);
+  // a new file of it, sent again: round 2
+  await Item.updateOne({ _id: Z }, { $set: { version: 2 } });
+  const again = await call('POST', '/reel-reviews/send', cd, { itemIds: [Z], again: true, reviewers: [hema.id, acc.id] });
+  assert.equal(again.body.results[0].round, 2, again.text);
+  assert.deepEqual((await tasksOf(Z, { round: 2 })).map((t) => t.version), [2, 2]);
+  assert.equal((await rate(Z, hema, { overall: 5, parts: [{ part: 'makeup', stars: 4 }] })).status, 200);
+  assert.equal((await rate(Z, acc, { overall: 4, parts: [{ part: 'makeup', stars: 5 }] })).status, 200);
+  const r = (await call('GET', `/reel-reviews/results?artist=${zara._id}`, cd)).body;
+  const reel = r.reels.find((x) => x.itemId === Z);
+  assert.deepEqual([reel.average, reel.round, reel.version], [4.5, 2, 2], 'round 2 only — not (2 + 2 + 5 + 4) / 4');
+  assert.deepEqual(reel.reviews.map((x) => [x.reviewerName, x.round, x.version]).sort(), [['Ali Accounts', 2, 2], ['Hema HR', 2, 2], ['Sam Sales', 1, 1], ['Sara Sales', 1, 1]]);
+  assert.deepEqual(r.people.map((p) => [p.name, p.average, p.reviews, p.byPart.makeup]), [['Zara', 4.5, 2, 4.5]]);
+  assert.equal(r.total, 4, 'every review counted');
+  assert.deepEqual((await teamReviewsOf([String(zara._id)], addDays(today, -1), today)).get(String(zara._id)).panel, { avg: 4.5, count: 2 });
+  const mine = await panelReviewsOf(zara._id);
+  assert.deepEqual([mine.average, mine.total, mine.panel.length], [4.5, 4, 4]);
+  assert.deepEqual(mine.panel.map((x) => x.round).sort(), [1, 1, 2, 2]);
+  // round 1's reviewers: their reviews stay as given, no longer theirs to change or to play
+  const old = await rate(Z, sam, { overall: 5 });
+  assert.equal(old.status, 409, old.text);
+  assert.match(old.body.message, /sent for review again/);
+  assert.equal((await call('GET', `/reel-reviews/tasks/${(await taskOf(Z, sam))._id}/media`, sam)).status, 409);
+  assert.equal(await reviewerMayPlay(Z, sam.id), false);
+  assert.equal((await call('GET', `/artist-portfolio/items/${(await taskOf(Z, sam))._id}/media`, sam)).status, 409, 'nor through the gallery\'s player');
+  assert.equal((await call('GET', `/reel-reviews/tasks/${(await taskOf(Z, hema))._id}/media`, hema)).status, 200, 'round 2: still hers');
+  assert.equal(await reviewerMayPlay(Z, hema.id), true);
+  const done = (await call('GET', '/reel-reviews/mine?status=done', sam)).body.tasks.find((x) => x.status === 'done' && x.round === 1 && !x.editable);
+  assert.ok(done, 'her list says it can no longer be changed');
+});
+
+await check('a change of credits never moves a review\'s stars; a done review changes only until its due time, never by one off the panel', async () => {
+  const yara = await artistOnly('Yara');
+  const re = await call('PUT', `/artist-portfolio/manage/items/${Z}/credits`, cd, { credits: [{ employeeId: String(yara._id), part: 'makeup' }] });
+  assert.equal(re.status, 200, re.text);
+  await settle();
+  const edit = await rate(Z, hema, { overall: 5, parts: [{ part: 'makeup', stars: 3 }], comment: 'still hers' });
+  assert.equal(edit.status, 200, edit.text);
+  const kept = await taskOf(Z, hema);
+  assert.deepEqual(kept.review.parts.map((x) => `${x.part}:${x.employeeId}:${x.stars}`), [`makeup:${zara._id}:3`], 'Zara\'s makeup — never moved to Yara');
+  assert.deepEqual(kept.review.artistIds.map(String), [String(zara._id)]);
+  const r = (await call('GET', `/reel-reviews/results?artist=${yara._id}`, cd)).body;
+  assert.deepEqual([r.total, r.people.length], [0, 0], 'Yara has none of the reviews given before her');
+  // past its due time: no longer
+  await Task.updateOne({ _id: kept._id }, { $set: { dueAt: new Date(Date.now() - 1000) } });
+  const late = await rate(Z, hema, { overall: 1 });
+  assert.equal(late.status, 409, late.text);
+  assert.match(late.body.message, /time to change/);
+  assert.equal((await call('GET', `/reel-reviews/tasks/${kept._id}/media`, hema)).status, 409);
+  // one left out of the panel: neither changes nor plays her done review
+  assert.equal((await call('POST', '/reel-reviews/panel/exclude', cd, { userId: acc.id })).status, 200);
+  const off = await rate(Z, acc, { overall: 1 });
+  assert.equal(off.status, 403, off.text);
+  assert.equal((await call('GET', `/reel-reviews/tasks/${(await taskOf(Z, acc))._id}/media`, acc)).status, 403);
+  assert.equal(await reviewerMayPlay(Z, acc.id), false);
+  assert.equal((await call('DELETE', `/reel-reviews/panel/exclude/${acc.id}`, cd)).status, 200);
+  assert.equal((await taskOf(Z, acc)).review.overall, 4, 'what she gave stays');
+});
+
+await check('orphans: a reel out of the gallery, or whose work a head rejected, is not listed, counted, played, rated or sent — the sweep stops its reviews', async () => {
+  const wafa = await artistOnly('Wafa');
+  const B4 = await newWork('BK-94', [member(wafa)]);
+  const team = [{ id: String(wafa._id), name: 'Wafa' }];
+  const credit = [{ employeeId: String(wafa._id), part: 'makeup' }];
+  const v = await addOn(B4, team, credit);
+  const later = await addOn(B4, team, credit);
+  assert.equal((await call('POST', '/reel-reviews/send', cd, { itemIds: [v], reviewers: [sam.id, mkt.id] })).body.sent, 1);
+  const task = await taskOf(v, sam);
+  const rejection = await M('PortfolioRejection').create({ bookingId: B4, artistId: wafa._id, state: 'rejected', reasons: ['look_finish'] });
+  const list = await call('GET', '/reel-reviews/mine', sam);
+  assert.ok(!list.body.tasks.some((x) => x.id === String(task._id)), 'not listed');
+  const count = (await call('GET', '/reel-reviews/mine/count', sam)).body.open;
+  assert.deepEqual([count, list.body.counts.open], [list.body.tasks.length, list.body.tasks.length], 'the badge counts what is listed');
+  assert.equal((await call('GET', `/reel-reviews/tasks/${task._id}/media`, sam)).status, 409);
+  assert.equal(await reviewerMayPlay(v, sam.id), false);
+  assert.equal((await call('PUT', `/reel-reviews/tasks/${task._id}`, sam, { overall: 4 })).status, 409);
+  const s2 = await call('POST', '/reel-reviews/send', cd, { itemIds: [later], reviewers: [sara.id] });
+  assert.deepEqual([s2.body.sent, s2.body.results[0].reason], [0, 'Its work was rejected by a head — it can go once the work is accepted again.']);
+  assert.equal((await Item.findById(later).lean()).reviewRound, 0, 'not stuck "Already sent"');
+  await runReelReviewSweep();
+  assert.deepEqual((await tasksOf(v)).map((t) => [t.status, t.cancelReason]), [['cancelled', 'not in the gallery'], ['cancelled', 'not in the gallery']]);
+  await M('PortfolioRejection').deleteOne({ _id: rejection._id });
+  // sent back while its stop was missed: the sweep stops it; a reel out of the gallery is never claimed for a round
+  assert.equal((await call('POST', '/reel-reviews/send', cd, { itemIds: [later], reviewers: [sara.id] })).body.sent, 1);
+  await Item.updateOne({ _id: later }, { $set: { status: 'returned' } });
+  await runReelReviewSweep();
+  assert.equal((await taskOf(later, sara)).status, 'cancelled');
+  const back = await sendReelForReview(later, { source: 'manual', by: cd.user._id, again: true });
+  assert.deepEqual([back.ok, (await Item.findById(later).lean()).reviewRound], [false, 1]);
+  assert.equal(await cancelReelTasks('not-an-id', 'test'), 0, 'a failure is logged, never thrown');
+});
+
+await check('nobody to give it to, or a failure after the round was claimed: not sent, and the round is given back', async () => {
+  const v = await addVideo();
+  const none = await sendReelForReview(v, { source: 'manual', by: cd.user._id, reviewers: [nihala.id] });
+  assert.deepEqual([none.ok, none.reason, 'round' in none], [false, 'None of the people chosen can review it.', false]);
+  assert.equal((await Item.findById(v).lean()).reviewRound, 0);
+  const Dept = M('Department');
+  const find = Dept.find;
+  Dept.find = () => {
+    throw new Error('the database went away');
+  };
+  let crashed;
+  try {
+    crashed = await sendReelForReview(v, { source: 'manual', by: cd.user._id });
+  } finally {
+    Dept.find = find;
+  }
+  assert.deepEqual([crashed.ok, crashed.reason], [false, 'It could not be sent just now — try again.']);
+  assert.equal((await Item.findById(v).lean()).reviewRound, 0, 'not stuck "Already sent"');
+  const ok = await call('POST', '/reel-reviews/send', cd, { itemIds: [v], reviewers: [sam.id, sara.id, nihala.id] });
+  assert.deepEqual([ok.body.sent, ok.body.short, ok.body.results[0].short], [1, 0, 0], 'refused ones are said, not short');
+  await call('PUT', '/reel-reviews/panel/settings', cd, { perReel: 7, pickFrom: ['sales'] });
+  const few = await call('POST', '/reel-reviews/send', cd, { itemIds: [await addVideo()] });
+  assert.deepEqual([few.body.reviews, few.body.short], [2, 5], 'Sales has two: 5 fewer than asked');
+  await call('PUT', '/reel-reviews/panel/settings', cd, { pickFrom: [] });
+});
+
+await check('a round that ends because its last open review stopped (not replaced) still tells the artists — once', async () => {
+  const v = await addVideo();
+  await call('POST', '/reel-reviews/send', cd, { itemIds: [v], reviewers: [sam.id, hema.id] });
+  assert.equal((await rate(v, sam, { overall: 4 })).status, 200);
+  const before = await Notification.countDocuments({ type: 'reel_reviewed', recipient: nihala.user._id });
+  await Task.updateOne({ itemId: v, reviewer: hema.user._id }, { $set: { source: 'reassign' } }); // a replacement is never replaced
+  assert.equal((await call('POST', '/reel-reviews/panel/pause', cd, { userId: hema.id, until: addDays(today, 2) })).status, 200);
+  assert.equal((await taskOf(v, hema)).status, 'cancelled');
+  assert.equal(await Notification.countDocuments({ type: 'reel_reviewed', recipient: nihala.user._id }), before + 1, 'told');
+  await runReelReviewSweep();
+  assert.equal(await Notification.countDocuments({ type: 'reel_reviewed', recipient: nihala.user._id }), before + 1, 'once');
+  await call('DELETE', `/reel-reviews/panel/pause/${hema.id}`, cd);
 });
 
 console.log(`\n${pass} passed, ${failures.length} failed`);

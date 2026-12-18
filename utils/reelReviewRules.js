@@ -5,10 +5,15 @@
 //   • mode 'everyone' — every active staff login of every department; 'chosen' — only whole departments added and people added;
 //   • `excluded` — never (in either mode); `paused` — not picked until a day (leave, busy), their done reviews kept;
 //   • `pickFrom` — the departments the automatic picks come from (empty = all of the allowed).
-// One rule the Creative Director cannot change: nobody reviews a reel they are credited on, or one they added.
+// Rules the Creative Director cannot change: nobody reviews a reel they are credited on, one they added, or one of a work day they were
+// on (its team and its drivers — 2026-12-17); the Creative Director, admin and management (who add the videos and see who did each) never
+// review; a temporary login (an outsourced driver) is never staff here.
 // The services (services/reelReview.js) load the staff and the tasks; everything decided is here.
 
 import { PARTS } from './workParts.js';
+import { LOOK_NAMES } from './workTags.js';
+import { dayTeamOf } from './galleryWorks.js';
+import { teamOfBooking } from './workReview.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const lc = (v) => String(v ?? '').trim().toLowerCase();
@@ -59,12 +64,13 @@ export const departmentOf = ({ user, employee = null, departments = [] }) => {
 };
 
 /**
- * Is [user] (with its [employee] record, if any) staff who could review at all — an active login, not past its end date, whose employee
- * record (if any) is not inactive or gone?
+ * Is [user] (with its [employee] record, if any) staff who could review at all — an active, permanent login whose employee record (if
+ * any) is not inactive or gone? A TEMPORARY login (models/User.js accessExpiresAt — an outsourced driver's) never is, even before it
+ * ends: someone from outside is not given the clients' videos (2026-12-17).
  */
-export const isActiveStaff = (user, employee = null, now = new Date()) => {
+export const isActiveStaff = (user, employee = null) => {
   if (!user || user.active === false || user.active === 0) return false;
-  if (user.accessExpiresAt && new Date(user.accessExpiresAt).getTime() <= now.getTime()) return false;
+  if (user.accessExpiresAt) return false;
   if (employee && (lc(employee.status) === 'inactive' || lc(employee.employmentStatus) === 'exited')) return false;
   return true;
 };
@@ -87,9 +93,13 @@ function clampInt(v, { min, max, default: d }) {
   return Number.isInteger(n) && n >= min && n <= max ? n : d;
 }
 
-/** In the panel — allowed to review by the Creative Director's choice (paused or not)? [person] = { id, dept }. */
+/**
+ * In the panel — allowed to review by the Creative Director's choice (paused or not)? [person] = { id, dept, managesGallery }. One who
+ * manages the gallery (the Creative Director, admin, management) adds the videos and sees who did each: never blind, never on it
+ * (2026-12-17), whatever the mode.
+ */
 export const onPanel = (person, s) => {
-  if (!person?.id || s.excluded.has(person.id)) return false;
+  if (!person?.id || s.excluded.has(person.id) || person.managesGallery) return false;
   return s.mode === 'everyone' || s.departments.has(lc(person.dept)) || s.people.has(person.id);
 };
 
@@ -102,10 +112,46 @@ export const pausedNow = (person, s, now = new Date()) => {
 /** May be picked for a reel right now: in the panel and not paused. */
 export const pickable = (person, s, now = new Date()) => onPanel(person, s) && !pausedNow(person, s, now);
 
-/** Why [person] may not review [reel] whatever the Creative Director says: credited on it, or added it. '' = may. */
-export const ownReelRefusal = (person, { creditedEmployeeIds = new Set(), addedBy = '' } = {}) => {
-  if (person?.employeeId && creditedEmployeeIds.has(idOf(person.employeeId))) return 'credited';
+/**
+ * Why [person] may not review [reel] whatever the Creative Director says: credited on it, added it, or on its work day's team (an
+ * artist or driver of that bride's day — on a "Just my part" video only its sender is credited, yet the hair stylist and the assistant of
+ * that day know whose it is; 2026-12-17). '' = may.
+ */
+export const ownReelRefusal = (person, { creditedEmployeeIds = new Set(), teamEmployeeIds = new Set(), addedBy = '' } = {}) => {
+  const emp = idOf(person?.employeeId);
+  if (emp && creditedEmployeeIds.has(emp)) return 'credited';
   if (addedBy && person?.id === idOf(addedBy)) return 'added it';
+  if (emp && teamEmployeeIds.has(emp)) return 'on the work';
+  return '';
+};
+
+/**
+ * Everyone who worked the reel's work [day] of [booking]: that day's artists (utils/galleryWorks.js dayTeamOf — the whole booking's when
+ * the day is not set or not one of its days) and the booking's drivers → Set of employee ids.
+ */
+export const workTeamIds = (booking, day = '') => {
+  if (!booking) return new Set();
+  const ofDay = day ? dayTeamOf(booking, day) : [];
+  const artists = ofDay.length ? ofDay : teamOfBooking(booking);
+  const staff = [...(booking.assignedStaff ?? []), ...(booking.bookingItems ?? []).flatMap((it) => it?.assignedStaff ?? [])];
+  const drivers = [booking.driverId, ...staff.filter((x) => x?.roleType === 'driver').map((x) => x.employeeId)];
+  return new Set([...artists.map((m) => m.id), ...drivers.map(idOf)].filter(Boolean));
+};
+
+export const OWN_WORK_MESSAGE = 'This is your own work — another head or the Creative Director sends it.';
+
+/**
+ * May [sender] ({ id, employeeId, managesGallery }) send [item] to the panel by hand? She would choose who rates it, so never her own:
+ * credited on it, or sent in / added by her (the Creative Director adds every video to the gallery — that alone does not make it hers).
+ * '' = may; else why not (2026-12-17).
+ */
+export const senderRefusal = (sender, item) => {
+  if (!sender?.id) return '';
+  const emp = idOf(sender.employeeId);
+  const credited = new Set([...(item?.artistIds ?? []), ...(item?.credits ?? []).map((c) => c?.employeeId)].map(idOf).filter(Boolean));
+  if (emp && credited.has(emp)) return OWN_WORK_MESSAGE;
+  if (idOf(item?.submittedBy?.userId) === sender.id) return OWN_WORK_MESSAGE;
+  if (!sender.managesGallery && idOf(item?.addedBy) === sender.id) return OWN_WORK_MESSAGE;
   return '';
 };
 
@@ -121,9 +167,9 @@ export const shuffled = (list, random = Math.random) => {
 
 /**
  * Up to [n] reviewers for one reel, picked at random from [pool] ([{ id, employeeId, dept }]): only the pickable ones, never one credited
- * on the reel or who added it, nor one already asked about it ([already] — user ids); from [departments] when given, else from the
- * settings' `pickFrom` (empty = all). The least busy first ([load]: user id → open reviews), and when as busy, a department not picked
- * yet — so the work spreads over the company. Fewer than [n] when there are not enough.
+ * on the reel, who added it or who worked its day, nor one already asked about it ([already] — user ids); from [departments] when
+ * given, else from the settings' `pickFrom` (empty = all). The least busy first ([load]: user id → open reviews), and when as busy, a
+ * department not picked yet — so the work spreads over the company. Fewer than [n] when there are not enough.
  */
 export const pickReviewers = ({ pool, settings: s, n, reel = {}, already = new Set(), load = new Map(), departments = [], random = Math.random, now = new Date() }) => {
   const from = new Set((departments.length ? departments : [...s.pickFrom]).map(lc));
@@ -144,9 +190,11 @@ export const pickReviewers = ({ pool, settings: s, n, reel = {}, already = new S
   return picked;
 };
 
+const OWN_WHY = { credited: 'credited on this reel', 'added it': 'added this reel', 'on the work': 'worked on this reel\'s day' };
+
 /**
- * Hand-picked reviewers for a reel, checked: each must be pickable and not credited on it / its adder, nor asked already.
- * → { ok: [person], refused: [{ id, name, why }] }.
+ * Hand-picked reviewers for a reel, checked: each must be pickable and not credited on it / its adder / on its work day, nor asked
+ * already. → { ok: [person], refused: [{ id, name, why }] }.
  */
 export const checkHandPicked = ({ ids, pool, settings: s, reel = {}, already = new Set(), now = new Date() }) => {
   const byId = new Map(pool.map((p) => [p.id, p]));
@@ -154,16 +202,17 @@ export const checkHandPicked = ({ ids, pool, settings: s, reel = {}, already = n
   const refused = [];
   for (const id of [...new Set(ids.map(idOf))]) {
     const p = byId.get(id);
+    const own = p ? ownReelRefusal(p, reel) : '';
     const why = !p
       ? 'not active staff'
-      : !onPanel(p, s)
-        ? 'not one of the reviewers'
-        : pausedNow(p, s, now)
-          ? 'paused'
-          : ownReelRefusal(p, reel) === 'credited'
-            ? 'credited on this reel'
-            : ownReelRefusal(p, reel)
-              ? 'added this reel'
+      : p.managesGallery
+        ? 'sees who did each reel (manages the gallery)'
+        : !onPanel(p, s)
+          ? 'not one of the reviewers'
+          : pausedNow(p, s, now)
+            ? 'paused'
+            : own
+              ? OWN_WHY[own]
               : already.has(id)
                 ? 'already asked about it'
                 : '';
@@ -220,6 +269,65 @@ export const personStars = (review, employeeId) => {
 export const avg = (values) => {
   const v = values.filter((x) => typeof x === 'number' && x > 0);
   return v.length ? Math.round((v.reduce((t, x) => t + x, 0) / v.length) * 10) / 10 : null;
+};
+
+/**
+ * The credits a DONE review was given against — kept with it since 2026-12-17 (review.credits), so a later edit never moves its stars to
+ * whoever is credited now. An older review without them: the people of the parts it rated, and its other artists with no part.
+ */
+export const reviewCredits = (review) => {
+  if (Array.isArray(review?.credits) && review.credits.length) return review.credits.map((c) => ({ employeeId: idOf(c.employeeId), part: c.part ?? '' }));
+  const out = (review?.parts ?? []).map((p) => ({ employeeId: idOf(p.employeeId), part: p.part }));
+  const has = new Set(out.map((c) => c.employeeId));
+  for (const a of review?.artistIds ?? []) if (!has.has(idOf(a))) out.push({ employeeId: idOf(a), part: '' });
+  return out;
+};
+
+// ── what a reviewer is shown, and until when ────────────────────────────────
+
+const LOOKS = new Set(LOOK_NAMES);
+
+/** The tags a reviewer sees: the looks only (bridal, haldi…) — never the district, the place, the month or a word typed by hand. */
+export const blindLookTags = (tags) => [...new Set((tags ?? []).map(lc).filter((t) => LOOKS.has(t)))];
+
+/** 'YYYY-MM' of a day ('YYYY-MM-DD'), else '' — a reviewer is told the month at most, never the day (2026-12-17). */
+export const monthOf = (day) => (/^\d{4}-\d{2}/.test(String(day ?? '')) ? String(day).slice(0, 7) : '');
+
+/** Was [task] given for the file [item] has now? (one given before the version was kept: yes) */
+export const sameFile = (task, item) => task?.version == null || Number(task.version) === Number(item?.version ?? 1);
+
+/**
+ * May the reviewer still change her DONE review [task] of [item]? Only until the task's due time, only for the reel's current round and
+ * file, and only while she is on the panel (2026-12-17). → null, or { status, message }.
+ */
+export const editRefusal = ({ task, item, onPanelNow = true, now = new Date() }) => {
+  if (!onPanelNow) return { status: 403, message: 'You are no longer on the review panel, so this review can no longer be changed.' };
+  if ((task?.round ?? 1) !== (item?.reviewRound ?? 0) || !sameFile(task, item)) {
+    return { status: 409, message: 'This reel was sent for review again since — your review of the earlier one can no longer be changed.' };
+  }
+  if (!task?.dueAt || new Date(task.dueAt).getTime() <= now.getTime()) return { status: 409, message: 'The time to change this review has passed.' };
+  return null;
+};
+
+/**
+ * May the reviewer of [task] play its reel now — [item] in the gallery and not hidden by an open work rejection ([hidden]), and the task
+ * open (for the same file), or done and still hers to change? → null, or { status, message }.
+ */
+export const playRefusal = ({ task, item, hidden = false, onPanelNow = true, now = new Date() }) => {
+  if (!item || item.status !== 'published' || hidden) return { status: 409, message: 'This video is no longer in the gallery.' };
+  if (task?.status === 'open') return sameFile(task, item) ? null : { status: 409, message: 'This video was changed since it was given to you.' };
+  if (task?.status === 'done') return editRefusal({ task, item, onPanelNow, now });
+  return { status: 409, message: task?.status === 'expired' ? 'The time to review this reel has passed.' : 'This reel no longer needs your review.' };
+};
+
+/**
+ * What one send of a reel says: [want] reviewers asked for, [given] how many it went to, [refused] the hand-picked refused →
+ * { ok, short, reason } — short = how many fewer than asked were found; nobody at all: not sent, and why.
+ */
+export const sendOutcome = ({ want, given, refused = [], handPicked = false }) => {
+  const short = Math.max(0, want - given - refused.length);
+  if (given > 0) return { ok: true, short };
+  return { ok: false, short, reason: handPicked ? 'None of the people chosen can review it.' : 'Nobody on the panel can review it now.' };
 };
 
 /**

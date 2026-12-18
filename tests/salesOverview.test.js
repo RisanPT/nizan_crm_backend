@@ -232,3 +232,41 @@ test('a booking Safana enters for Malavika counts once — for Malavika — on E
     bookings.pop();
   }
 });
+
+test('booking check: every booking made in the window is counted or shown with its reason; the list behind it adds up', async () => {
+  const { getSalesOverviewBookings } = await import('../controllers/salesOverviewController.js');
+  const extra = [
+    // a booking request from the public form, not confirmed yet
+    { _id: oid(), bookingNumber: 'BK-9', customerName: 'Request', status: 'pending', totalPrice: 40000, advanceAmount: 0, salesPersonId: null, createdBy: null, createdAt: at('2026-11-10', '09'), bookingDate: at('2026-12-20') },
+    // a live booking entered by someone switched out of sales totals
+    { _id: oid(), bookingNumber: 'BK-10', customerName: 'Staff entry', status: 'confirmed', totalPrice: 15000, advanceAmount: 1000, salesPersonId: null, createdBy: admin._id, createdAt: at('2026-11-10', '10'), bookingDate: at('2026-12-21') },
+  ];
+  bookings.push(...extra);
+  const realFind = User.find;
+  User.find = (q = {}) => (q.countInSalesTotals === false ? chain([{ _id: admin._id }]) : realFind(q));
+  const { invalidateSalesRules } = await import('../utils/salesRules.js');
+  invalidateSalesRules();
+  try {
+    const o = await run(getSalesOverview, admin, DAY);
+    // Safana's 50,000 counts; the walk-in (admin, now out of sales totals) and "Staff entry" do not; one cancelled; one waiting
+    assert.deepEqual(o.check, { total: 5, counted: 1, waiting: 1, cancelled: 1, nonPaying: 0, notCounted: 2, valueGiven: 0 });
+    assert.equal(o.check.counted, o.kpis.bookings, 'the Bookings figure is the counted bucket');
+    const l = await run(getSalesOverviewBookings, admin, DAY);
+    assert.deepEqual(l.check, o.check);
+    assert.equal(l.bookings.length, 5);
+    assert.equal(l.truncated, false);
+    const by = (k) => l.bookings.filter((b) => b.bucket === k);
+    assert.equal(by('counted').reduce((s, b) => s + b.orderValue, 0), o.kpis.orderValue);
+    assert.equal(by('counted').reduce((s, b) => s + b.advance, 0), o.kpis.advance);
+    const req = l.bookings.find((b) => b.bookingNumber === 'BK-9');
+    assert.deepEqual([req.bucket, req.bookedOn, req.eventOn, req.orderValue], ['waiting', '2026-11-10', '2026-12-20', 40000]);
+    assert.equal(by('counted')[0].salesperson, 'Safana');
+    assert.deepEqual(l.bookings.map((b) => b.bookedOn), [...l.bookings.map((b) => b.bookedOn)].sort().reverse(), 'newest first');
+    const s = await run(getSalesOverviewBookings, malavika, DAY);
+    assert.ok(s.bookings.length <= l.bookings.length, 'a salesperson only ever sees their own');
+  } finally {
+    bookings.splice(bookings.length - extra.length, extra.length);
+    User.find = realFind;
+    invalidateSalesRules();
+  }
+});

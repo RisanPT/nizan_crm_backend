@@ -8,7 +8,7 @@
 // An artist sends a raw video of her work day in pieces → it lands in that day's footage folder (Marketing's record sees it). The
 // Creative Director sends an edited photo / film → the work's "Edited" folder → the gallery, or — marked Rejected with the reasons —
 // kept out of it: she sees it in her own portfolio, marked, the heads in the Training list, nobody else. A gallery item can be marked
-// Rejected later (or put back); the artists are told — and HR (the `hr` role and the HR department, never admins' copy): someone needs a
+// Rejected later (or put back); the artists are told — and HR (the `hr` role and the HR department; admins get their copy): someone needs a
 // training (services/trainingNeedNotify.js).
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
@@ -157,7 +157,7 @@ const head = await login('Hasna Head', 'artist_head');
 const cd = await login('Cyra CD', 'artist', { extra: { creativeDirector: true } });
 const mkt = await login('Meera', 'marketing_admin');
 const hr = await login('Hiba HR', 'hr');
-// someone of the HR department with another role — HR too; an admin — not copied on HR's notice
+// someone of the HR department with another role — HR too; an admin gets her copy of HR's notice (2026-12-17)
 const hrDept = await (async () => {
   const p = await login('Hamna Staff', 'staff');
   await Employee.updateOne({ _id: p.emp._id }, { $set: { department: 'HR' } });
@@ -295,7 +295,8 @@ await check('HR is told the rejected film needs a training: who, the work, why, 
   assert.equal(textOf(h), `A video of Amina K · #BK-1 · ${day} was rejected by Cyra CD: The look is not finished to our standard; Editing (colour, cuts, music) — "Base patchy in the close-up". Assign a training from Artist Training.`);
   assert.equal(h.link, '/hr/artist-training');
   assert.equal((await hrNotes(hrDept)).length, 1, 'the HR department is told too');
-  for (const who of [admin, nihala, cd, head, mkt, fida]) assert.equal((await hrNotes(who)).length, 0, `${who.emp.name}: not HR's notice`);
+  assert.equal((await hrNotes(admin)).length, 1, 'the admins get their copy (2026-12-17)');
+  for (const who of [nihala, cd, head, mkt, fida]) assert.equal((await hrNotes(who)).length, 0, `${who.emp.name}: not HR's notice`);
 });
 
 await check('an approved photo goes straight into the gallery', async () => {

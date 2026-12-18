@@ -114,3 +114,20 @@ test('a log can name the development project and the Socials post it was for (re
   const bad = ok({ devProjectId: 'not-an-id', contentId: '' }).value;
   assert.deepEqual([bad.devProjectId, bad.contentId], [null, null]);
 });
+
+test('reopening a done task keeps the status it is given (it used to snap back to completed from its 100%)', () => {
+  const done = { title: 'Edit the reel', status: 'completed', progress: 100 };
+  const pick = (r) => [r.value.status, r.value.progress];
+  assert.deepEqual(pick(cleanTaskInput({ status: 'in_progress' }, done)), ['in_progress', 90], 'status alone, from a menu');
+  assert.deepEqual(pick(cleanTaskInput({ status: 'pending', progress: 100 }, done)), ['pending', 90], 'the form sends its old 100% too');
+  assert.deepEqual(pick(cleanTaskInput({ status: 'not_started' }, done)), ['not_started', 0], 'back to not started is 0%');
+  assert.deepEqual(pick(cleanTaskInput({ status: 'blocked' }, { ...done, progress: 100 })), ['blocked', 90]);
+  // what did not change still holds
+  assert.deepEqual(pick(cleanTaskInput({ progress: 100 }, { title: 'Reel', status: 'in_progress', progress: 40 })), ['completed', 100], '100% with no status is done');
+  assert.deepEqual(pick(cleanTaskInput({ status: 'not_started', progress: 30 }, { title: 'Reel' })), ['in_progress', 30], 'progress sent with not started still starts it');
+});
+
+test('"not started" sent on its own means 0%, whatever the task held', () => {
+  const r = cleanTaskInput({ status: 'not_started' }, { title: 'Reel', status: 'in_progress', progress: 40 });
+  assert.deepEqual([r.value.status, r.value.progress], ['not_started', 0]);
+});

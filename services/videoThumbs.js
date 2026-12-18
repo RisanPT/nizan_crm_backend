@@ -148,8 +148,10 @@ export const makeVideoThumb = async (it) => {
   const sources = await sourcesOf(it);
   const jpg = grabber ? await grabber(sources) : await grabFrame(sources);
   if (!jpg?.length) throw new Error('The video gave no picture.');
-  const url = await keep(jpg, `dbx_${idOf(it)}`);
-  if (url) await PortfolioItem.updateOne({ _id: it._id, portfolioThumbUrl: { $in: ['', null] } }, { $set: { portfolioThumbUrl: url } });
+  // a new version has its own picture: an older version's job finishing late never writes over it, nor is saved on it (2026-12-17)
+  const v = Number(it.version) > 1 ? `_v${Number(it.version)}` : '';
+  const url = await keep(jpg, `dbx_${idOf(it)}${v}`);
+  if (url) await PortfolioItem.updateOne({ _id: it._id, ...(it.fileUrl ? { fileUrl: it.fileUrl } : {}), portfolioThumbUrl: { $in: ['', null] } }, { $set: { portfolioThumbUrl: url } });
   return url;
 };
 

@@ -38,6 +38,7 @@ import {
 import { mediaTypeOf, pictureOf } from '../utils/postCredit.js';
 import { creditQuietly } from './postCredit.js';
 import { linkPostedQuietly } from './readyToPost.js';
+import { markOutputsPostedElsewhere } from './shootPosting.js';
 
 const RUN_STALE_MS = 30 * 60 * 1000;
 const STOPS_THE_RUN = new Set(['token', 'rate_limit', 'unreachable', 'meta_down']); // one post's refusal never does
@@ -218,6 +219,7 @@ export const runIgSync = async ({ days = IG_SYNC_DAYS, trigger = 'manual', actor
     // whose work each post is (the artists' portfolio), and a kept copy of its picture — never fails the sync
     if (media.length) await creditQuietly('the Instagram sync', { igMediaId: { $in: media.map((m) => m.id) } });
     await linkPostedQuietly('the Instagram sync'); // a video Marketing marked posted: its Instagram post leaves the gallery
+    await markOutputsPostedElsewhere({ igMediaId: { $ne: null } }, { via: 'instagram' }); // a shoot's output found on Instagram is marked posted
     return lastRun;
   } catch (err) {
     const p = err instanceof MetaProblem ? withIgWords(err.problem) : SAVE_FAILED;
@@ -286,6 +288,7 @@ export const addIgMedia = async ({ mediaIds, actor }) => {
   await forget(entries.map((e) => e.mediaId));
   await creditQuietly('adding Instagram posts', { igMediaId: { $in: entries.map((e) => e.mediaId) } });
   await linkPostedQuietly('adding Instagram posts'); // a video Marketing marked posted: its Instagram post leaves the gallery
+  await markOutputsPostedElsewhere({ igMediaId: { $ne: null } }, { via: 'instagram' }); // a shoot's output found on Instagram is marked posted
   return added;
 };
 
@@ -303,6 +306,7 @@ export const linkIgMedia = async ({ mediaId, contentId }) => {
   await forget([mediaId]);
   await creditQuietly('linking an Instagram post', { _id: post._id });
   await linkPostedQuietly('linking an Instagram post'); // a video Marketing marked posted: its Instagram post leaves the gallery
+  await markOutputsPostedElsewhere({ igMediaId: { $ne: null } }, { via: 'instagram' }); // a shoot's output found on Instagram is marked posted
 };
 
 export const ignoreIgMedia = (mediaId) => MetaIgSync.updateOne({ key: 'ig' }, { $pull: { unmatched: { mediaId } }, $addToSet: { ignored: mediaId } });

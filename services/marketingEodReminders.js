@@ -52,10 +52,13 @@ export const userForMember = async (member) => {
     const linked = await User.findOne({ _id: member.userId, active: { $ne: false } }).select('_id name');
     if (linked) return linked;
   }
-  const name = String(member.name || '').trim().toLowerCase();
+  // by HR's record, else — only for a member typed in by hand — by name when exactly one login has it (audit TM-1)
+  if (member.employeeId) return User.findOne({ employeeId: member.employeeId, active: { $ne: false } }).select('_id name');
+  const name = String(member.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
   if (!name) return null;
   const users = await User.find({ active: { $ne: false } }).select('_id name');
-  return users.find((u) => String(u.name || '').trim().toLowerCase() === name) || null;
+  const named = users.filter((u) => String(u.name || '').trim().replace(/\s+/g, ' ').toLowerCase() === name);
+  return named.length === 1 ? named[0] : null;
 };
 
 // Filed = the day entry has hours. From the Setup's "Daily EOD counts as filed from" day, a member who files Daily EOD pages has

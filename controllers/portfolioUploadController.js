@@ -12,6 +12,8 @@ import mongoose from 'mongoose';
 import Booking from '../models/Booking.js';
 import Employee from '../models/Employee.js';
 import PortfolioUpload from '../models/PortfolioUpload.js';
+import PortfolioItem from '../models/PortfolioItem.js';
+import { isCreditedOn, mayUploadVersion, versionRefusal } from '../utils/portfolioSubmission.js';
 import { isPortfolioArtist, isWorkArtist, mayManageGallery } from '../utils/portfolioAccess.js';
 import { isPortfolioWork, myWorkDays } from '../utils/artistPortfolio.js';
 import { cleanOutcome } from '../utils/portfolioRejection.js';
@@ -66,6 +68,20 @@ const openUpload = async (res, { user, kind, bookingId, day, file, path, extra =
 };
 
 /**
+ * [req.body.itemId]: the video of [booking] she sends a NEW VERSION of (its edited file, or raw clips with it) — one she is credited on
+ * that takes one from her now (utils/portfolioSubmission.js mayUploadVersion). None asked → null.
+ */
+const versionItemFor = async (req, res, booking, me) => {
+  const itemId = String(req.body?.itemId ?? '').trim();
+  if (!itemId) return null;
+  if (!mongoose.isValidObjectId(itemId)) bad(res, 'That video was not found.', 404);
+  const it = await PortfolioItem.findOne({ _id: itemId, bookingId: booking._id }).select('status artistIds workDay submittedBy').lean();
+  if (!it || !isCreditedOn(it, me)) bad(res, 'That video was not found.', 404);
+  if (!mayUploadVersion(it, me)) bad(res, versionRefusal(it), 409);
+  return it;
+};
+
+/**
  * The work day an ARTIST sends a file of ([kind] 'raw' | 'submission'): one of her works, a day of it that has come, a file that kind
  * takes, Dropbox on → { booking, day, file, folder (the day's footage folder, made), who (her first name) }.
  */
@@ -75,10 +91,20 @@ const artistUploadDay = async (req, res, kind, notArtist) => {
   if (!mongoose.isValidObjectId(req.params.bookingId)) bad(res, 'That work was not found.', 404);
   const booking = await Booking.findById(req.params.bookingId).select(PORTFOLIO_BOOKING_FIELDS).lean();
   if (!booking) bad(res, 'That work was not found.', 404);
-  if (!isWorkArtist(booking, me) || !isPortfolioWork(booking)) bad(res, 'That is not one of your works.', 403);
-  const days = myWorkDays(booking, me, { today: todayIst() });
-  const day = String(req.body?.day ?? days[days.length - 1] ?? '');
-  if (!days.includes(day)) bad(res, 'That day is not one of your days on this work (videos go in once the day has come).');
+  const forItem = await versionItemFor(req, res, booking, me);
+  let day;
+  if (forItem) {
+    // a NEW VERSION of a video she is credited on: its credit decides, not the booking's team today — the Creative Director may have
+    // credited someone not on the booking, she may have been moved off it, or the booking cancelled since (2026-12-17)
+    const days = workDaysOf(booking);
+    const asked = String(req.body?.day ?? '').trim();
+    day = forItem.workDay || (days.includes(asked) ? asked : days[0] || todayIst());
+  } else {
+    if (!isWorkArtist(booking, me) || !isPortfolioWork(booking)) bad(res, 'That is not one of your works.', 403);
+    const days = myWorkDays(booking, me, { today: todayIst() });
+    day = String(req.body?.day ?? days[days.length - 1] ?? '');
+    if (!days.includes(day)) bad(res, 'That day is not one of your days on this work (videos go in once the day has come).');
+  }
   const file = cleanUploadFile(kind, req.body);
   if (!file.ok) bad(res, file.message, file.status);
   if (!dropboxEnabled()) bad(res, NO_DROPBOX, 409);
@@ -247,7 +273,8 @@ const finishClaimed = async (req, res, up, at) => {
     }
     if (media.error || media.mediaType !== 'video') {
       await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'failed', savedPath: saved.path } });
-      bad(res, `The video is in Dropbox (${saved.path}) but could not be shared: ${media.error || 'not a video'}`, 502);
+      // the file's name only: the folder path is the team's Dropbox layout, not for the artist's screen (audit 2026-12-17)
+      bad(res, `The video "${String(saved.path).split('/').pop()}" is in Dropbox but could not be shared: ${media.error || 'not a video'}`, 502);
     }
     await PortfolioUpload.updateOne(
       { _id: up._id },
@@ -265,7 +292,7 @@ const finishClaimed = async (req, res, up, at) => {
   }
   if (item.error) {
     await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'failed', savedPath: saved.path } });
-    bad(res, `The file is in Dropbox (${saved.path}) but could not be added: ${item.error}`, 502);
+    bad(res, `The file "${String(saved.path).split('/').pop()}" is in Dropbox but could not be added: ${item.error}`, 502);
   }
   // still the Creative Director / admin? (it may have taken days to send)
   if (!mayManageGallery(req.user)) bad(res, 'Only the Creative Director or admin can add works to the gallery.', 403);

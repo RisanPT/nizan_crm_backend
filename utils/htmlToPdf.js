@@ -7,19 +7,43 @@
 // network request is refused (inline data: images only) — it can't reach the
 // server's network or the internet.
 
+import fs from 'node:fs';
 import puppeteer from 'puppeteer';
 
 let browserPromise = null;
 let idleTimer = null;
 const IDLE_CLOSE_MS = 5 * 60 * 1000; // free Chrome's memory when unused
 
+const CHROME_CANDIDATES = [
+  '/usr/bin/google-chrome',
+  '/usr/bin/google-chrome-stable',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/snap/bin/chromium',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+];
+
+const resolveExecutablePath = () => {
+  const configured = process.env.PUPPETEER_EXECUTABLE_PATH?.trim();
+  if (configured) return configured;
+  try {
+    const managed = puppeteer.executablePath?.();
+    if (managed && fs.existsSync(managed)) return managed;
+  } catch {
+    // Fall through to system-installed browsers when Puppeteer cache is missing.
+  }
+  return CHROME_CANDIDATES.find((candidate) => fs.existsSync(candidate));
+};
+
 const getBrowser = () => {
   if (!browserPromise) {
+    const executablePath = resolveExecutablePath();
     browserPromise = puppeteer
       .launch({
         headless: true,
+        ...(executablePath ? { executablePath } : {}),
         // --no-sandbox: needed when the server runs as root / in a container.
-        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
       })
       .then((browser) => {
         browser.on('disconnected', () => {
@@ -35,12 +59,17 @@ const getBrowser = () => {
   return browserPromise;
 };
 
+export const closePdfBrowser = async () => {
+  clearTimeout(idleTimer);
+  const p = browserPromise;
+  browserPromise = null;
+  if (p) (await p.catch(() => null))?.close().catch(() => {});
+};
+
 const scheduleIdleClose = () => {
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(async () => {
-    const p = browserPromise;
-    browserPromise = null;
-    if (p) (await p.catch(() => null))?.close().catch(() => {});
+  idleTimer = setTimeout(() => {
+    closePdfBrowser();
   }, IDLE_CLOSE_MS);
   idleTimer.unref?.();
 };

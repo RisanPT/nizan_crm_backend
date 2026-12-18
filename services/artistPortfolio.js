@@ -12,7 +12,8 @@ import { myWorkDays, photosDue, artistSafeReview, myPostView } from '../utils/ar
 import { footageState, footageFiles, footageFolderName, footageFolderPath, sizeLabel } from '../utils/workFootage.js';
 import { reviewOut } from '../utils/workReviewRules.js';
 import { OPEN_REJECTION_STATES, itemRejectionView, rejectionView } from '../utils/portfolioRejection.js';
-import { SUBMISSION_STATES, sentBackView } from '../utils/portfolioSubmission.js';
+import { SUBMISSION_STATES, lookView, sentBackView } from '../utils/portfolioSubmission.js';
+import { guessParts } from '../utils/workParts.js';
 import PortfolioItem from '../models/PortfolioItem.js';
 import { eventDaysOf } from '../utils/crmCare.js';
 import { istStart, istEnd } from '../utils/istDate.js';
@@ -23,14 +24,19 @@ import { profilePhotoTokenOf } from '../utils/storyRules.js';
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 export const oid = (v) => new mongoose.Types.ObjectId(String(v));
 
-/** Where a video she sent stands, for her (utils/portfolioSubmission.js): waiting for the Creative Director, or sent back — and why. */
-export const submissionReviewView = (p) => ({
+/**
+ * Where a video sent from her work stands, for her (utils/portfolioSubmission.js): waiting for the Creative Director, or sent back — and
+ * why; what it shows (the full look / one part); byMe = she sent it (only the sender takes it back). [me] = her employee id.
+ */
+export const submissionReviewView = (p, me = '') => ({
   state: p.status,
   version: p.version ?? 1,
   title: p.title ?? '',
   sentBack: sentBackView(p.status === 'returned' ? p.sentBack : null),
   submittedAt: p.submittedAt ?? null,
   submittedByName: p.submittedBy?.name ?? '',
+  byMe: !!me && idOf(p.submittedBy?.employeeId) === idOf(me),
+  ...lookView(p),
   note: p.submitNote ?? '',
   rawClips: (p.raw ?? []).length,
 });
@@ -96,7 +102,8 @@ export const myWorks = async (employeeId, { from, to, today, bookingId = '' }) =
     PortfolioItem.find({ bookingId: { $in: ids }, artistIds: oid(employeeId), status: { $in: ['rejected', ...SUBMISSION_STATES] } }).sort({ publishedDate: -1 }).limit(500).lean(),
     WorkFootage.find({ bookingId: { $in: ids } }).select('bookingId day folderName links files totalBytes status fileRequestUrl').lean(),
     reviewsOfBookings(ids.map(String)),
-    ArtistWorkReview.find({ artistId: oid(employeeId), bookingId: { $in: ids }, kind: 'head' }).lean(),
+    // the newest first: two heads may each have reviewed her on a work — she sees the latest (2026-12-17)
+    ArtistWorkReview.find({ artistId: oid(employeeId), bookingId: { $in: ids }, kind: 'head' }).sort({ updatedAt: -1 }).lean(),
     // her works rejected for the portfolio and not yet accepted again
     PortfolioRejection.find({ artistId: oid(employeeId), bookingId: { $in: ids }, state: { $in: OPEN_REJECTION_STATES } }).lean(),
     Employee.findById(employeeId).select('skills').lean(),
@@ -107,7 +114,7 @@ export const myWorks = async (employeeId, { from, to, today, bookingId = '' }) =
   for (const p of posts) postsBy.set(idOf(p.bookingId), [...(postsBy.get(idOf(p.bookingId)) ?? []), myPostView(p, as)]);
   for (const p of keptOut) {
     const view = myPostView({ ...p, source: 'dropbox' }, as);
-    const out = p.status === 'rejected' ? { ...view, rejected: true, rejection: itemRejectionView(p) } : { ...view, review: submissionReviewView(p) };
+    const out = p.status === 'rejected' ? { ...view, rejected: true, rejection: itemRejectionView(p) } : { ...view, review: submissionReviewView(p, employeeId) };
     postsBy.set(idOf(p.bookingId), [...(postsBy.get(idOf(p.bookingId)) ?? []), out]);
   }
   const footageBy = new Map(footage.map((f) => [`${idOf(f.bookingId)}|${f.day}`, f]));
@@ -115,6 +122,7 @@ export const myWorks = async (employeeId, { from, to, today, bookingId = '' }) =
   return bookings
     .map(({ b, days }) => {
       const bid = idOf(b);
+      const team = teamOfBooking(b);
       return {
         bookingId: bid,
         client: b.customerName ?? '',
@@ -122,7 +130,9 @@ export const myWorks = async (employeeId, { from, to, today, bookingId = '' }) =
         place: [b.district, b.address].map((x) => String(x ?? '').trim()).find(Boolean) ?? '',
         status: b.status ?? '',
         days: [...days].reverse().map((d) => rawOf(b, d, footageBy.get(`${bid}|${d}`), today)),
-        team: teamOfBooking(b).map(({ id, name, role }) => ({ id, name, role })),
+        team: team.map(({ id, name, role }) => ({ id, name, role })),
+        // the part(s) she did on it, as far as the booking / her skills say — what her "just my part" video starts on
+        myParts: guessParts(team.find((m) => m.id === String(employeeId)), emp?.skills ?? []),
         posts: postsBy.get(bid) ?? [],
         clientReview: artistSafeReview(reviewView(reviews.get(bid) ?? null)),
         headReview: reviewBy(bid, 'head') ? reviewOut(reviewBy(bid, 'head')) : null,

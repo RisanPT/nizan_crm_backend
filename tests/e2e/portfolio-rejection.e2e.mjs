@@ -245,6 +245,66 @@ await check('a reviewer who is an artist herself does not see her own rejection 
   assert.equal((await accept(cd, B2, cd)).status, 403, 'she does not accept her own');
 });
 
+console.log('\nThe heads\' rules (audit 2026-12-17)');
+const mgr = await login('Mona Manager', 'manager');
+const review = (who, booking, artist, overall = 4) =>
+  call('PUT', `/head/works/${booking}/reviews/${artist.id}`, who, { ratings: { overall, finish: overall, skin: overall, hair: overall, drape: overall, time: overall, client: overall }, wentWell: 'Clean base', improve: 'Faster' });
+await check('a head who worked a booking reviews or rejects none of its artists — another head does; her queue leaves it out', async () => {
+  const r = await review(cd, B2, fida);
+  assert.equal(r.status, 403, r.text);
+  assert.match(r.body.message, /worked this booking yourself/);
+  assert.equal((await reject(cd, B2, fida, { reasons: ['photos_unclear'] })).status, 403);
+  const q = await call('GET', '/head/queue', cd);
+  assert.ok(!q.body.items.some((i) => i.bookingId === String(B2)), 'the booking she worked is not in her queue');
+  assert.equal((await review(head, B2, fida)).status, 200, 'the Artist Head may');
+});
+await check('two heads: each sees HER review as "yours", the other only named; reviewed by anyone = not waiting', async () => {
+  assert.equal((await review(mgr, B2, fida, 2)).status, 200);
+  const qh = (await call('GET', '/head/queue', head)).body.items.find((i) => i.bookingId === String(B2));
+  const qm = (await call('GET', '/head/queue', mgr)).body.items.find((i) => i.bookingId === String(B2));
+  const fh = qh?.artists.find((a) => a.id === fida.id);
+  const fm = qm?.artists.find((a) => a.id === fida.id);
+  assert.ok(fh && fm, 'B2 is in both queues (Cyra\'s rejection is open)');
+  assert.equal(fh.headReview.ratings.overall, 4, 'the Artist Head sees her own stars');
+  assert.deepEqual(fh.reviewedBy, ['Mona Manager']);
+  assert.equal(fh.unreviewed, false);
+  assert.equal(fm.headReview.ratings.overall, 2);
+  assert.deepEqual(fm.reviewedBy, ['Hasna Head']);
+  const me = await call('GET', '/me?month=all', fida);
+  const w = me.body.works.find((x) => x.bookingId === String(B2));
+  assert.equal(w.headReview.ratings.overall, 2, 'she sees the latest review');
+});
+await check('no head review of a work that has not happened', async () => {
+  assert.equal((await review(head, FUTURE, nihala)).status, 409);
+});
+await check('a folder sync with nothing new is not "better photos"; a new file is', async () => {
+  const D = addDays(today, -3);
+  const B5 = await raw({ bookingNumber: 'BK-5', customerName: 'Sync Bride', service: 'Bridal Makeup', selectedDates: [D], assignedStaff: [staff(nihala, 'artist')] });
+  await Footage.create({ bookingId: B5, day: D, files: [{ name: 'Photo a.jpg', path: '/x/Photo a.jpg', size: 10, modifiedAt: new Date() }] });
+  assert.equal((await reject(head, B5, nihala, { reasons: ['photos_unclear'] })).status, 200);
+  assert.deepEqual((await Rejection.findOne({ bookingId: B5 }).lean()).filesAtReject, ['Photo a.jpg']);
+  await Footage.updateOne({ bookingId: B5, day: D }, { $set: { files: [{ name: 'Photo a.jpg', path: '/x/Photo a.jpg', size: 10, modifiedAt: new Date() }] } });
+  assert.equal((await call('POST', `/works/${B5}/resubmit`, nihala, {})).status, 400, 'the same file again: nothing new');
+  // a photo dropped into Dropbox keeps its camera date (before the rejection): still new
+  await Footage.updateOne({ bookingId: B5, day: D }, { $push: { files: { name: 'Photo b.jpg', path: '/x/Photo b.jpg', size: 10, modifiedAt: new Date(`${D}T08:00:00Z`) } } });
+  assert.equal((await call('POST', `/works/${B5}/resubmit`, nihala, {})).status, 200);
+});
+await check('she leaves a rejected booking: it stays in the queue to be closed — accepted, not rejected again', async () => {
+  const D = addDays(today, -2);
+  const B6 = await raw({ bookingNumber: 'BK-6', customerName: 'Moved Bride', service: 'Bridal Makeup', selectedDates: [D], assignedStaff: [staff(nihala, 'artist'), staff(fida, 'artist')] });
+  assert.equal((await reject(head, B6, nihala, { reasons: ['photos_unclear'] })).status, 200);
+  await Booking.updateOne({ _id: B6 }, { $pull: { assignedStaff: { employeeId: nihala.emp._id } } });
+  const w = (await call('GET', '/head/queue', head)).body.items.find((i) => i.bookingId === String(B6));
+  const her = w?.artists.find((a) => a.id === nihala.id);
+  assert.ok(her, 'still listed');
+  assert.equal(her.gone, true);
+  assert.equal(her.rejection.state, 'rejected');
+  assert.equal((await reject(head, B6, nihala, { reasons: ['wrong_files'] })).status, 404, 'not on it now: nothing more to reject');
+  assert.equal((await accept(head, B6, nihala)).status, 200, 'closed');
+  await Booking.updateOne({ _id: B6 }, { $set: { status: 'cancelled' } });
+  assert.ok(!(await call('GET', '/head/queue', head)).body.items.some((i) => i.bookingId === String(B6)), 'a cancelled work with nothing open: gone');
+});
+
 server.close();
 await mongoose.disconnect();
 console.log(`\n${pass} passed, ${failures.length} failed`);

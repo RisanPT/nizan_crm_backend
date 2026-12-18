@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   cleanSendBack, cleanSubmission, uploadsRefusal, isCreditedOn, mayUploadVersion, versionEntry, nextVersions, sentBackView,
   submittedNotice, sentBackNotice, approvedNotice, MAX_RAW_CLIPS, MAX_VERSIONS_KEPT, SEND_BACK_REASONS,
-  cleanPins, pinTime, sendBackGist, waitingDigestNotice, sentBackReminderNotice, MAX_PINS, MAX_PIN_AT,
+  cleanPins, pinTime, sendBackGist, waitingDigestNotice, sentBackReminderNotice, MAX_PINS, MAX_PIN_AT, artistMayPlay,
+  submissionCredits, lookView,
 } from '../utils/portfolioSubmission.js';
 
 const id = (n) => String(n).padStart(24, '0');
@@ -37,8 +38,32 @@ test('a first video needs the edited film AND a raw clip; a new version needs th
     rawUploadIds: [id(2), id(3)],
     title: 'Reel',
     note: 'Final cut',
+    look: 'full',
+    part: '',
   });
   assert.equal(cleanSubmission({ editedUploadId: id(1) }, { newVersion: true }).ok, true, 'a new version: raw clips optional');
+});
+
+test('what the video shows (the user, 2026-12-16): the full look → the day\'s team; one part → only she, for that part', () => {
+  const base = { editedUploadId: id(1), rawUploadIds: [id(2)] };
+  assert.equal(cleanSubmission(base).value.look, 'full', 'an older app sends no look: the full look, as before');
+  assert.deepEqual(
+    (({ look, part }) => ({ look, part }))(cleanSubmission({ ...base, look: 'full', part: 'hair' }).value),
+    { look: 'full', part: '' },
+    'a full look has no one part',
+  );
+  assert.equal(cleanSubmission({ ...base, look: 'part', part: 'draping' }).value.part, 'draping');
+  assert.match(cleanSubmission({ ...base, look: 'part' }).message, /makeup, hair or saree draping/);
+  assert.match(cleanSubmission({ ...base, look: 'part', part: 'nails' }).message, /makeup, hair or saree draping/);
+  assert.match(cleanSubmission({ ...base, look: 'team' }).message, /full look, or just your part/);
+  assert.equal(cleanSubmission({ editedUploadId: id(1), look: 'part' }, { newVersion: true }).value.look, undefined, 'a new version keeps its own');
+
+  assert.equal(submissionCredits({ look: 'full', me: id(7) }), null, 'the day\'s team, each with her guessed part');
+  assert.deepEqual(submissionCredits({ look: 'part', part: 'hair', me: id(7) }), [{ employeeId: id(7), part: 'hair' }]);
+
+  assert.deepEqual(lookView({ look: 'part', credits: [{ employeeId: id(7), part: 'hair' }] }), { look: 'part', parts: ['hair'], label: 'Hair' });
+  assert.equal(lookView({ look: 'part', credits: [{ part: 'draping' }] }).label, 'Saree draping');
+  assert.deepEqual(lookView({ credits: [{ part: 'makeup' }, { part: 'hair' }, { part: '' }] }), { look: 'full', parts: ['makeup', 'hair'], label: 'Full look' });
 });
 
 test('the uploads sent must be hers, finished, unused, of this work and day, each of its kind', () => {
@@ -86,6 +111,8 @@ test('a new file puts the one now at the head of the history, with the send-back
   assert.equal(versionEntry({ fileUrl: 'x', addedByName: 'CD', createdAt: at }).version, 1, 'an older video with no version field is v1');
   assert.equal(versionEntry({ fileUrl: 'x', addedByName: 'CD' }).byName, 'CD');
   assert.equal(versionEntry({ fileUrl: 'x' }).sentBack, null);
+  assert.equal(versionEntry({ fileUrl: 'x', addedByName: 'CD' }).byArtist, false, 'the CD\'s own file: not an artist\'s (the scorecard leaves it out)');
+  assert.equal('byArtist' in e, false, 'an artist\'s file: nothing added');
   const long = { version: 20, fileUrl: 'n', versions: Array.from({ length: MAX_VERSIONS_KEPT }, (_, i) => ({ version: 19 - i })) };
   const next = nextVersions(long);
   assert.equal(next.length, MAX_VERSIONS_KEPT);
@@ -187,4 +214,9 @@ test('the stuck-video reminders: the CDs get every video waiting too long in one
   });
   assert.equal(r.title, 'Your video still waits for its new version');
   assert.equal(r.body, 'Cyra CD sent it back 4 days ago: "Music too loud" — Amina K · #BK-1 · 2026-12-05 "Reel". Upload the new version from your Reels.');
+});
+
+test('its own artists play it unless it waits for the Creative Director (the user, 2026-12-16: "only play when approved")', () => {
+  assert.equal(artistMayPlay({ status: 'submitted' }), false);
+  for (const status of ['published', 'returned', 'rejected']) assert.equal(artistMayPlay({ status }), true, status);
 });

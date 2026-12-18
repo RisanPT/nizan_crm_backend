@@ -23,6 +23,8 @@ const marketingVendorSchema = new mongoose.Schema(
     rateUnit: { type: String, enum: RATE_UNITS, default: 'per_day' },
     rateNote: { type: String, default: '', trim: true, maxlength: 300 },
     rating: { type: Number, default: 0, min: 0, max: 5 }, // 0 = not rated yet
+    // each shoot's rating of them (2026-12-17): the shoot owner rates every vendor once the shoot completes; rating = their average
+    ratings: { type: [{ shootId: { type: mongoose.Schema.Types.ObjectId, ref: 'MarketingShoot' }, score: { type: Number, min: 1, max: 5 }, note: { type: String, default: '', maxlength: 300 }, byName: { type: String, default: '' }, at: { type: Date, default: Date.now }, _id: false }], default: [] },
     notes: { type: String, default: '', trim: true, maxlength: 2000 },
     archived: { type: Boolean, default: false }, // kept for the record, out of the pickers
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

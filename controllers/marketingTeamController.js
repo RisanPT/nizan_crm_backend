@@ -26,6 +26,8 @@ import { marketingTimebox } from '../services/marketingTimebox.js';
 import { syncShootFromLogs } from '../services/marketingShootSync.js';
 import { leadScopeFor, loadLeadWindow, bookingContext } from '../services/marketingLeadReportData.js';
 import { cleanActivityInput, cleanTaskInput, isDay } from '../utils/marketingActivityInput.js';
+import { PLAN_FIELDS, jobLockedFields, changedFields, mayPlanTask, mayDeleteTask } from '../utils/marketingTaskRules.js';
+import { jobsOfTasks, jobOfTask, jobView } from '../services/taskJobs.js';
 import { leadConversionByUser } from '../utils/marketingTeamLeads.js';
 import * as S from '../utils/marketingTeamStats.js';
 
@@ -372,16 +374,23 @@ const syncContent = async ({ activity, previous = null, today }) => {
 };
 
 /** Keep a linked task in step with the log: completing the log completes the task; progress moves it; deleting that log reopens it. */
-const syncTask = async ({ taskId, activity, input, previous = null }) => {
+const syncTask = async ({ taskId, activity, input, actor = null, previous = null }) => {
   if (!taskId) return;
   const task = await MarketingTask.findById(taskId);
   if (!task) return;
+  // a task made for an edit job or a work's footage follows that work: the log keeps its hours on it but does not move it (a log
+  // "completed" closed the task while the edit stayed open, and the edit's next change put it back)
+  if (await jobOfTask(task._id)) return;
   const id = idOf(activity);
   if (input.status === 'completed') {
+    const wasDone = task.status === 'completed';
     task.status = 'completed';
     task.progress = 100;
     task.completedAt = new Date();
     task.completedByActivityId = activity._id;
+    await task.save();
+    if (!wasDone) await notifyTaskDone(task, actor);
+    return;
   } else {
     if (idOf(task.completedByActivityId) === id) {
       task.completedAt = null;
@@ -400,6 +409,7 @@ const reopenIfCompletedBy = async (activity) => {
   if (!activity.taskId) return;
   const task = await MarketingTask.findById(activity.taskId);
   if (!task || idOf(task.completedByActivityId) !== idOf(activity)) return;
+  if (await jobOfTask(task._id)) return;
   task.completedAt = null;
   task.completedByActivityId = null;
   task.status = 'in_progress';
@@ -488,7 +498,7 @@ const writeActivity = async (req, res, existing = null) => {
   } else {
     activity = await MarketingActivity.create({ ...payload, loggedAt: new Date(), createdBy: req.user._id });
   }
-  await syncTask({ taskId: v.taskId, activity, input: { ...v, taskProgress }, previous: existing });
+  await syncTask({ taskId: v.taskId, activity, input: { ...v, taskProgress }, actor: req.user, previous: existing });
   // the log used to be linked to another task that it had completed: that one reopens
   if (existing && existing.taskId && v.taskId && idOf(existing.taskId) !== v.taskId) await reopenIfCompletedBy({ _id: activity._id, taskId: existing.taskId });
 
@@ -858,7 +868,8 @@ export const getTeamAttendance = async (req, res) => {
     const monthStart = `${date.slice(0, 7)}-01`;
     const scope = await loadScope(req, { from: monthStart, to: date });
     if (scope.error) return fail(res, scope.error.status, scope.error.message);
-    const members = await withRoles(scope.members, date.slice(0, 7));
+    // the day's sheet: who is on the team THAT day — not someone who left earlier in the month, or joins later (2026-12-17)
+    const members = await withRoles(scope.members.filter((m) => memberInRange(m, date, date)), date.slice(0, 7));
     const { ctx, employeeOf, employeeIds } = await loadContext(members, monthStart, date);
     const att = await attendanceByEmployee(employeeIds, date);
     // Timebox, the company's attendance software: the day's punches and plans, and the month as Timebox counts it (services/marketingTimebox.js)
@@ -951,14 +962,21 @@ export const setWorkMode = async (req, res) => {
 
 // ── Tasks & Deliverables ─────────────────────────────────────────────────────
 
-const taskView = (t, names, groupName, c = null) => ({
+const taskView = (t, names, groupName, c = null) => {
+  const job = c?.jobs?.get(idOf(t)) ?? null;
+  return {
   id: idOf(t),
   // 'task' (a Team Dashboard task) or 'request' (a Coordinations request given to the member — changed in Coordinations)
   source: t.source ?? 'task',
   requestStatus: t.requestStatus ?? null,
-  link: t.source === 'request' ? '/marketing/coordinations?tab=requests' : null,
+  link: t.source === 'request' ? '/marketing/coordinations?tab=requests' : job?.link ?? null,
+  // made for an edit job or a work's footage: it moves with that work (services/taskJobs.js)
+  job: jobView(job),
   createdByMe: !!c && idOf(t.createdBy) === c.userId,
   canEdit: t.source === 'request' ? false : !c || c.manager || (!!c.ownId && idOf(t.assigneeId) === c.ownId),
+  // may change the title, brief, due date and priority (the giver's plan) — and delete it (utils/marketingTaskRules.js)
+  canPlan: t.source === 'request' ? false : !c || mayPlanTask({ manager: c.manager, userId: c.userId, task: t }),
+  canDelete: !c ? !job && t.source !== 'request' : mayDeleteTask({ manager: c.manager, userId: c.userId, ownId: c.ownId, task: t, job }),
   title: t.title,
   description: t.description,
   assigneeId: idOf(t.assigneeId),
@@ -979,7 +997,17 @@ const taskView = (t, names, groupName, c = null) => ({
   attachments: t.attachments ?? [],
   comments: (t.comments ?? []).map((c) => ({ by: c.byName, text: c.text, at: c.at })),
   overdue: t.status !== 'completed' && !!t.dueDate && t.dueDate < toDateStr(),
-});
+  };
+};
+
+/** Who is asking, for taskView: their login, their member, whether they run tasks, and the jobs behind [tasks]. */
+const taskViewer = async (req, tasks, own = undefined) => {
+  const me = own === undefined ? await findOwnMember(req.user) : own;
+  return { userId: idOf(req.user._id), ownId: me ? idOf(me) : '', manager: canRunTasks(req.user), jobs: await jobsOfTasks(tasks.map((t) => t._id)) };
+};
+
+// The most of each kind the list carries: open work by due day, and the latest completed. Counts are always whole.
+const TASK_LIST_CAP = 500;
 
 // @route GET /api/marketing/team/tasks?status&priority&assigneeId&brand&q&from&to&scope=all|mine|assigned_by_me
 // The team's tasks AND the Coordinations requests given to its members (read as tasks — one record, read by both screens; a request is
@@ -1004,25 +1032,42 @@ export const listTasks = async (req, res) => {
       who.assigneeId = own._id;
     } else if (req.query.assigneeId && mongoose.isValidObjectId(req.query.assigneeId)) who.assigneeId = new mongoose.Types.ObjectId(String(req.query.assigneeId));
     if (scope === 'assigned_by_me') who.createdBy = req.user._id;
-    const taskFilter = { ...who, ...brandQuery(brand), ...(hasRange ? { $or: taskRangeOr(from, to) } : {}) };
-    const [taskDocs, requestTasks] = await Promise.all([
-      MarketingTask.find(taskFilter).sort({ dueDate: 1, createdAt: -1 }).limit(500).lean(),
+    // status, priority and search are asked of the database (they used to filter the first 500 tasks by due day, so a long history
+    // could push matching ones off the list); open work comes by due day — no due day last —, completed work latest first
+    const statusQ = req.query.status && req.query.status !== 'all' ? String(req.query.status) : null;
+    const priorityQ = req.query.priority && req.query.priority !== 'all' ? String(req.query.priority) : null;
+    const rx = req.query.q ? new RegExp(String(req.query.q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
+    const base = { ...who, ...brandQuery(brand), ...(hasRange ? { $or: taskRangeOr(from, to) } : {}), ...(priorityQ ? { priority: priorityQ } : {}), ...(rx ? { title: rx } : {}) };
+    const wantOpen = statusQ !== 'completed';
+    const wantDone = !statusQ || statusQ === 'completed';
+    const [openDocs, doneDocs, byStatus, requestAll] = await Promise.all([
+      wantOpen
+        ? MarketingTask.aggregate([
+            { $match: { ...base, status: statusQ ?? { $ne: 'completed' } } },
+            { $addFields: { _due: { $ifNull: ['$dueDate', '9999-12-31'] } } },
+            { $sort: { _due: 1, createdAt: -1 } },
+            { $limit: TASK_LIST_CAP },
+            { $project: { _due: 0 } },
+          ])
+        : [],
+      wantDone ? MarketingTask.find({ ...base, status: 'completed' }).sort({ completedAt: -1 }).limit(TASK_LIST_CAP).lean() : [],
+      MarketingTask.aggregate([{ $match: base }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
       loadRequestTasks({ ...who, assigneeId: who.assigneeId ?? { $ne: null } }, from, to, brand),
     ]);
-    let tasks = [...taskDocs, ...requestTasks];
-    if (req.query.status && req.query.status !== 'all') tasks = tasks.filter((t) => t.status === req.query.status);
-    if (req.query.priority && req.query.priority !== 'all') tasks = tasks.filter((t) => t.priority === req.query.priority);
-    if (req.query.q) {
-      const rx = new RegExp(String(req.query.q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      tasks = tasks.filter((t) => rx.test(t.title ?? ''));
-    }
+    const requestTasks = requestAll.filter((t) => (!priorityQ || t.priority === priorityQ) && (!rx || rx.test(t.title ?? '')));
+    const tasks = [...openDocs, ...doneDocs, ...requestTasks.filter((t) => !statusQ || t.status === statusQ)];
     tasks.sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999') || new Date(b.createdAt ?? 0) - new Date(a.createdAt ?? 0));
     const members = await MarketingTeamMember.find({ _id: { $in: tasks.map((t) => t.assigneeId) } }).select('name').lean();
     const { name: groupName } = await groupNamer();
     const names = new Map(members.map((m) => [idOf(m), m.name]));
-    const counts = { all: tasks.length, requests: tasks.filter((t) => t.source === 'request').length };
-    for (const t of tasks) counts[t.status] = (counts[t.status] ?? 0) + 1;
-    const c = { userId: idOf(req.user._id), ownId: own ? idOf(own) : '', manager: canRunTasks(req.user) };
+    const counts = { all: requestTasks.length, requests: requestTasks.length };
+    for (const r of byStatus) {
+      counts[r._id] = (counts[r._id] ?? 0) + r.n;
+      counts.all += r.n;
+    }
+    for (const t of requestTasks) counts[t.status] = (counts[t.status] ?? 0) + 1;
+    const truncated = openDocs.length === TASK_LIST_CAP || doneDocs.length === TASK_LIST_CAP;
+    const c = await taskViewer(req, tasks, own);
     // who a task can be given to, and its categories — for a task form opened where the Log Activity setup is not loaded (the Creative
     // Director dashboard): only for those who may assign
     const assign = canRunTasks(req.user)
@@ -1032,11 +1077,14 @@ export const listTasks = async (req, res) => {
           categories: (await groupNamer()).groups.filter((g) => g.isActive !== false).sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)).map((g) => ({ id: idOf(g), name: g.name })),
         }
       : { canAssign: false, assignees: [], categories: [] };
-    res.json({ scope, from, to, counts, items: tasks.map((t) => taskView(t, names, groupName, c)), ...assign });
+    res.json({ scope, from, to, counts, truncated, items: tasks.map((t) => taskView(t, names, groupName, c)), ...assign });
   } catch (error) {
     fail(res, 500, error.message);
   }
 };
+
+// the Tasks tab of the Team Dashboard (there is no /marketing/team/tasks page — audit TM-10)
+const TASKS_LINK = '/marketing/team?tab=tasks';
 
 const notifyAssigned = async (task, member, user) => {
   if (!member?.userId) return;
@@ -1045,10 +1093,32 @@ const notifyAssigned = async (task, member, user) => {
     type: NOTIFICATION_TYPES.MARKETING_TASK,
     title: 'New marketing task',
     body: `${task.title}${task.dueDate ? ` — due ${task.dueDate}` : ''}`,
-    link: '/marketing/team/tasks',
+    link: TASKS_LINK,
     createdBy: user._id,
     excludeUserId: user._id,
   });
+};
+
+/** The login of the member a task is given to, or null. */
+const assigneeUserId = async (task) => (await MarketingTeamMember.findById(task.assigneeId).select('userId').lean())?.userId ?? null;
+
+/** A task was completed — its giver is told (audit TM-8: nobody heard). Not when they completed it themselves. Never throws. */
+const notifyTaskDone = async (task, actor) => {
+  try {
+    if (!task?.createdBy || (actor && idOf(task.createdBy) === idOf(actor._id))) return;
+    const member = await MarketingTeamMember.findById(task.assigneeId).select('name').lean();
+    await notify({
+      recipients: [task.createdBy],
+      type: NOTIFICATION_TYPES.MARKETING_TASK,
+      title: 'Task completed',
+      body: `${task.title}${member?.name ? ` — ${member.name}` : ''}`,
+      link: TASKS_LINK,
+      createdBy: actor?._id ?? null,
+      excludeUserId: actor?._id ?? null,
+    });
+  } catch (err) {
+    console.error('task done notice failed:', err.message);
+  }
 };
 
 // @route POST /api/marketing/team/tasks
@@ -1063,12 +1133,13 @@ export const createTask = async (req, res) => {
     if (!manager && (!own || v.assigneeId !== idOf(own))) return fail(res, 403, 'Only the Marketing Manager or Admin can assign a task to someone else.');
     const member = await MarketingTeamMember.findById(v.assigneeId);
     if (!member) return fail(res, 404, 'Team member not found.');
+    if (member.isActive === false) return fail(res, 400, `${member.name} is no longer active on the team. Choose someone else.`, { field: 'assigneeId' });
     if (v.initiativeId && !(await StrategicInitiative.exists({ _id: v.initiativeId }))) return fail(res, 400, 'That initiative no longer exists.', { field: 'initiativeId' });
     if (v.devProjectId && !(await DevProject.exists({ _id: v.devProjectId }))) return fail(res, 400, 'That development project no longer exists.', { field: 'devProjectId' });
     const task = await MarketingTask.create({ ...v, completedAt: v.status === 'completed' ? new Date() : null, createdBy: req.user._id, lastEditedBy: req.user._id });
     await notifyAssigned(task, member, req.user);
     const { name: groupName } = await groupNamer();
-    res.status(201).json(taskView(task.toObject(), new Map([[idOf(member), member.name]]), groupName));
+    res.status(201).json(taskView(task.toObject(), new Map([[idOf(member), member.name]]), groupName, await taskViewer(req, [task], own)));
   } catch (error) {
     fail(res, 500, error.message);
   }
@@ -1088,9 +1159,23 @@ export const updateTask = async (req, res) => {
     if (!input.ok) return fail(res, 400, input.message, { field: input.field });
     const v = input.value;
     const reassigned = v.assigneeId && v.assigneeId !== idOf(task.assigneeId);
+    // a task made for an edit job or a work's footage moves with that work (utils/marketingTaskRules.js)
+    const job = await jobOfTask(task._id);
+    if (job && changedFields(task, v, jobLockedFields(job)).length) {
+      return fail(res, 409, `This task belongs to ${job.label}. ${job.how}`, { job: jobView(job) });
+    }
+    // what the giver planned stays theirs: the member moves the status and progress, adds attachments and comments
+    if (!mayPlanTask({ manager, userId: idOf(req.user._id), task }) && changedFields(task, v, PLAN_FIELDS).length) {
+      return fail(res, 403, 'Only the Marketing Manager or whoever gave you this task can change its title, brief, due date or priority. Add a comment to ask them.');
+    }
     if (v.initiativeId && !(await StrategicInitiative.exists({ _id: v.initiativeId }))) return fail(res, 400, 'That initiative no longer exists.', { field: 'initiativeId' });
     if (v.devProjectId && !(await DevProject.exists({ _id: v.devProjectId }))) return fail(res, 400, 'That development project no longer exists.', { field: 'devProjectId' });
     if (reassigned && !manager) return fail(res, 403, 'Only the Marketing Manager or Admin can give a task to someone else.');
+    if (reassigned) {
+      const to = await MarketingTeamMember.findById(v.assigneeId).select('name isActive').lean();
+      if (!to) return fail(res, 404, 'Team member not found.');
+      if (to.isActive === false) return fail(res, 400, `${to.name} is no longer active on the team. Choose someone else.`, { field: 'assigneeId' });
+    }
     const wasCompleted = task.status === 'completed';
     Object.assign(task, { ...v, assigneeId: v.assigneeId ?? task.assigneeId, lastEditedBy: req.user._id });
     if (v.status === 'completed' && !wasCompleted) task.completedAt = new Date();
@@ -1101,8 +1186,9 @@ export const updateTask = async (req, res) => {
     await task.save();
     const member = await MarketingTeamMember.findById(task.assigneeId);
     if (reassigned) await notifyAssigned(task, member, req.user);
+    if (task.status === 'completed' && !wasCompleted) await notifyTaskDone(task, req.user);
     const { name: groupName } = await groupNamer();
-    res.json(taskView(task.toObject(), new Map([[idOf(task.assigneeId), member?.name ?? '']]), groupName));
+    res.json(taskView(task.toObject(), new Map([[idOf(task.assigneeId), member?.name ?? '']]), groupName, await taskViewer(req, [task], own)));
   } catch (error) {
     fail(res, 500, error.message);
   }
@@ -1115,7 +1201,14 @@ export const deleteTask = async (req, res) => {
     const task = await MarketingTask.findById(req.params.id);
     if (!task) return fail(res, 404, 'Task not found');
     const manager = canRunTasks(req.user);
-    if (!manager && idOf(task.createdBy) !== idOf(req.user._id)) return fail(res, 403, 'Only the person who made a task, or the Marketing Manager, can delete it.');
+    const job = await jobOfTask(task._id);
+    if (job) return fail(res, 409, `This task belongs to ${job.label}, so it is not deleted here. ${job.how}`, { job: jobView(job) });
+    const own = manager ? null : await findOwnMember(req.user);
+    if (!mayDeleteTask({ manager, userId: idOf(req.user._id), ownId: own ? idOf(own) : '', task, job })) {
+      return fail(res, 403, idOf(task.createdBy) === idOf(req.user._id)
+        ? 'This task has been given to someone else since you made it. Only the Marketing Manager can delete it now.'
+        : 'Only the person who made a task, or the Marketing Manager, can delete it.');
+    }
     // logs linked to it keep their record; they just stop pointing at a task that is gone
     await MarketingActivity.updateMany({ taskId: task._id }, { $set: { taskId: null } });
     await task.deleteOne();
@@ -1137,6 +1230,23 @@ export const addTaskComment = async (req, res) => {
     if (!text) return fail(res, 400, 'Write a comment first.');
     task.comments.push({ by: req.user._id, byName: req.user.name ?? '', text });
     await task.save();
+    // the member it is given to and whoever gave it hear of it (audit TM-8) — never the one who wrote it
+    try {
+      const recipients = [...new Set([await assigneeUserId(task), task.createdBy].filter(Boolean).map(String))].filter((id) => id !== idOf(req.user._id));
+      if (recipients.length) {
+        await notify({
+          recipients,
+          type: NOTIFICATION_TYPES.MARKETING_TASK,
+          title: 'New comment on a task',
+          body: `${req.user.name ?? 'Someone'} on "${task.title}": ${text.length > 140 ? `${text.slice(0, 140)}…` : text}`,
+          link: TASKS_LINK,
+          createdBy: req.user._id,
+          excludeUserId: req.user._id,
+        });
+      }
+    } catch (err) {
+      console.error('task comment notice failed:', err.message);
+    }
     res.status(201).json({ comments: task.comments.map((c) => ({ by: c.byName, text: c.text, at: c.at })) });
   } catch (error) {
     fail(res, 500, error.message);

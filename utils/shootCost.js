@@ -154,7 +154,9 @@ export const checkCostDecision = (body, asked) => {
 };
 
 /** A cost line as the app reads it. */
-export const costLineView = (l) => ({ category: l.category, categoryLabel: SHOOT_COST_LABELS[l.category] ?? 'Other', label: l.label ?? '', amount: l.amount ?? 0 });
+// a talent fee's line (talentKey) is kept by the shoot's Talent lines (services/talent.js) — shown, changed only there
+// a talent fee's amount is private (audit TL-1): someone who may not see fees reads the line with its amount left out (null)
+export const costLineView = (l, { hideTalent = false } = {}) => ({ category: l.category, categoryLabel: SHOOT_COST_LABELS[l.category] ?? 'Other', label: l.label ?? '', amount: l.talentKey && hideTalent ? null : l.amount ?? 0, ...(l.talentKey ? { talentKey: l.talentKey, fromTalent: true } : {}) });
 
 /** In production (by hand earlier, or moved there by logged work) while its cost was never approved — shown, never hidden. */
 export const inProductionUnapproved = (s) => PRODUCTION_STATUSES.includes(s?.status) && !mayProduce(s);
@@ -179,8 +181,8 @@ export const syncPendingAsk = (s) => {
 
 const HISTORY_LABELS = { sent: 'Sent to the Finance Head', changed: 'Change sent to the Finance Head', approved: 'Approved', returned: 'Sent back', withdrawn: 'Request withdrawn (no cost left)' };
 
-/** The shoot's Cost & Approval as the app reads it. */
-export const costView = (s) => {
+/** The shoot's Cost & Approval as the app reads it. [hideTalent]: the talent fees' amounts left out (not a private-fields reader). */
+export const costView = (s, { hideTalent = false } = {}) => {
   const c = costState(s);
   const d = s?.costDecision ?? {};
   return {
@@ -191,7 +193,8 @@ export const costView = (s) => {
     other: c.other,
     approved: c.approved,
     asked: c.asked,
-    lines: (s?.costLines ?? []).map(costLineView),
+    lines: (s?.costLines ?? []).map((l) => costLineView(l, { hideTalent })),
+    ...(hideTalent ? { talentHidden: (s?.costLines ?? []).some((l) => l.talentKey) } : {}),
     requestedAt: s?.costRequestedAt ?? null,
     requestedByName: s?.costRequestedByName ?? '',
     changeReason: s?.costChangeReason ?? '',

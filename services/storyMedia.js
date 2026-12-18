@@ -22,12 +22,24 @@ const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 export const mediaReady = () => dropboxEnabled();
 export const fileSecret = () => process.env.MEDIA_STREAM_SECRET || process.env.JWT_SECRET || '';
 
-/** This server's own address as the app reaches it (behind nginx the request says https in X-Forwarded-Proto). */
+let warnedNoBase = false;
+/**
+ * This server's own address as the app reaches it (behind nginx the request says https in X-Forwarded-Proto). Set PUBLIC_API_URL on the
+ * server: without it the address comes from the request's Host, which the caller chooses — and a profile photo's address is stored and
+ * shown to everyone (audit 2026-12-17). Without it a Host that is not a plain host name is never used.
+ */
 export const publicBase = (req) => {
   const env = String(process.env.PUBLIC_API_URL ?? '').trim().replace(/\/+$/, '');
   if (env) return env.replace(/\/api$/, '');
-  const proto = String(req.get?.('x-forwarded-proto') ?? '').split(',')[0].trim() || req.protocol || 'http';
-  return `${proto}://${req.get?.('host') ?? 'localhost'}`;
+  if (!warnedNoBase) {
+    warnedNoBase = true;
+    console.warn('[media] PUBLIC_API_URL is not set — links are built from the request\'s Host. Set it to this server\'s https address.');
+  }
+  const p = String(req.get?.('x-forwarded-proto') ?? '').split(',')[0].trim() || req.protocol || 'http';
+  const proto = p === 'https' ? 'https' : 'http';
+  const h = String(req.get?.('host') ?? '').trim();
+  const host = /^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/.test(h) ? h : 'localhost';
+  return `${proto}://${host}`;
 };
 
 /** The addresses of stories' files for the viewer of [req] → (story, part 'file' | 'poster') → an address ('' when it cannot be made). */

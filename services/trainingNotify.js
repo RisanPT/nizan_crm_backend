@@ -57,6 +57,7 @@ export const notifyTrainingsAssigned = async (rows, { actor = null, pathTitle = 
 /**
  * A trainer submitted [row] for approval → HR is told (the `hr` role and the HR department — the same HR told a training is needed),
  * never [actor] themselves. Nothing goes to the artists (user, 2026-12-08: an artist is notified only when HR assigns a training).
+ * Admins get their copy, as of every notice (2026-12-17).
  */
 export const notifyTrainingSubmitted = async (row, { actor = null } = {}) => {
   try {
@@ -71,7 +72,6 @@ export const notifyTrainingSubmitted = async (row, { actor = null } = {}) => {
       link: TRAINING_APPROVAL_LINK,
       createdBy: actor?._id ?? null,
       excludeUserId: actor?._id ?? null,
-      copyAdmins: false,
     });
   } catch (err) {
     console.error('[training] submitted notice failed:', err?.message ?? err);

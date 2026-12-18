@@ -26,6 +26,9 @@ const portfolioItemSchema = new mongoose.Schema(
           // where it was when rejected: a put-back returns it there (an artist's video waiting for / sent back by the Creative Director
           // goes back to that — never straight into the gallery); '' = an older one → the gallery
           fromStatus: { type: String, enum: ['', 'published', 'submitted', 'returned'], default: '' },
+          // its reasons changed later: when, by whom — `at` stays the day it was rejected (HRMS counts trainings from it)
+          editedAt: { type: Date, default: undefined },
+          editedByName: { type: String, default: undefined },
         },
         { _id: false },
       ),
@@ -34,6 +37,15 @@ const portfolioItemSchema = new mongoose.Schema(
     // link = a Dropbox link pasted; upload = a file sent from the app into the company Dropbox (dropboxPath = where it went)
     origin: { type: String, enum: ['link', 'upload'], default: 'link' },
     dropboxPath: { type: String, default: '' },
+    // a pasted link's COMPANY COPY (2026-12-17, services/shootDropbox.js gather): Dropbox copies the file into the work's "Edited" folder
+    // itself; dropboxPath is set once it is there. state: pending (Dropbox is copying) · done · failed (error says why)
+    gather: {
+      state: { type: String, enum: ['pending', 'done', 'failed'], default: undefined },
+      jobId: { type: String, default: undefined },
+      path: { type: String, default: undefined },
+      error: { type: String, default: undefined },
+      at: { type: Date, default: undefined },
+    },
     // its own name ("Full film", "Reel", "Highlights") — a bride often has two videos
     title: { type: String, default: '', trim: true, maxlength: 120 },
     // the link as pasted (rlkey and all — newer Dropbox links do not open without it); permalink = the same, for the "open" button
@@ -90,6 +102,9 @@ const portfolioItemSchema = new mongoose.Schema(
     },
     submittedAt: { type: Date, default: null },
     submitNote: { type: String, default: '', maxlength: 500 },
+    // what an artist's video shows (utils/portfolioSubmission.js VIDEO_LOOKS): full = the whole look, the day's team credited; part = one
+    // part (makeup / hair / saree), only she is credited. Unset = an older video or one the CD added → the full look.
+    look: { type: String, enum: ['full', 'part'], default: undefined },
     // the raw clips sent with it (the work day's footage folder in Dropbox) — the Creative Director plays them next to the edit.
     // name = its name in Dropbox; original = the camera's name she sent it with ("IMG_0101.MOV" — what the CD sees)
     raw: {
@@ -111,6 +126,10 @@ const portfolioItemSchema = new mongoose.Schema(
           at: Date,
           byName: String,
           sentBack: { type: mongoose.Schema.Types.Mixed, default: null },
+          // Marketing's answer on that file (posted on Instagram / not posting) — the new file is decided on afresh
+          post: { type: mongoose.Schema.Types.Mixed, default: undefined },
+          // false = a file the Creative Director added herself (not an artist's: the video scorecard leaves it out)
+          byArtist: { type: Boolean, default: undefined },
           _id: false,
         },
       ],
@@ -128,6 +147,8 @@ const portfolioItemSchema = new mongoose.Schema(
           at: { type: Date, default: null },
           by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
           byName: { type: String, default: '' },
+          // where it was when sent back: 'published' (in Reels — the Creative Director may put it back as it was) or 'submitted'
+          fromStatus: { type: String, enum: ['published', 'submitted'], default: undefined },
         },
         { _id: false },
       ),

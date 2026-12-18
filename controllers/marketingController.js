@@ -5,9 +5,9 @@ import ScoringConfig from '../models/ScoringConfig.js';
 import Region from '../models/Region.js';
 import CompetitorWatch from '../models/CompetitorWatch.js';
 
-// Only the digital-marketing admin (and full-access managers) manage this module.
-const MARKETING_ROLES = ['admin', 'manager', 'marketing_admin'];
-const canManageMarketing = (user) => MARKETING_ROLES.includes(user?.role);
+// Marketing manages this module — the one shared rule (audit TM-7: a fixed role list here refused custom Marketing roles that the
+// menu showed it to).
+import { canManageMarketing } from '../utils/marketingAccess.js';
 
 // SRS §4.2 default weights (sum to exactly 25).
 const SRS_DEFAULT_WEIGHTS = {
@@ -124,7 +124,7 @@ const snapshotFieldsFromBody = (b) => ({
 
 // List competitors, each with their latest snapshot + score.
 export const getCompetitors = async (req, res) => {
-  if (!canManageMarketing(req.user)) {
+  if (!(await canManageMarketing(req.user))) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
@@ -198,7 +198,7 @@ const cleanCompetitor = (b) => ({
 });
 
 export const createCompetitor = async (req, res) => {
-  if (!canManageMarketing(req.user)) {
+  if (!(await canManageMarketing(req.user))) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
@@ -218,7 +218,7 @@ export const createCompetitor = async (req, res) => {
 };
 
 export const updateCompetitor = async (req, res) => {
-  if (!canManageMarketing(req.user)) {
+  if (!(await canManageMarketing(req.user))) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
@@ -239,7 +239,7 @@ export const updateCompetitor = async (req, res) => {
 };
 
 export const deleteCompetitor = async (req, res) => {
-  if (!canManageMarketing(req.user)) {
+  if (!(await canManageMarketing(req.user))) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
@@ -260,7 +260,7 @@ export const deleteCompetitor = async (req, res) => {
 
 // Add / update the weekly snapshot for a competitor (upsert by competitor+week).
 export const upsertSnapshot = async (req, res) => {
-  if (!canManageMarketing(req.user)) {
+  if (!(await canManageMarketing(req.user))) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
@@ -298,7 +298,7 @@ export const upsertSnapshot = async (req, res) => {
 };
 
 export const getSnapshots = async (req, res) => {
-  if (!canManageMarketing(req.user)) {
+  if (!(await canManageMarketing(req.user))) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
@@ -319,7 +319,7 @@ export const getSnapshots = async (req, res) => {
 // Each row = competitor fields + optional weekly metrics/flags. Competitors are
 // upserted by (name, city); a snapshot for `weekOf` is created when metrics exist.
 export const importCompetitors = async (req, res) => {
-  if (!canManageMarketing(req.user)) {
+  if (!(await canManageMarketing(req.user))) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
@@ -422,7 +422,7 @@ export const importCompetitors = async (req, res) => {
 
 // Competitors ranked by their score for a week, with movement vs the prior week.
 export const getRankings = async (req, res) => {
-  if (!canManageMarketing(req.user)) {
+  if (!(await canManageMarketing(req.user))) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
@@ -512,7 +512,7 @@ export const getRankings = async (req, res) => {
 // ── Scoring config (versioned weights — FR-2.3) ──────────────────────────────
 
 export const getScoringConfig = async (req, res) => {
-  if (!canManageMarketing(req.user)) {
+  if (!(await canManageMarketing(req.user))) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
@@ -536,7 +536,7 @@ export const getScoringConfig = async (req, res) => {
 
 // A weight change creates a NEW active version (applies from the next run only).
 export const updateScoringConfig = async (req, res) => {
-  if (!canManageMarketing(req.user)) {
+  if (!(await canManageMarketing(req.user))) {
     return res.status(403).json({ message: 'No access' });
   }
   try {
@@ -564,7 +564,7 @@ export const updateScoringConfig = async (req, res) => {
 
 // 12-week Growth-Score trend for one competitor (FR-2.6).
 export const getScoreTrend = async (req, res) => {
-  if (!canManageMarketing(req.user)) {
+  if (!(await canManageMarketing(req.user))) {
     return res.status(403).json({ message: 'No access' });
   }
   try {

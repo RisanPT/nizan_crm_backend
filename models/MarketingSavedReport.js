@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
 // when. The figures are not stored: opening it re-runs the module's report for that period, so it always reads the records.
 const schema = new mongoose.Schema(
   {
-    module: { type: String, enum: ['team', 'campaigns', 'leads'], required: true },
+    module: { type: String, enum: ['team', 'campaigns', 'leads', 'shoots'], required: true },
     kind: { type: String, required: true },
     name: { type: String, required: true },
     from: { type: String, required: true }, // 'YYYY-MM-DD' (IST)

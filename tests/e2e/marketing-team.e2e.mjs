@@ -14,6 +14,8 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 
 process.env.JWT_SECRET = 'e2e-secret';
+// this suite builds the Marketing team by hand: HR's Marketing department is not added to it (tests/e2e/marketing-timebox.e2e.mjs tests that)
+process.env.MARKETING_TEAM_FROM_HR = 'off';
 // NOTHING leaves this machine: the code under test loads the real .env (dotenv does not override a variable that is already set, even
 // to ''), so every outbound service's key is blanked first — no e-mail, SMS, WhatsApp, maps or AI call reaches anybody.
 for (const k of ['NODEMAILER_EMAIL', 'NODEMAILER_PASS', 'SMTP_HOST', 'MSG91_AUTHKEY', 'SMS_PROVIDER', 'TEAMN_CHAT_KEY', 'ORS_API_KEY', 'GEMINI_API_KEY', 'CLOUDFLARE_API_TOKEN', 'HF_TOKEN', 'POLLEN_KEY', 'REVIEW_AUTO_SEND_FROM', 'TIMEBOX_API_KEY', 'TIMEBOX_API_URL', 'CLOUDINARY_URL', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET']) {

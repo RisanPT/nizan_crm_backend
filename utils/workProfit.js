@@ -17,6 +17,7 @@
 // tests/workProfit.test.js.
 
 import { toPaise, toRupees } from './expenseAllocation.js';
+import { isNonPayingWork } from './workType.js';
 
 /// A work whose margin is below this is "thin" (percent of its revenue).
 export const THIN_MARGIN_PCT = 20;
@@ -93,9 +94,12 @@ const groupOut = (g) => ({
  * @param {object} o  { booking (plain), gst, costs (from newCosts()) }
  * @returns {{ revenue, costs: { artist, fleet, freelance, total, pending }, profit, marginPct, flags: string[] }}
  *   marginPct  profit as a percent of revenue (1 decimal); null when the work earned nothing
- *   flags      loss | thin | no_costs | pending_costs
+ *   flags      loss | thin | no_costs | pending_costs | marketing
+ *   A no-income work (influencer / marketing shoot / complimentary — utils/workType.js) earns nothing by design: it is
+ *   flagged `marketing` (its costs are marketing cost), never `loss` or `thin`; `valueGiven` = what a client would pay.
  */
 export const profitRow = ({ booking, gst, costs = newCosts() }) => {
+  const marketing = isNonPayingWork(booking);
   const revenue = revenueOf(booking, gst);
   const total = costs.artist.total + costs.fleet.total + costs.freelance.total;
   const pending = costs.artist.pending + costs.fleet.pending + costs.freelance.pending;
@@ -103,7 +107,8 @@ export const profitRow = ({ booking, gst, costs = newCosts() }) => {
   const marginPct = toPaise(revenue.taxable) > 0 ? Math.round((profitPaise / toPaise(revenue.taxable)) * 1000) / 10 : null;
 
   const flags = [];
-  if (profitPaise < 0) flags.push('loss');
+  if (marketing) flags.push('marketing');
+  else if (profitPaise < 0) flags.push('loss');
   else if (marginPct !== null && marginPct < THIN_MARGIN_PCT) flags.push('thin');
   if (total === 0) flags.push('no_costs');
   if (pending > 0) flags.push('pending_costs');
@@ -120,6 +125,8 @@ export const profitRow = ({ booking, gst, costs = newCosts() }) => {
     profit: toRupees(profitPaise),
     marginPct,
     flags,
+    marketing,
+    valueGiven: marketing ? toRupees(toPaise(booking?.valueGiven)) : 0,
   };
 };
 
@@ -130,7 +137,8 @@ export const profitRow = ({ booking, gst, costs = newCosts() }) => {
  */
 export const summarize = (rows, unallocated = {}) => {
   let taxable = 0, net = 0, gst = 0, received = 0, artist = 0, fleet = 0, freelance = 0, pending = 0;
-  const count = { works: rows.length, loss: 0, thin: 0, noCosts: 0, pendingCosts: 0 };
+  const count = { works: rows.length, loss: 0, thin: 0, noCosts: 0, pendingCosts: 0, marketing: 0 };
+  let marketingCost = 0, valueGiven = 0;
   for (const r of rows) {
     taxable += toPaise(r.revenue.taxable);
     net += toPaise(r.revenue.net);
@@ -144,6 +152,11 @@ export const summarize = (rows, unallocated = {}) => {
     if (r.flags.includes('thin')) count.thin += 1;
     if (r.flags.includes('no_costs')) count.noCosts += 1;
     if (r.flags.includes('pending_costs')) count.pendingCosts += 1;
+    if (r.flags.includes('marketing')) {
+      count.marketing += 1;
+      marketingCost += toPaise(r.costs.total);
+      valueGiven += toPaise(r.valueGiven);
+    }
   }
   const costs = artist + fleet + freelance;
   const profit = taxable - costs;
@@ -155,6 +168,8 @@ export const summarize = (rows, unallocated = {}) => {
     marginPct: taxable > 0 ? Math.round((profit / taxable) * 1000) / 10 : null,
     unallocated: { artist: toRupees(toPaise(unallocated.artist)), fleet: toRupees(toPaise(unallocated.fleet)), total: toRupees(loose) },
     profitAfterUnallocated: toRupees(profit - loose),
+    // the no-income works inside these totals: their cost is marketing cost; profit + that cost = the paid works' profit
+    marketing: { works: count.marketing, cost: toRupees(marketingCost), valueGiven: toRupees(valueGiven), paidWorksProfit: toRupees(profit + marketingCost) },
     count,
   };
 };

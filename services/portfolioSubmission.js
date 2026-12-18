@@ -19,6 +19,21 @@ export const creditedUserIds = async (item) => {
   return (await User.find({ employeeId: { $in: ids }, active: { $ne: false } }).select('_id').lean()).map((u) => idOf(u));
 };
 
+/**
+ * How many of [item]'s credited people can send it a NEW VERSION — an active artist login (utils/portfolioAccess.js isPortfolioArtist).
+ * None (outsource / associate artists, people who left) → a send-back would keep it out of Reels for good (2026-12-17).
+ */
+export const uploaderCount = async (item) => {
+  const ids = (item?.artistIds ?? []).map(idOf).filter((x) => mongoose.isValidObjectId(x));
+  if (!ids.length) return 0;
+  return User.countDocuments({
+    employeeId: { $in: ids },
+    active: { $ne: false },
+    role: { $regex: /^artist$/i },
+    $or: [{ accessExpiresAt: null }, { accessExpiresAt: { $gt: new Date() } }],
+  });
+};
+
 const workOf = async (item, work) =>
   work?.bookingNumber !== undefined || !mongoose.isValidObjectId(idOf(item?.bookingId))
     ? work
@@ -66,11 +81,11 @@ export const notifySentBack = async ({ item, actor = null }) => {
   }
 };
 
-/** Approved and in Reels → the one who sent it (an artist's video), else its artists. */
+/** Approved and in Reels → everyone it is credited to (a full look: the day's team — it is in each one's portfolio now) and whoever sent it. */
 export const notifyApproved = async ({ item, actor = null }) => {
   try {
     const sender = idOf(item.submittedBy?.userId);
-    const recipients = sender ? [sender] : await creditedUserIds(item);
+    const recipients = [...new Set([...(sender ? [sender] : []), ...(await creditedUserIds(item))])];
     const notice = approvedNotice({ byName: item.approvedByName ?? actor?.name ?? '', title: item.title ?? '', work: await workOf(item), day: item.workDay ?? '' });
     await send({ recipients, type: NOTIFICATION_TYPES.PORTFOLIO_APPROVED, notice, link: REELS_LINK, item, actor });
   } catch (err) {

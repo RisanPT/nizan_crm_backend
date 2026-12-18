@@ -7,6 +7,8 @@ import MarketingShoot from '../models/MarketingShoot.js';
 import MarketingAsset from '../models/MarketingAsset.js';
 import { toDateStr, canManageCreative } from './marketingEodController.js';
 import * as C from '../utils/marketingContacts.js';
+import * as TL from '../utils/talent.js';
+import { maySeeTalentPrivate, talentExtras } from '../services/talent.js';
 
 // Portfolio Management → Celebrities and Vendors (routes/marketingPortfolioRoutes.js, /api/marketing/portfolio/celebrities|vendors).
 // Anyone who may open Portfolio Management adds and edits them (like a shoot plan); deleting is for a Marketing Manager or the Creative
@@ -45,9 +47,21 @@ const listQuery = (req) => {
 
 // ── Celebrities ──────────────────────────────────────────────────────────────
 
-const celebrityRow = (c, totals, assets) => ({
+// fees, phone numbers and emails: Marketing managers, the Creative Director, Finance and admins only (Phase 4) — others see '' / null
+const celebrityRow = (c, totals, assets, { canSee = true } = {}) => ({
   id: idOf(c),
   name: c.name,
+  kind: c.kind ?? 'celebrity',
+  kindLabel: TL.KIND_LABELS[c.kind ?? 'celebrity'] ?? 'Other',
+  birthday: c.birthday ?? '',
+  isMinor: !!c.isMinor,
+  guardianName: canSee ? c.guardianName ?? '' : '',
+  rateCard: canSee ? c.rateCard ?? '' : '',
+  agencyId: c.agencyId ? idOf(c.agencyId) : null,
+  followUpOn: c.followUpOn ?? '',
+  rating: TL.averageRating(c.ratings ?? []),
+  ratingCount: (c.ratings ?? []).length,
+  canSeePrivate: canSee,
   profession: c.profession,
   professionLabel: C.PROFESSION_LABELS[c.profession] ?? 'Other',
   city: c.city ?? '',
@@ -55,11 +69,11 @@ const celebrityRow = (c, totals, assets) => ({
   followers: c.followers ?? null,
   photoUrl: c.photoUrl ?? '',
   managerName: c.managerName ?? '',
-  managerPhone: c.managerPhone ?? '',
-  managerEmail: c.managerEmail ?? '',
-  feeMin: c.feeMin ?? null,
-  feeMax: c.feeMax ?? null,
-  feeText: C.feeText(c.feeMin ?? null, c.feeMax ?? null),
+  managerPhone: canSee ? c.managerPhone ?? '' : '',
+  managerEmail: canSee ? c.managerEmail ?? '' : '',
+  feeMin: canSee ? c.feeMin ?? null : null,
+  feeMax: canSee ? c.feeMax ?? null : null,
+  feeText: canSee ? C.feeText(c.feeMin ?? null, c.feeMax ?? null) : '',
   status: c.status,
   statusLabel: C.STATUS_LABELS[c.status] ?? '',
   notes: c.notes ?? '',
@@ -86,28 +100,34 @@ const portfolioCounts = async (shoots) => {
 export const listCelebrities = asyncHandler(async (req, res) => {
   const { q, archived, rx } = listQuery(req);
   const status = String(req.query.status ?? 'all');
+  const kind = String(req.query.kind ?? 'all');
+  const canSee = maySeeTalentPrivate(req.user, canManageCreative);
   const base = { archived: archived ? true : { $ne: true } };
   const all = await MarketingCelebrity.find(base).sort({ name: 1 }).collation({ locale: 'en', strength: 2 }).lean();
   const shoots = await MarketingShoot.find({ celebrityIds: { $exists: true, $ne: [] }, ...LIVE }).select('celebrityIds shootDate status').lean();
   const [totals, assets] = [C.celebrityTotals(shoots), await portfolioCounts(shoots)];
   const counts = { all: all.length, ...Object.fromEntries(C.CELEBRITY_STATUSES.map((s) => [s, all.filter((c) => c.status === s).length])) };
+  const kinds = { all: all.length, ...Object.fromEntries(TL.LINE_KINDS.filter((k) => k !== 'bride').map((k) => [k, all.filter((c) => (c.kind ?? 'celebrity') === k).length])) };
   let items = all;
+  if (kind !== 'all' && TL.LINE_KINDS.includes(kind)) items = items.filter((c) => (c.kind ?? 'celebrity') === kind);
   if (status !== 'all' && C.CELEBRITY_STATUSES.includes(status)) items = items.filter((c) => c.status === status);
   if (rx) items = items.filter((c) => rx.test(c.name) || rx.test(c.city ?? '') || rx.test(c.instagram ?? '') || rx.test(c.managerName ?? '') || rx.test(C.PROFESSION_LABELS[c.profession] ?? ''));
-  res.json({ counts, items: items.map((c) => celebrityRow(c, totals.get(idOf(c)), assets.get(idOf(c)))) });
+  res.json({ counts, kinds, canSeePrivate: canSee, items: items.map((c) => celebrityRow(c, totals.get(idOf(c)), assets.get(idOf(c)), { canSee })) });
 });
 
 // GET /celebrities/:id — with their shoots, their portfolio (the gallery items of those shoots) and every contact, newest first
 export const getCelebrity = asyncHandler(async (req, res) => {
   const c = (await findOr404(res, MarketingCelebrity, req.params.id, 'celebrity')).toObject();
-  const shoots = await MarketingShoot.find({ celebrityIds: c._id }).select('title shootDate status brand category coverUrl celebrityIds').sort({ shootDate: -1 }).lean();
+  const shoots = await MarketingShoot.find({ celebrityIds: c._id }).select('title shootDate status brand category coverUrl celebrityIds talent').sort({ shootDate: -1 }).lean();
   const live = shoots.filter((s) => s.status !== 'cancelled');
   const assets = live.length
     ? await MarketingAsset.find({ shootId: { $in: live.map((s) => s._id) } }).sort({ isFinal: -1, approvedAt: -1, createdAt: -1 }).limit(60).lean()
     : [];
   const total = live.length ? await MarketingAsset.countDocuments({ shootId: { $in: live.map((s) => s._id) } }) : 0;
+  const canSee = maySeeTalentPrivate(req.user, canManageCreative);
   res.json({
-    ...celebrityRow(c, C.celebrityTotals(live).get(idOf(c)), total),
+    ...celebrityRow(c, C.celebrityTotals(live).get(idOf(c)), total, { canSee }),
+    ...(await talentExtras(c, live, { canSee })),
     shootList: shoots.map(shootBrief),
     assets: assets.map(assetBrief),
     interactions: C.interactionsNewestFirst(c.interactions ?? []).map((i) => ({ key: i.key, date: i.date, kind: i.kind, kindLabel: C.INTERACTION_LABELS[i.kind] ?? 'Other', note: i.note, byName: i.byName ?? '', mine: idOf(i.byUser) === idOf(req.user?._id) })),
@@ -120,9 +140,13 @@ export const getCelebrity = asyncHandler(async (req, res) => {
 export const createCelebrity = asyncHandler(async (req, res) => {
   const v = C.cleanCelebrityInput(req.body);
   if (!v.ok) bad(res, v.message);
+  // anyone adding them may write down the fee and contacts they were given (nothing to overwrite yet); only managers, the CD, Finance
+  // and admins read them back
   await refuseDuplicate(res, MarketingCelebrity, v.value.name, 'celebrities');
+  // sent without a kind (the app's older form): from the profession — a model needs a release, a celebrity an agreement (TL-15)
+  if (!v.value.kind) v.value.kind = TL.kindFromProfession(v.value.profession);
   const c = await MarketingCelebrity.create({ ...v.value, createdBy: req.user?._id ?? null });
-  res.status(201).json(celebrityRow(c.toObject()));
+  res.status(201).json(celebrityRow(c.toObject(), undefined, undefined, { canSee: maySeeTalentPrivate(req.user, canManageCreative) }));
 });
 
 // PUT /celebrities/:id — only what is sent changes (archived: true takes them out of the pickers)
@@ -131,9 +155,21 @@ export const updateCelebrity = asyncHandler(async (req, res) => {
   const v = C.cleanCelebrityInput(req.body, c.toObject());
   if (!v.ok) bad(res, v.message);
   if (v.value.name) await refuseDuplicate(res, MarketingCelebrity, v.value.name, 'celebrities', c._id);
+  // fees and contacts are changed only by those who may see them (Phase 4) — a value typed by someone else is refused, never quietly
+  // dropped (audit TL-14); the blanks they were shown come back blank and are left alone
+  if (!maySeeTalentPrivate(req.user, canManageCreative)) {
+    for (const k of ['feeMin', 'feeMax', 'managerPhone', 'managerEmail', 'rateCard', 'guardianName']) {
+      const sent = v.value[k];
+      const blank = sent === undefined || sent === null || sent === '' || (typeof sent === 'object' && !Object.values(sent ?? {}).some((x) => x !== null && x !== '' && x !== 0));
+      if (!blank && JSON.stringify(sent) !== JSON.stringify(c[k]?.toObject?.() ?? c[k])) bad(res, 'Fees and contact details are changed by a Marketing Manager, the Creative Director or Finance.', 403);
+      delete v.value[k];
+    }
+  }
+  // "a minor" is taken off only by a Marketing Manager or the Creative Director — it decides whether a guardian signs (audit TL-23)
+  if (v.value.isMinor === false && c.isMinor && !canManageCreative(req.user)) bad(res, 'Only a Marketing Manager or the Creative Director can change whether someone is a minor.', 403);
   Object.assign(c, v.value);
   await c.save();
-  res.json(celebrityRow(c.toObject()));
+  res.json(celebrityRow(c.toObject(), undefined, undefined, { canSee: maySeeTalentPrivate(req.user, canManageCreative) }));
 });
 
 // DELETE /celebrities/:id — a manager; never someone a shoot names (archive them instead)
@@ -185,6 +221,8 @@ const vendorRow = (v, totals) => ({
   rateText: v.rate == null ? '' : `₹${Number(v.rate).toLocaleString('en-IN')}${C.RATE_UNIT_LABELS[v.rateUnit] ? ` ${C.RATE_UNIT_LABELS[v.rateUnit]}` : ''}`,
   rateNote: v.rateNote ?? '',
   rating: v.rating ?? 0,
+  ratingCount: (v.ratings ?? []).length, // shoots that rated them (Phase 5) — the rating is their average once there is one
+  recentRatings: (v.ratings ?? []).slice(-5).reverse().map((r) => ({ score: r.score, note: r.note ?? '', byName: r.byName ?? '', at: r.at })),
   notes: v.notes ?? '',
   archived: !!v.archived,
   shoots: totals?.shoots ?? 0,
@@ -268,11 +306,13 @@ export const checkShootPeople = async (body, existing = null) => {
   const out = v.value;
   const had = (list) => new Set((list ?? []).map(idOf));
   if (out.celebrityIds?.length) {
-    const found = await MarketingCelebrity.find({ _id: { $in: out.celebrityIds } }).select('name archived').lean();
+    const found = await MarketingCelebrity.find({ _id: { $in: out.celebrityIds } }).select('name archived status').lean();
     if (found.length !== out.celebrityIds.length) return { ok: false, message: 'A celebrity on the shoot is no longer in the list.', field: 'celebrityIds' };
     const before = had(existing?.celebrityIds);
     const archived = found.find((c) => c.archived && !before.has(idOf(c)));
     if (archived) return { ok: false, message: `${archived.name} is archived. Bring them back in Celebrities first.`, field: 'celebrityIds' };
+    const dnc = found.find((c) => c.status === 'do_not_contact' && !before.has(idOf(c)));
+    if (dnc) return { ok: false, message: `${dnc.name} is marked "Do not contact" — change that on their Talent page first.`, field: 'celebrityIds' };
   }
   if (out.vendors?.length) {
     const ids = [...new Set(out.vendors.map((x) => x.vendorId))];

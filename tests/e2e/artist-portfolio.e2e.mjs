@@ -1022,7 +1022,9 @@ await check('the review panel stays blind for a reviewer who also sees the galle
   try {
     const r = await call('GET', `/artist-portfolio/items/${videoId}/media`, fida);
     assert.equal(r.status, 200, r.text);
-    assert.deepEqual(Object.keys(r.body).sort(), ['direct', 'id', 'link', 'mediaType', 'picture', 'source', 'stream', 'workDay']);
+    // no work day either (2026-12-17: with the look it narrows down whose it is), and no Dropbox link (direct stays null)
+    assert.deepEqual(Object.keys(r.body).sort(), ['direct', 'id', 'link', 'mediaType', 'picture', 'source', 'stream']);
+    assert.equal(r.body.direct, null);
     assert.ok(!r.text.includes('Nihala') && !r.text.includes(nihala.id), 'no one named');
     const own = await call('GET', `/artist-portfolio/items/${videoId}/media`, cd);
     assert.ok(own.body.credits, 'the Creative Director: all of it');

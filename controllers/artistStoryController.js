@@ -107,6 +107,8 @@ export const getArtistStories = asyncHandler(async (req, res) => {
   await seesStories(req, res);
   validId(res, req.params.employeeId, 'That artist');
   const mine = myEmp(req) === req.params.employeeId;
+  // an artist's page only — not any staff member's name and photo by id (audit 2026-12-17)
+  if (!mine && !(await User.exists({ employeeId: req.params.employeeId, role: /^artist$/i }))) bad(res, 'That artist was not found.', 404);
   const out = await artistStories({ employeeId: req.params.employeeId, me: idOf(req.user._id), mine, link: storyLinker(req) });
   if (!out) bad(res, 'That artist was not found.', 404);
   res.json({ ...out, mine, canRemove: mayManageGallery(req.user) && !mine });
@@ -425,7 +427,13 @@ export const getStoryFile = asyncHandler(async (req, res) => {
   if (v.error) {
     return res.status(403).json({ code: v.error, message: v.error === 'expired' ? 'This story link has expired — open the stories again.' : 'This is not a story link the app made.' });
   }
-  const s = await ArtistStory.findOne({ _id: v.storyId, source: 'own', status: 'active', fileGone: { $ne: true } }).select('path posterPath fileName mediaType').lean();
+  const s = await ArtistStory.findOne({ _id: v.storyId, source: 'own', status: 'active', fileGone: { $ne: true } }).select('employeeId path posterPath fileName mediaType expiresAt').lean();
+  // past its 24 hours: only where it still shows — her Highlights, or the Creative Director's Stories tab (a link made while it was up
+  // opened for up to ~3 hours more — audit 2026-12-17)
+  if (s?.expiresAt && new Date(s.expiresAt) <= new Date() && !(await StoryHighlight.exists({ storyIds: s._id }))) {
+    const viewer = await User.findById(v.viewer).select('role creativeDirector active').lean();
+    if (!viewer || !mayManageGallery(viewer)) return res.status(404).json({ message: 'That story is no longer there.' });
+  }
   const path = v.part === 'poster' ? s?.posterPath : s?.path;
   if (!path) return res.status(404).json({ message: 'That story is no longer there.' });
   return sendStoryFile(req, res, { path, fileName: v.part === 'poster' ? 'cover.jpg' : s.fileName || path.split('/').pop(), app: v.app });

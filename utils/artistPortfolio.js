@@ -41,7 +41,8 @@ export const photosDue = ({ day, today, rec }) => !!day && day < today && addDay
 /** The client's review as an ARTIST sees it (workReview.js reviewView) — without the team's internal flags. */
 export const artistSafeReview = (view) => {
   if (!view) return null;
-  const { complaint, compliment, followUpRequired, needsAttention, ...rest } = view;
+  // …and the bride's marketing-consent tick: Marketing's to act on, not the artists' (audit 2026-12-17)
+  const { complaint, compliment, followUpRequired, needsAttention, marketingConsent, ...rest } = view;
   return rest;
 };
 
@@ -77,6 +78,8 @@ export const myPostView = (p, { me = '', skills = new Map() } = {}) => ({
   instagram: p.post?.state === 'posted' ? p.post.permalink ?? '' : '',
   workDay: sourceOf(p) === 'dropbox' ? p.workDay || '' : '',
   myParts: me ? partsOf(effectiveCredits(p, skills), me).filter(Boolean) : [],
+  // an artist's video: the full look (the day's team) or one part (hers alone) — utils/portfolioSubmission.js
+  look: p.look ?? '',
 });
 
 /** A COLLEAGUE's post: the work as it went out — never who the client was. [names] = Map(employee id → name). */
@@ -99,6 +102,9 @@ export const othersPostView = (p, names = new Map(), { myReviews = [], withWork 
   // the reviews the viewer wrote of this post's artists (her own; nobody else's)
   myReviews,
   source: sourceOf(p),
+  // which file of it is showing: the Creative Director's "Send back" says which one she watched (a newer one → 409) — 2026-12-17: it
+  // was missing, so a published v2 could never be sent back from the gallery or Reels
+  version: sourceOf(p) === 'dropbox' ? p.version ?? 1 : 1,
   // a Dropbox video Marketing posted on Instagram: the post's (public) link — utils/readyToPost.js
   instagram: p.post?.state === 'posted' ? p.post.permalink ?? '' : '',
   // the Artist Gallery's own view only (never an artist's Other Artists): the work it shows ("More from this work"), its bride
@@ -169,6 +175,9 @@ export const withoutDropboxLinks = (body, depth = 0) => {
     if ('link' in out) out.link = '';
     // a photo whose copy to our own store failed keeps its Dropbox address as its picture: that is the file's own public link too
     if (typeof out.picture === 'string' && isDropboxAddress(out.picture)) out.picture = '';
+    // the work day's shared FOLDER link (controllers/workFootageController.js syncWorkFolder): every artist's raw footage AND the
+    // Edited/ folder — videos still waiting for the Creative Director. It never expires, so it is never handed to her (2026-12-17)
+    if (typeof out.url === 'string' && isDropboxAddress(out.url)) out.url = '';
   }
   return out;
 };

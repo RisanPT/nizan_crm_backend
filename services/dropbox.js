@@ -138,6 +138,12 @@ export const sharedLinkFor = async (path) => {
   return url;
 };
 
+/** The shared link [url] (one of ours) stops opening. → true once it is gone (or was not there). Throws only on the server's trouble. */
+export const revokeSharedLink = async (url) => {
+  const r = await dropboxRpc('sharing/revoke_shared_link', { url });
+  return !r.error || /not_found/.test(String(r.error_summary ?? ''));
+};
+
 // ── a folder shared by link (anyone's) ───────────────────────────────────────
 
 const LIST_PAGES = 10;
@@ -305,4 +311,69 @@ export const finishUploadSession = async (sessionId, size, path) => {
 export const temporaryLink = async (path) => {
   const r = await dropboxRpc('files/get_temporary_link', { path });
   return r.error ? '' : String(r.link ?? '');
+};
+
+// ── shoots and the gallery's own copies (2026-12-17, Portfolio automation: services/shootDropbox.js) ───────────────────────────────
+
+/** Copies [from] to [to] in the company Dropbox (a name taken gets " (1)"; nothing is overwritten or moved) → the new file's path. */
+export const copyFile = async (from, to) => {
+  const r = await dropboxRpc('files/copy_v2', { from_path: from, to_path: to, autorename: true });
+  if (r.error) throw new DropboxProblem(`Dropbox could not copy the file (${r.error_summary || 'unknown'}).`, { code: 'copy' });
+  return String(r.metadata?.path_display ?? to);
+};
+
+/**
+ * Dropbox downloads [url] into [path] ITSELF (files/save_url) — the file never passes through the server → { done, path } at once, or
+ * { jobId } to check with [saveUrlStatus].
+ */
+export const saveUrl = async (path, url) => {
+  const r = await dropboxRpc('files/save_url', { path, url });
+  if (r.error) throw new DropboxProblem(`Dropbox could not take the file from its link (${r.error_summary || 'unknown'}).`, { code: 'save_url' });
+  if (r['.tag'] === 'complete') return { done: true, path: String(r.path_display ?? path) };
+  return { jobId: String(r.async_job_id ?? '') };
+};
+
+/** Where a [saveUrl] job is → { state: 'in_progress' | 'complete' | 'failed', path?, error? }. */
+export const saveUrlStatus = async (jobId) => {
+  const r = await dropboxRpc('files/save_url/check_job_status', { async_job_id: jobId });
+  if (r.error) return { state: 'failed', error: String(r.error_summary || 'unknown') };
+  const tag = String(r['.tag'] ?? 'in_progress');
+  if (tag === 'complete') return { state: 'complete', path: String(r.path_display ?? '') };
+  if (tag === 'failed') return { state: 'failed', error: String(r.failed?.['.tag'] ?? 'failed') };
+  return { state: 'in_progress' };
+};
+
+/** [path] as a shared folder (made one once; an existing one reused) → its shared_folder_id. */
+export const shareFolder = async (path) => {
+  const r = await dropboxRpc('sharing/share_folder', { path, force_async: false });
+  if (!r.error) {
+    if (r.shared_folder_id) return String(r.shared_folder_id);
+    if (r['.tag'] === 'complete' && r.shared_folder_id) return String(r.shared_folder_id);
+  }
+  const already = r.error?.bad_path?.already_shared?.shared_folder_id;
+  if (already) return String(already);
+  const meta = await dropboxRpc('files/get_metadata', { path });
+  const id = meta.sharing_info?.shared_folder_id;
+  if (id) return String(id);
+  throw new DropboxProblem(`Dropbox could not share the folder (${r.error_summary || 'unknown'}).`, { code: 'share' });
+};
+
+/** [email] gets editor access to the shared folder (Dropbox sends them the invite) → true. */
+export const addFolderMember = async (sharedFolderId, email) => {
+  const r = await dropboxRpc('sharing/add_folder_member', { shared_folder_id: sharedFolderId, members: [{ member: { '.tag': 'email', email }, access_level: { '.tag': 'editor' } }], quiet: false });
+  if (r.error && !/already|member/.test(String(r.error_summary ?? ''))) throw new DropboxProblem(`Dropbox could not add ${email} to the folder (${r.error_summary}).`, { code: 'member' });
+  return true;
+};
+
+/** [email] leaves the shared folder (their copy stops syncing; the company keeps every file) → true (also when they were not in it). */
+export const removeFolderMember = async (sharedFolderId, email) => {
+  const r = await dropboxRpc('sharing/remove_folder_member', { shared_folder_id: sharedFolderId, member: { '.tag': 'email', email }, leave_a_copy: false });
+  return !r.error || /not_a_member|member_error|no_such/.test(String(r.error_summary ?? ''));
+};
+
+/** The company Dropbox's space → { usedBytes, allocatedBytes } (allocatedBytes 0 = Dropbox did not say). */
+export const spaceUsage = async () => {
+  const r = await dropboxRpc('users/get_space_usage', null);
+  if (r.error) throw new DropboxProblem(`Dropbox did not say how much space is used (${r.error_summary}).`, { code: 'space' });
+  return { usedBytes: Number(r.used) || 0, allocatedBytes: Number(r.allocation?.allocated ?? r.allocation?.allocated_space) || 0 };
 };

@@ -96,18 +96,20 @@ await check('setup: a vendor and two shoots (one with a vendor amount, one with 
   S.free = (await pf('POST', '/shoots', staff, { title: 'Phone reels', shootDate: addDays(today, 2) })).body.id;
 });
 
-await check('a shoot with no cost goes into production freely', async () => {
-  const r = await pf('PUT', `/shoots/${S.free}`, staff, { status: 'in_production' });
+await check('a shoot with no cost goes into production freely (a manager moves the status — audit Q4 default)', async () => {
+  const refused = await pf('PUT', `/shoots/${S.free}`, staff, { status: 'in_production' });
+  assert.equal(refused.status, 403, 'a member does not move a shoot\'s status by hand');
+  const r = await pf('PUT', `/shoots/${S.free}`, boss, { status: 'in_production' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.costState, 'none');
 });
 
 await check('a shoot with a cost does not: it must be sent and approved first', async () => {
-  const r = await pf('PUT', `/shoots/${S.shoot}`, staff, { status: 'in_production' });
+  const r = await pf('PUT', `/shoots/${S.shoot}`, boss, { status: 'in_production' });
   assert.equal(r.status, 409);
   assert.match(r.body.message, /\(₹20,000\) has not been sent to the Finance Head/);
   // other changes go through
-  assert.equal((await pf('PUT', `/shoots/${S.shoot}`, staff, { status: 'pre_production' })).status, 200);
+  assert.equal((await pf('PUT', `/shoots/${S.shoot}`, boss, { status: 'pre_production' })).status, 200);
 });
 
 await check('cost lines: refused when wrong, saved when right; the shoot shows the parts and the total', async () => {
@@ -144,7 +146,7 @@ await check('sending: the shoot waits; the Finance Head is told; sending twice i
   assert.equal(told[0].link, '/project-budgets');
   assert.equal((await pf('POST', `/shoots/${S.shoot}/cost/request`, staff, {})).status, 409);
   // still held
-  assert.match((await pf('PUT', `/shoots/${S.shoot}`, staff, { status: 'in_production' })).body.message, /waiting for the Finance Head/);
+  assert.match((await pf('PUT', `/shoots/${S.shoot}`, boss, { status: 'in_production' })).body.message, /waiting for the Finance Head/);
 });
 
 await check('while it waits, a change (a line or a vendor amount) updates what is asked', async () => {
@@ -191,7 +193,7 @@ await check('sent back: the team is told what to change; the shoot is still held
   assert.match(told[0].body, /Travel is too high — share a cab\. Change the cost and send it again/);
   assert.match(told[0].link, /tab=planner&shoot=/);
   assert.equal((await fin('GET', '/pending', fh)).body.items.length, 0, 'out of the queue');
-  assert.match((await pf('PUT', `/shoots/${S.shoot}`, staff, { status: 'in_production' })).body.message, /sent the shoot's cost back — Travel is too high/);
+  assert.match((await pf('PUT', `/shoots/${S.shoot}`, boss, { status: 'in_production' })).body.message, /sent the shoot's cost back — Travel is too high/);
   assert.equal((await fin('POST', `/${S.shoot}/decision`, fh, { decision: 'approve' })).status, 409, 'not waiting any more');
   await pf('PUT', `/shoots/${S.shoot}/cost`, staff, { costLines: [{ category: 'studio', amount: 6000 }, { category: 'food', amount: 1500 }, { category: 'travel', amount: 1000 }] });
   assert.equal((await pf('POST', `/shoots/${S.shoot}/cost/request`, staff, {})).status, 200);
@@ -205,7 +207,7 @@ await check('approved for less than asked: the shoot may go into production; the
   assert.equal(r.body.cost.mayProduce, true);
   const told = (await notes('shoot_cost_decision', staff)).at(-1);
   assert.match(told.body, /₹28,000 approved of the ₹30,500 asked — Keep food within ₹1,000\. The shoot can go into production/);
-  const moved = await pf('PUT', `/shoots/${S.shoot}`, staff, { status: 'in_production' });
+  const moved = await pf('PUT', `/shoots/${S.shoot}`, boss, { status: 'in_production' });
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
 });
 
@@ -222,7 +224,7 @@ await check('after approval: a rise needs a reason; the approved amount stays th
   assert.deepEqual([row.isChange, row.approved, row.asked, row.changeReason, row.inProduction], [true, 28000, 34500, 'The client wants aerial shots', true]);
   assert.match((await notes('shoot_cost_request', fh)).at(-1).title, /Shoot cost change waiting/);
   // moving on between production stages is never held by a waiting change
-  assert.equal((await pf('PUT', `/shoots/${S.shoot}`, staff, { status: 'post_production' })).status, 200);
+  assert.equal((await pf('PUT', `/shoots/${S.shoot}`, boss, { status: 'post_production' })).status, 200);
 });
 
 await check('nobody decides a cost they sent themselves — an administrator can', async () => {
@@ -249,20 +251,21 @@ await check('a cost brought to nothing while waiting withdraws the request; a ca
   await pf('PUT', `/shoots/${s.body.id}/cost`, staff, { costLines: [{ category: 'props', amount: 2000 }] });
   await pf('POST', `/shoots/${s.body.id}/cost/request`, staff, {});
   assert.ok((await fin('GET', '/pending', fh)).body.items.some((i) => i.id === s.body.id));
-  await pf('PUT', `/shoots/${s.body.id}`, staff, { status: 'cancelled' });
+  await pf('PUT', `/shoots/${s.body.id}`, boss, { status: 'cancelled' });
   assert.equal((await fin('GET', '/pending', fh)).body.items.some((i) => i.id === s.body.id), false);
   assert.equal((await fin('POST', `/${s.body.id}/decision`, fh, { decision: 'approve' })).status, 409);
   assert.equal((await pf('PUT', `/shoots/${s.body.id}/cost`, staff, { costLines: [] })).status, 409, 'cancelled: no cost planning');
 });
 
-await check('work logged before approval moves the shoot on (never refused) — and it is flagged', async () => {
+await check('work logged before approval is kept, but moves the shoot no further than Pre-production (audit CP-6)', async () => {
   const s = await pf('POST', '/shoots', staff, { title: 'Logged early', shootDate: addDays(today, 1), vendors: [{ vendorId: S.vendor, service: 'Stills', amount: 5000 }] });
   const member = await MarketingTeamMember.create({ name: 'Preethi', shortName: 'PR', email: 'p-log@e2e.test' });
   await MarketingActivity.create({ memberId: member._id, entryDate: today, workedOn: 'Shot the stills', shootId: s.body.id, shootStage: 'production', status: 'completed', loggedAt: new Date() });
   await syncShootFromLogs(s.body.id);
   const d = await shootOf(s.body.id);
-  assert.equal(d.status, 'in_production');
-  assert.equal(d.cost.unapprovedProduction, true);
+  assert.equal(d.status, 'pre_production');
+  assert.equal(d.cost.unapprovedProduction, false);
+  assert.ok(d.milestones.find((m) => m.key === 'production')?.doneAt, 'the logged milestone still counts');
   // the planner rows say where the cost stands
   const list = await pf('GET', `/shoots?from=${addDays(today, -5)}&to=${addDays(today, 20)}&limit=50`, staff);
   const row = list.body.items.find((i) => i.id === s.body.id);

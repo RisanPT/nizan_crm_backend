@@ -149,7 +149,7 @@ test('the period adds every work up, counts the flags, and keeps costs that belo
   assert.equal(s.marginPct, 43, '12271.43 of 28571.43 = 42.95%');
   assert.deepEqual(s.unallocated, { artist: 250, fleet: 100, total: 350 });
   assert.equal(s.profitAfterUnallocated, 11921.43);
-  assert.deepEqual(s.count, { works: 3, loss: 1, thin: 0, noCosts: 1, pendingCosts: 1 });
+  assert.deepEqual(s.count, { works: 3, loss: 1, thin: 0, noCosts: 1, pendingCosts: 1, marketing: 0 });
 });
 
 test('an empty period is all zeros, with no margin', () => {

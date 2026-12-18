@@ -130,10 +130,18 @@ export const cleanTaskInput = (body = {}, existing = null) => {
   let progress = Number(pick('progress', 0));
   if (!Number.isFinite(progress) || progress < 0 || progress > 100) return fail('Progress must be 0 to 100.', 'progress');
   progress = Math.round(progress);
-  // keep progress and status telling the same story
+  // keep progress and status telling the same story: completed is 100%, 100% is completed, progress starts a task. Where a status is
+  // SENT on its own (the menus send only that), it wins over the progress stored with the task — it used to be undone by it: a done
+  // task reopened snapped back to completed from its 100%, and "not started" stayed in progress from its 40%.
+  const statusSent = body.status !== undefined && body.status !== null && body.status !== '';
+  const progressSent = body.progress !== undefined && body.progress !== null && body.progress !== '';
+  const reopening = statusSent && existing?.status === 'completed' && status !== 'completed';
   if (status === 'completed') progress = 100;
-  else if (progress === 100) status = 'completed';
-  else if (status === 'not_started' && progress > 0) status = 'in_progress';
+  else if (status === 'not_started' && statusSent && !progressSent) progress = 0;
+  else if (progress === 100) {
+    if (reopening) progress = 90;
+    else status = 'completed';
+  } else if (status === 'not_started' && progress > 0) status = 'in_progress';
   const attachments = cleanAttachments(body.attachments !== undefined ? body.attachments : existing?.attachments ?? []);
   if (!attachments.ok) return attachments;
   return {

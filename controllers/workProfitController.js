@@ -8,7 +8,7 @@ import { LEADERSHIP_ROLES } from '../utils/leadership.js';
 const ACCOUNTS_ROLES = new Set(['accounts', 'finance_head', 'admin', ...LEADERSHIP_ROLES]); // + leadership: read-only, enforced in middleware/ceoGuard.js
 const EXPORT_CAP = 2000;
 const MAX_DAYS = 366;
-const FLAGS = ['loss', 'thin', 'no_costs', 'pending_costs'];
+const FLAGS = ['loss', 'thin', 'no_costs', 'pending_costs', 'marketing']; // marketing = a no-income work (utils/workType.js)
 
 const bad = (message, status = 400) => Object.assign(new Error(message), { status });
 
@@ -22,7 +22,7 @@ const thisMonth = () => {
 
 // @desc   Work profit: for the works that happened in a period, what each earned and what it cost.
 //         ?from= &to= (IST days; default this month, at most a year) &search= (client / booking no. / artist)
-//         ?flag=loss|thin|no_costs|pending_costs &sort=date_desc|date_asc|profit_asc|profit_desc|margin_asc|margin_desc
+//         ?flag=loss|thin|no_costs|pending_costs|marketing &sort=date_desc|date_asc|profit_asc|profit_desc|margin_asc|margin_desc
 //         ?page= &limit= (a page of works) or ?export=1 (every work; capped)
 // @route  GET /api/work-profit
 // @access Private — Accounts / finance head / admin
@@ -41,7 +41,7 @@ export const getWorkProfit = async (req, res) => {
     if (from > to) throw bad('The "from" day is after the "to" day.');
     if (addDays(from, MAX_DAYS) < to) throw bad('Choose a period of a year or less.');
     const flag = String(req.query.flag ?? '');
-    if (flag && !FLAGS.includes(flag)) throw bad('flag must be loss, thin, no_costs or pending_costs');
+    if (flag && !FLAGS.includes(flag)) throw bad('flag must be loss, thin, no_costs, pending_costs or marketing');
     const sort = req.query.sort ? String(req.query.sort) : 'date_desc';
     if (!SORTS.includes(sort)) throw bad(`sort must be one of ${SORTS.join(', ')}`);
 

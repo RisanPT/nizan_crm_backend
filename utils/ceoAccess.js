@@ -172,6 +172,7 @@ export const LEADERSHIP_READ_OK_MOUNTS = [
   '/api/pincodes', '/api/project-docs', '/api/projects', '/api/recruitment', '/api/reel-reviews', '/api/regions', '/api/regularizations',
   '/api/reimbursements', '/api/reports', '/api/reviews', '/api/sales-reports', '/api/sales-returns', '/api/sales-targets',
   '/api/shifts', '/api/shoot-costs', '/api/slots', '/api/states', '/api/strategic-vision', '/api/stylist-clients', '/api/subscriptions',
+  '/api/talent', // the public talent pages (a release to sign, "see it first", a bride's finals) — token links, no login
   '/api/tax-filings', '/api/tickets', '/api/time-blocks', '/api/timebox', '/api/timesheets', '/api/travel',
   '/api/trial-packages', '/api/trials', '/api/upload', '/api/vehicles',
   // Team N website: the public enquiry form and the CMS (read-only for leadership; the guard refuses CMS writes).

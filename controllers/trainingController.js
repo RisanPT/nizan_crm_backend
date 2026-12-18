@@ -6,7 +6,7 @@ import TrainingAssignment from '../models/TrainingAssignment.js';
 import LearningPath from '../models/LearningPath.js';
 import PortfolioItem from '../models/PortfolioItem.js';
 import { notifyTrainingsAssigned, notifyTrainingSubmitted } from '../services/trainingNotify.js';
-import { isOwnSession } from '../utils/myTraining.js';
+import { isOwnSession, isOwnTraining, photosLocked, rowForTrainer, TRAINING_CHANGED } from '../utils/myTraining.js';
 import { scopeFilter, canManageEmployee, isHrWide } from '../utils/hrDeptScope.js';
 import { uploadLmsImage, uploadLmsPresentation, destroyLmsFile, isOurLmsUrl, fetchLmsFile } from '../utils/lmsMedia.js';
 import { getMediaLink } from './marketingMediaController.js';
@@ -138,6 +138,7 @@ const getModuleVideo = asyncHandler(async (req, res) => {
 // ── Training assignments ────────────────────────────────────────────────────
 
 const NEXT = { assigned: 'in_training', in_training: 'submitted', submitted: 'approved' };
+const TRAINER_NOT_TRAINEE = 'The trainer can’t also be one of the trainees — choose another trainer';
 
 /// May assign / manage trainings of this employee: the Artist Head (anyone),
 /// HR, or a department head for their own staff.
@@ -149,11 +150,32 @@ const mayRun = async (req, row) => {
   if (myEmp(req) && String(row.trainerId) === myEmp(req)) return true;
   return mayTrain(req, row.traineeId);
 };
-/// Approve a submitted training, or send one back: HR / a head over the trainee (the Artist Head) — never the trainer of this session
-/// (2026-12-08: she runs it from My Training; a fellow artist is not its quality check).
+/// Approve a submitted training, or send one back: HR / a head over the trainee / the Artist Head — never the trainer of this session
+/// (2026-12-08: she runs it from My Training; a fellow artist is not its quality check), never its trainee (2026-12-17: not even HR or a
+/// head approves her own training). 2026-12-17: the Artist Head approves any — an artist flagged as head too, as mayTrain lets her run it.
 const mayApprove = async (req, row) => {
-  if (isOwnSession(row, myEmp(req))) return false;
-  return canManage(req.user) && (await canManageEmployee(req, row.traineeId, HR_KEYS));
+  if (isOwnSession(row, myEmp(req)) || isOwnTraining(row, myEmp(req))) return false;
+  return isArtistHead(req.user) || (canManage(req.user) && (await canManageEmployee(req, row.traineeId, HR_KEYS)));
+};
+/// Why [mayApprove] said no — [does]: 'approves' / 'sends back'.
+const notYours = (req, row, does) =>
+  isOwnTraining(row, myEmp(req))
+    ? `HR or the Artist Head ${does} your training — not you`
+    : does === 'approves'
+      ? 'HR or the Artist Head approves a training — never the trainer of that session'
+      : 'HR or the Artist Head sends a training back — never its trainer';
+/// [row] as the caller gets it: whole — unless she is only its trainer (not its trainee, not HR / a head over the trainee); then without
+/// the rejected work it answers, and its note without whose work that was (2026-12-17: a fellow artist is not told).
+const viewFor = async (req, row) => {
+  const me = myEmp(req);
+  if (!isOwnSession(row, me) || isOwnTraining(row, me) || (await mayTrain(req, row.traineeId))) return row;
+  return rowForTrainer(row);
+};
+/// The step the caller saw ({ from } in the body; an old app sends none) is not where the training is now → 409 (2026-12-17).
+const assertFrom = (req, res, row) => {
+  const from = req.body?.from;
+  if (from == null || from === '') return;
+  if (String(from) !== row.status) { res.status(409); throw new Error(TRAINING_CHANGED); }
 };
 const rowOr404 = async (req, res) => {
   if (!idOk(req.params.id)) { res.status(404); throw new Error('Training not found'); }
@@ -176,7 +198,7 @@ const getTrainings = asyncHandler(async (req, res) => {
     return res.json([]);
   }
   const rows = await TrainingAssignment.find(filter).sort({ date: -1, time: -1 }).limit(1000).lean();
-  res.json(rows);
+  res.json(await Promise.all(rows.map((r) => viewFor(req, r))));
 });
 
 // POST /lms/training { courseId, trainerId, traineeIds: [], date, time, notes?, portfolioItemId? (the rejected work it answers) }
@@ -187,6 +209,8 @@ const createTrainings = asyncHandler(async (req, res) => {
   if (!idOk(b.courseId) || !idOk(b.trainerId)) { res.status(400); throw new Error('Choose a course and a trainer'); }
   if (!traineeIds.length) { res.status(400); throw new Error('Choose at least one trainee'); }
   if (traineeIds.length > 200) { res.status(400); throw new Error('At most 200 trainees at a time'); }
+  // 2026-12-17: she would run — and send for approval — her own training
+  if (traineeIds.includes(String(b.trainerId))) { res.status(400); throw new Error(TRAINER_NOT_TRAINEE); }
   const date = b.date ? new Date(b.date) : null;
   if (!date || Number.isNaN(date.getTime())) { res.status(400); throw new Error('Choose a date'); }
   const time = /^\d{1,2}:\d{2}$/.test(String(b.time || '')) ? String(b.time) : '';
@@ -230,45 +254,59 @@ const createTrainings = asyncHandler(async (req, res) => {
   res.status(201).json({ message: `Training assigned to ${rows.length} trainee${rows.length === 1 ? '' : 's'}`, rows });
 });
 
-// POST /lms/training/:id/advance — next step; Submitted needs at least one result photo.
+// POST /lms/training/:id/advance { from? } — next step; Submitted needs at least one result photo.
+// 2026-12-17: [from] is the step the caller saw. A stale button (a Start on a training already submitted) or a double tap used to move
+// it on regardless — approved without anyone seeing the photos, or a step skipped. Now it is 409 when the training is not at [from], and
+// the step is written only if it is still where it was read (an old app, sending no [from], gets that guard too).
 const advanceTraining = asyncHandler(async (req, res) => {
   const row = await rowOr404(req, res);
   if (!(await mayRun(req, row))) { res.status(403); throw new Error('Only the trainer or HR can update this training'); }
+  assertFrom(req, res, row);
   const next = NEXT[row.status];
   if (!next) { res.status(400); throw new Error('This training is already approved'); }
   if (next === 'submitted' && !(row.photos || []).length) {
     res.status(400); throw new Error('Upload at least one result photo first');
   }
   if (next === 'approved' && !(await mayApprove(req, row))) {
-    res.status(403); throw new Error('HR or the Artist Head approves a training — never the trainer of that session');
+    res.status(403); throw new Error(notYours(req, row, 'approves'));
   }
-  row.status = next;
+  const set = { status: next };
   if (next === 'approved') {
-    row.approvedByName = String(req.user?.name || '');
-    row.approvedAt = new Date();
+    set.approvedByName = String(req.user?.name || '');
+    set.approvedAt = new Date();
   }
-  await row.save();
-  if (next === 'submitted') await notifyTrainingSubmitted(row, { actor: req.user }); // HR: one to approve
-  res.json(row);
+  const done = await TrainingAssignment.findOneAndUpdate(
+    { _id: row._id, status: row.status, ...(next === 'submitted' ? { 'photos.0': { $exists: true } } : {}) },
+    { $set: set },
+    { new: true },
+  );
+  if (!done) { res.status(409); throw new Error(TRAINING_CHANGED); }
+  if (next === 'submitted') await notifyTrainingSubmitted(done, { actor: req.user }); // HR: one to approve
+  res.json(await viewFor(req, done));
 });
 
-// POST /lms/training/:id/reopen — back to In training (e.g. the practical needs redoing).
+// POST /lms/training/:id/reopen { from? } — back to In training (e.g. the practical needs redoing). [from] as for advance (2026-12-17).
 const reopenTraining = asyncHandler(async (req, res) => {
   const row = await rowOr404(req, res);
-  if (!(await mayApprove(req, row))) { res.status(403); throw new Error('HR or the Artist Head sends a training back — never its trainer'); }
+  if (!(await mayApprove(req, row))) { res.status(403); throw new Error(notYours(req, row, 'sends back')); }
+  assertFrom(req, res, row);
   if (!['submitted', 'approved'].includes(row.status)) { res.status(400); throw new Error('Only a submitted or approved training can be reopened'); }
-  row.status = 'in_training';
-  row.approvedByName = '';
-  row.approvedAt = null;
-  await row.save();
-  res.json(row);
+  const done = await TrainingAssignment.findOneAndUpdate(
+    { _id: row._id, status: row.status },
+    { $set: { status: 'in_training', approvedByName: '', approvedAt: null } },
+    { new: true },
+  );
+  if (!done) { res.status(409); throw new Error(TRAINING_CHANGED); }
+  res.json(await viewFor(req, done));
 });
 
-// POST /lms/training/:id/photos (image) — a practical result photo.
+// POST /lms/training/:id/photos (image) — a practical result photo. Only while In training (2026-12-17: once it is sent for approval
+// the photos are what HR / the Artist Head approves — they can't change under them; send it back to redo).
 const addTrainingPhoto = asyncHandler(async (req, res) => {
   const row = await rowOr404(req, res);
   if (!(await mayRun(req, row))) { res.status(403); throw new Error('Only the trainer or HR can add result photos'); }
-  if (row.status === 'approved') { res.status(400); throw new Error('This training is approved — reopen it to change the photos'); }
+  const locked = photosLocked(row.status);
+  if (locked) { res.status(409); throw new Error(locked); }
   if ((row.photos || []).length >= 20) { res.status(400); throw new Error('At most 20 photos per training'); }
   let url;
   try {
@@ -277,23 +315,35 @@ const addTrainingPhoto = asyncHandler(async (req, res) => {
     console.warn('[LMS] result photo upload failed:', err?.message || err);
     res.status(502); throw new Error('The photo could not be uploaded. Please try again.');
   }
-  row.photos.push({ url, uploadedAt: new Date(), byName: String(req.user?.name || '') });
-  await row.save();
-  res.json(row);
+  // still In training (it may have been submitted while the photo went up), still room
+  const done = await TrainingAssignment.findOneAndUpdate(
+    { _id: row._id, status: 'in_training', 'photos.19': { $exists: false } },
+    { $push: { photos: { url, uploadedAt: new Date(), byName: String(req.user?.name || '') } } },
+    { new: true },
+  );
+  if (!done) {
+    await destroyLmsFile(url);
+    res.status(409); throw new Error(TRAINING_CHANGED);
+  }
+  res.json(await viewFor(req, done));
 });
 
-// DELETE /lms/training/:id/photos { url }
+// DELETE /lms/training/:id/photos { url } — only while In training (2026-12-17).
 const removeTrainingPhoto = asyncHandler(async (req, res) => {
   const row = await rowOr404(req, res);
   if (!(await mayRun(req, row))) { res.status(403); throw new Error('Only the trainer or HR can remove result photos'); }
-  if (row.status === 'approved') { res.status(400); throw new Error('This training is approved — reopen it to change the photos'); }
+  const locked = photosLocked(row.status);
+  if (locked) { res.status(409); throw new Error(locked); }
   const url = String(req.body?.url || req.query?.url || '');
-  const before = row.photos.length;
-  row.photos = row.photos.filter((p) => p.url !== url);
-  if (row.photos.length === before) { res.status(404); throw new Error('Photo not found'); }
-  await row.save();
+  if (!(row.photos || []).some((p) => p.url === url)) { res.status(404); throw new Error('Photo not found'); }
+  const done = await TrainingAssignment.findOneAndUpdate(
+    { _id: row._id, status: 'in_training', 'photos.url': url },
+    { $pull: { photos: { url } } },
+    { new: true },
+  );
+  if (!done) { res.status(409); throw new Error(TRAINING_CHANGED); }
   await destroyLmsFile(url);
-  res.json(row);
+  res.json(await viewFor(req, done));
 });
 
 // DELETE /lms/training/:id
@@ -351,6 +401,7 @@ const assignPath = asyncHandler(async (req, res) => {
   const b = req.body || {};
   const traineeIds = [...new Set((Array.isArray(b.traineeIds) ? b.traineeIds : []).map(String))].filter(idOk);
   if (!traineeIds.length || !idOk(b.trainerId)) { res.status(400); throw new Error('Choose a trainer and at least one trainee'); }
+  if (traineeIds.includes(String(b.trainerId))) { res.status(400); throw new Error(TRAINER_NOT_TRAINEE); } // as for one course (2026-12-17)
   const start = b.date ? new Date(b.date) : null;
   if (!start || Number.isNaN(start.getTime())) { res.status(400); throw new Error('Choose a start date'); }
   const time = /^\d{1,2}:\d{2}$/.test(String(b.time || '')) ? String(b.time) : '';

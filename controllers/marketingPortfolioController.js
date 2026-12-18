@@ -23,6 +23,19 @@ import { shootFromLogs, syncShootFromLogs } from '../services/marketingShootSync
 import { creditQuietly } from '../services/postCredit.js';
 import { celebrityChip, checkShootPeople, contactsForSetup, peopleOfShoots, vendorLine } from './marketingContactsController.js';
 import { costState, costView, productionHold, shootCostTotal, syncPendingAsk } from '../utils/shootCost.js';
+import { closeOpenEdits, dropShootEdits, syncShootEdits } from '../services/shootEdits.js';
+import { prepareShootFolder } from '../services/shootDropbox.js';
+import { maySeeTalentPrivate, noticeRateShoot, refreshShootRights, syncTalent } from '../services/talent.js';
+import { afterShootDeleted, afterShootSaved, checkShootEdit, followLinkedWorks } from '../services/shootWork.js';
+import { bookingLeads, isShootWork, makeupTimes, SHOOT_WORK_TYPES } from '../utils/shootWork.js';
+import { checkMakeup, syncShootMakeup } from '../services/shootMakeup.js';
+import ServicePackage from '../models/Package.js';
+import District from '../models/District.js';
+import { workProfitFor } from '../services/workProfit.js';
+import { costFigures, editorStats, resultsOf } from '../utils/shootPosting.js';
+import { dropboxEnabled } from '../services/dropbox.js';
+import ShootEdit from '../models/ShootEdit.js';
+import { editsSummary } from '../utils/shootEdits.js';
 
 // The Creative Portfolio — Shoot Planner, Production Calendar, Shoot Reports (the Gallery reads the shared asset library in the Socials
 // controller). Routes: routes/marketingPortfolioRoutes.js, /api/marketing/portfolio. Every number is defined in
@@ -61,14 +74,57 @@ const POST_FIELDS = 'shootId assetId title platform contentType status brand sch
 const ASSET_FIELDS = 'shootId kind media stage tags isFinal sizeMb durationSec approvedAt createdAt title url thumbUrl';
 
 const DEAD_BOOKING = new Set(['cancelled', 'canceled', 'rejected', 'lost', 'postponed']);
-const BOOKING_FIELDS = 'bookingNumber customerName service status selectedDates bookingDate serviceStart district contentCreationRequired';
+const BOOKING_FIELDS = 'bookingNumber customerName service status selectedDates bookingDate serviceStart district contentCreationRequired workType valueGiven shootId';
 /** A work (CRM booking) as the shoot screens name it — never the client's phone or address. */
-const bookingBrief = (b) => (b ? { id: idOf(b), bookingNumber: b.bookingNumber ?? '', customerName: b.customerName ?? '', service: b.service ?? '', status: b.status ?? '', eventDate: P.bookingDays(b)[0] ?? null, eventDates: P.bookingDays(b), district: b.district ?? '', contentRequired: !!b.contentCreationRequired } : null);
+const bookingBrief = (b) =>
+  b
+    ? {
+        id: idOf(b),
+        bookingNumber: b.bookingNumber ?? '',
+        customerName: b.customerName ?? '',
+        service: b.service ?? '',
+        status: b.status ?? '',
+        eventDate: P.bookingDays(b)[0] ?? null,
+        eventDates: P.bookingDays(b),
+        district: b.district ?? '',
+        contentRequired: !!b.contentCreationRequired,
+        // an influencer collaboration the plan follows (services/shootWork.js): its day, time and place are the work's — the plan's are
+        // locked. A Marketing shoot's makeup booking is the other way round: the shoot leads it (services/shootMakeup.js)
+        workType: b.workType ?? 'client',
+        followsWork: bookingLeads(b),
+      }
+    : null;
+
+/** A shoot's Makeup part as the shoot screens show it — the packages and district named. */
+const makeupView = async (s) => {
+  const m = s.makeup ?? {};
+  const ids = (m.packageIds ?? []).map(idOf);
+  const [packs, district] = await Promise.all([
+    ids.length ? ServicePackage.find({ _id: { $in: ids } }).select('name').lean() : [],
+    m.districtId ? District.findById(m.districtId).select('name').lean() : null,
+  ]);
+  const name = new Map(packs.map((p) => [idOf(p), p.name]));
+  const t = makeupTimes(s);
+  return {
+    needed: !!m.needed,
+    packageIds: ids,
+    packages: ids.map((id) => ({ id, name: name.get(id) ?? '' })),
+    districtId: m.districtId ? idOf(m.districtId) : null,
+    districtName: district?.name ?? '',
+    pincode: m.pincode ?? '',
+    startTime: m.startTime ?? '',
+    endTime: m.endTime ?? '',
+    // the times the booking gets (its own, else the shoot's start; two hours when no end is given)
+    bookedStart: t.start,
+    bookedEnd: t.end,
+  };
+};
 
 const summary = (s, assets = []) => {
   const r = P.reportRow(s, assets);
   return {
     id: idOf(s),
+    code: s.code ?? '',
     title: s.title,
     brand: s.brand ?? 'main',
     category: s.category ?? '',
@@ -90,6 +146,8 @@ const summary = (s, assets = []) => {
     rescheduleCount: s.rescheduleCount ?? 0,
     delayed: P.isDelayed(s, toDateStr()),
     bookingId: s.bookingId ? idOf(s.bookingId) : null,
+    // Makeup booked from the shoot (services/shootMakeup.js)
+    makeupNeeded: !!s.makeup?.needed,
     // a celebrity shoot names one or more celebrities (Portfolio Management → Celebrities); names are added where the list is read
     celebrity: (s.celebrityIds ?? []).length > 0,
     vendorCount: (s.vendors ?? []).length,
@@ -150,8 +208,22 @@ export const listShoots = asyncHandler(async (req, res) => {
   res.json({ from: range.from, to: range.to, brand: range.brand, counts, total, page, pageSize, items: paged.map((s) => withCelebrities(summary(s, byShoot.get(idOf(s)) ?? []), s, people)) });
 });
 
+/**
+ * A marketing-shoot work's own cost and value (Work Profit — services/workProfit.js): what its artists, travel, vehicle and freelancers
+ * cost, and the package value given. Counted there, once — the plan's cost lines are its own spend. → null for any other work.
+ */
+const workCostOf = async (booking) => {
+  if (!booking || !isShootWork(booking)) return null;
+  const day = P.bookingDays(booking)[0];
+  const rows = day ? (await workProfitFor({ from: day, to: day, only: 'non_paying' })).works : [];
+  const row = rows.find((w) => idOf(w.booking) === idOf(booking))?.row ?? null;
+  return { bookingId: idOf(booking), bookingNumber: booking.bookingNumber ?? '', cost: Math.round(Number(row?.costs?.total) || 0), valueGiven: Math.round(Number(booking.valueGiven) || 0) };
+};
+
 export const getShoot = asyncHandler(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) bad(res, 'That shoot was not found.', 404);
+  // a plan of a marketing shoot booked as a work reads its work again first (artists given on the allocation screens, a moved day)
+  await followLinkedWorks({ ids: [new mongoose.Types.ObjectId(String(req.params.id))], user: req.user });
   const s = await MarketingShoot.findById(req.params.id).lean();
   if (!s) bad(res, 'That shoot was not found.', 404);
   // frames saved before frames had keys get one now (a frame is ticked by its key) — once, only if nobody changed them meanwhile
@@ -169,6 +241,7 @@ export const getShoot = asyncHandler(async (req, res) => {
     s.bookingId ? WorkFootage.find({ bookingId: s.bookingId }).sort({ day: 1 }).lean() : [],
     peopleOfShoots([s]),
   ]);
+  const editRows = await ShootEdit.find({ shootId: s._id }).select('status dueDate versions').lean();
   const vendors = (s.vendors ?? []).map((line) => vendorLine(line, people.vendors.get(idOf(line.vendorId))));
   const outputs = P.mergeOutputs(assets, posts);
   // the work logged against the shoot: a member sees only their own entries
@@ -180,10 +253,10 @@ export const getShoot = asyncHandler(async (req, res) => {
     ...withCelebrities(summary(s, outputs), s, people),
     vendors,
     vendorTotal: vendors.reduce((t, v) => t + (v.amount ?? 0), 0),
-    cost: costView(s),
+    cost: costView(s, { hideTalent: !maySeeTalentPrivate(req.user, canManageCreative) }),
     pillar: s.pillar ?? '',
     brief: s.brief ?? {},
-    crew: (s.crew ?? []).map((c) => ({ memberId: c.memberId ? idOf(c.memberId) : null, employeeId: c.employeeId ? idOf(c.employeeId) : null, name: c.name, role: c.role })),
+    crew: (s.crew ?? []).map((c) => ({ memberId: c.memberId ? idOf(c.memberId) : null, employeeId: c.employeeId ? idOf(c.employeeId) : null, name: c.name, role: c.role, fromWork: !!c.fromWork })),
     references: refsView(s.references),
     cameraRefs: refsView(s.cameraRefs),
     logistics: logisticsView(s.logistics),
@@ -191,6 +264,10 @@ export const getShoot = asyncHandler(async (req, res) => {
     documents: documentsView(s.documents),
     shotProgress: shotProgress(s.storyboard),
     booking: bookingBrief(booking),
+    // the shoot's Makeup part: what it books (services/shootMakeup.js) — its booking is `booking` above
+    makeup: await makeupView(s),
+    // the marketing-shoot work's own cost (artists, travel, vehicle — Work Profit) and the value given: counted once, there
+    work: await workCostOf(booking),
     milestones: P.MILESTONES.map((m) => ({ key: m.key, label: m.label, date: done.get(m.key)?.date ?? null, doneAt: done.get(m.key)?.doneAt ?? null })),
     currentMilestone: P.currentMilestone(s),
     assets: assets.map(assetBrief),
@@ -200,6 +277,24 @@ export const getShoot = asyncHandler(async (req, res) => {
     takeaways: P.takeaways(s, outputs),
     activity: logs.map((l) => ({ id: idOf(l), member: nameOf.get(idOf(l.memberId)) ?? '', workedOn: l.workedOn, stage: l.shootStage ?? '', status: l.status, day: l.entryDate })),
     activityScope: logView.scope,
+    code: s.code ?? '',
+    // its folder in the company Dropbox (services/shootDropbox.js) — the path only for those who manage
+    dropbox: {
+      enabled: dropboxEnabled(),
+      ready: !!s.dropbox?.path,
+      path: canManageCreative(req.user) ? s.dropbox?.path ?? '' : '',
+      rawRequestUrl: s.dropbox?.rawRequestUrl ?? '',
+      rawFiles: s.dropbox?.rawFiles ?? 0,
+      rawSize: sizeLabel(s.dropbox?.rawBytes ?? 0),
+      rawAt: s.dropbox?.rawAt ?? null,
+      unsorted: (s.dropbox?.unsorted ?? []).map((u) => ({ path: u.path, name: u.name, size: sizeLabel(u.size ?? 0), at: u.at })),
+      checkedAt: s.dropbox?.checkedAt ?? null,
+      problem: s.dropbox?.problem ?? '',
+      editorsWithAccess: (s.dropbox?.members ?? []).filter((m) => !m.removedAt).length,
+    },
+    autoLog: (s.autoLog ?? []).slice(-8).reverse().map((l) => ({ at: l.at, text: l.text })),
+    // the shoot's edit jobs in numbers (the Edits tab reads them: GET /shoots/:id/edits)
+    edits: editsSummary(editRows, toDateStr()),
     footage: footage.map((f) => ({ id: idOf(f), day: f.day, folderName: f.folderName, state: footageState(f), size: sizeLabel(f.totalBytes), editorName: f.editorName ?? '', links: (f.links ?? []).map((l) => ({ url: l.url, label: l.label ?? '', kind: l.kind, addedByName: l.addedByName ?? '', summary: l.summary ?? '' })) })),
   });
 });
@@ -238,7 +333,22 @@ export const createShoot = asyncHandler(async (req, res) => {
   const v = cleanShootInput(req.body);
   if (!v.ok) bad(res, v.message);
   const { milestoneDates, ...fields } = v.value;
+  // a new plan starts at Planned or Pre-production; only a manager records one already further on (audit CP-7) — and never into
+  // production while its cost waits for the Finance Head
+  if (fields.status && !['planned', 'pre_production'].includes(fields.status)) {
+    if (!canManageCreative(req.user)) bad(res, 'A new shoot starts as Planned or Pre-production — a Marketing Manager or the Creative Director can move it on.', 403);
+    const hold = productionHold({ ...fields, status: 'planned' }, fields.status);
+    if (hold) bad(res, hold.message, 409);
+  }
   await checkBooking(res, fields.bookingId);
+  if (fields.bookingId) {
+    const taken = await checkShootEdit({ _id: null, bookingId: null }, fields);
+    if (taken) bad(res, taken, 409);
+  }
+  // Makeup: the shoot books its own makeup artists (services/shootMakeup.js) — unless it covers another work, which is its makeup
+  const makeup = await checkMakeup(req.body?.makeup, { bookingId: fields.bookingId ?? null });
+  if (!makeup.ok) bad(res, makeup.message);
+  if (makeup.value) fields.makeup = makeup.value;
   const people = await checkShootPeople(req.body);
   if (!people.ok) bad(res, people.message);
   Object.assign(fields, people.value);
@@ -250,9 +360,21 @@ export const createShoot = asyncHandler(async (req, res) => {
     crew: await cleanCrew(fields.crew ?? []),
     // the brief is done the moment the plan exists; the rest move when work is logged
     milestones: MILESTONE_KEYS.map((key) => ({ key, date: dates[key] ?? null, doneAt: key === 'brief' ? now : null })),
+    // planned from now on → its outputs are run as edit jobs (older shoots only when a manager asks — audit CP-1)
+    editsManaged: true,
     createdBy: req.user._id,
   });
-  res.status(201).json(summary(shoot.toObject()));
+  // who is in it (the bride of its booking, the celebrities picked) as Talent lines; its number (SH-0042) and, with Dropbox on, its
+  // folder + raw upload page; then its planned outputs become edit jobs
+  await syncTalent(shoot._id);
+  await refreshShootRights(shoot._id); // its people changed in the form: its outputs read their rights again (audit TL-7)
+  await prepareShootFolder(shoot.toObject());
+  await syncShootEdits(await MarketingShoot.findById(shoot._id).lean(), req.user);
+  // linked to an influencer collaboration: the work points back, and its day, time, place and artists are copied on
+  if (shoot.bookingId) await afterShootSaved(shoot._id, { user: req.user });
+  // Makeup needed → its makeup booking is made, for the Artist Head to staff
+  await syncShootMakeup(shoot._id, { user: req.user });
+  res.status(201).json(summary((await MarketingShoot.findById(shoot._id).lean()) ?? shoot.toObject()));
 });
 
 export const updateShoot = asyncHandler(async (req, res) => {
@@ -262,16 +384,39 @@ export const updateShoot = asyncHandler(async (req, res) => {
   const v = cleanShootInput(req.body, shoot);
   if (!v.ok) bad(res, v.message);
   const { milestoneDates, crew, ...fields } = v.value;
+  // its own makeup booking (services/shootMakeup.js) is linked and let go only by its Makeup part — never by the "covers work" field
+  if (fields.bookingId !== undefined && shoot.bookingId && String(fields.bookingId ?? '') !== String(shoot.bookingId)) {
+    const own = await Booking.findById(shoot.bookingId).select('workType status').lean();
+    if (own && own.workType === 'marketing_shoot' && !['cancelled', 'canceled', 'rejected', 'lost'].includes(String(own.status ?? '').toLowerCase())) delete fields.bookingId;
+  }
   await checkBooking(res, fields.bookingId);
+  // a plan of a marketing shoot booked as a work keeps the work's day, time and place; a work with its own plan is not picked twice
+  const locked = await checkShootEdit(shoot.toObject(), fields);
+  if (locked) bad(res, locked, 409);
+  // Makeup (services/shootMakeup.js): checked against the work the shoot will cover after this edit
+  const makeup = await checkMakeup(req.body?.makeup, { bookingId: fields.bookingId !== undefined ? fields.bookingId : shoot.bookingId });
+  if (!makeup.ok) bad(res, makeup.message);
+  if (makeup.value) fields.makeup = makeup.value;
+  else if (shoot.makeup?.needed && fields.bookingId && String(fields.bookingId) !== String(shoot.bookingId ?? '')) {
+    const w = await Booking.findById(fields.bookingId).select('bookingNumber workType').lean();
+    if (w && w.workType !== 'marketing_shoot') bad(res, `This shoot books its own makeup — turn Makeup off before it covers work ${w.bookingNumber || ''}.`.replace(' .', '.'));
+  }
   const people = await checkShootPeople(req.body, shoot.toObject());
   if (!people.ok) bad(res, people.message);
   Object.assign(fields, people.value);
   // a shoot with a cost goes into production only once the Finance Head approved it (the cost as this edit leaves it)
-  if (fields.status && fields.status !== shoot.status) {
+  const statusMoved = !!fields.status && fields.status !== shoot.status;
+  if (statusMoved) {
+    // the status is a manager's call (audit CP-7): the automation and logged work move it on their own; a person only overrides it
+    if (!canManageCreative(req.user)) bad(res, 'Only a Marketing Manager or the Creative Director can change a shoot\'s status — it moves on its own as the work is done.', 403);
     const hold = productionHold({ ...shoot.toObject(), ...fields, status: shoot.status }, fields.status);
     if (hold) bad(res, hold.message, 409);
+    // set by hand: the automation leaves it there until something new happens (services/marketingShootSync.js progressFromFacts)
+    fields.statusByHandAt = new Date();
+    fields.statusByHandName = req.user?.name ?? '';
   }
   const oldBooking = shoot.bookingId ? String(shoot.bookingId) : '';
+  const wasCompleted = shoot.status === 'completed';
   const oldDay = shoot.shootDate;
   const moved = !!fields.shootDate && fields.shootDate !== oldDay;
   if (moved) shoot.rescheduleCount = (shoot.rescheduleCount ?? 0) + 1;
@@ -294,7 +439,20 @@ export const updateShoot = asyncHandler(async (req, res) => {
   await shoot.save();
   // the shoot now covers another work: its posts are credited to that work's artists (the artists' portfolio)
   if ((shoot.bookingId ? String(shoot.bookingId) : '') !== oldBooking) await creditQuietly('a shoot change', { shootId: shoot._id });
-  res.json(summary(shoot.toObject()));
+  // the Talent lines follow the booking and the celebrities picked (and their fees the cost lines)
+  await syncTalent(shoot._id, undefined, { oldBookingId: oldBooking });
+  await refreshShootRights(shoot._id); // its people changed in the form: its outputs read their rights again (audit TL-7)
+  // marked completed by hand → its planner rates its models and vendors (once)
+  if (!wasCompleted && shoot.status === 'completed') await noticeRateShoot(await MarketingShoot.findById(shoot._id).lean());
+  // cancelled, or marked completed by hand → its edits still open are cancelled and leave the editors' lists (audit CP-5)
+  if (statusMoved && ['cancelled', 'completed'].includes(shoot.status)) await closeOpenEdits(shoot._id, req.user);
+  // more or fewer planned outputs (or cancelled) → the edit jobs follow
+  await syncShootEdits(shoot.toObject(), req.user);
+  // its work (services/shootWork.js): points back / lets go; a marketing-shoot work's artists are its crew again; cancelled → the work too
+  await afterShootSaved(shoot._id, { oldBookingId: oldBooking, user: req.user, cancelled: statusMoved && shoot.status === 'cancelled' });
+  // its makeup booking follows the shoot: made, moved, its packages changed — or cancelled (Makeup off, the shoot cancelled)
+  await syncShootMakeup(shoot._id, { user: req.user });
+  res.json(summary((await MarketingShoot.findById(shoot._id).lean()) ?? shoot.toObject()));
 });
 
 // ── moodboard and logistics (anyone on the team, like the plan itself) ─────────
@@ -484,7 +642,11 @@ export const deleteShoot = asyncHandler(async (req, res) => {
   if (!shoot) bad(res, 'That shoot was not found.', 404);
   const [assets, logs] = await Promise.all([MarketingAsset.countDocuments({ shootId: shoot._id }), MarketingActivity.countDocuments({ shootId: shoot._id })]);
   if (assets || logs) bad(res, `This shoot has ${assets ? `${assets} asset${assets === 1 ? '' : 's'}` : ''}${assets && logs ? ' and ' : ''}${logs ? `${logs} logged ${logs === 1 ? 'entry' : 'entries'}` : ''}. Cancel it instead, so the record stays.`, 409);
+  // its edit jobs and their tasks go with it — unless one was started (audit CP-15)
+  const edits = await dropShootEdits(shoot._id);
+  if (!edits.ok) bad(res, edits.message, 409);
   await shoot.deleteOne();
+  await afterShootDeleted(shoot, req.user);
   res.json({ message: 'Shoot deleted' });
 });
 
@@ -595,6 +757,18 @@ export const getCalendar = asyncHandler(async (req, res) => {
 
 // ── Shoot Reports ─────────────────────────────────────────────────────────────
 
+/** The cost of the shoot works (marketing shoots, influencer collaborations) the [shoots] are linked to (Work Profit) → Map(booking id → ₹). */
+const linkedWorkCosts = async (shoots) => {
+  const ids = [...new Set(shoots.map((s) => idOf(s.bookingId)).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const works = await Booking.find({ _id: { $in: ids }, workType: { $in: SHOOT_WORK_TYPES } }).select('selectedDates bookingDate serviceStart').lean();
+  const days = works.map((b) => P.bookingDays(b)[0]).filter(Boolean).sort();
+  if (!days.length) return new Map();
+  const wanted = new Set(works.map(idOf));
+  const rows = (await workProfitFor({ from: days[0], to: days[days.length - 1], only: 'non_paying' })).works;
+  return new Map(rows.filter((w) => wanted.has(idOf(w.booking))).map((w) => [idOf(w.booking), Math.round(Number(w.row?.costs?.total) || 0)]));
+};
+
 export const getReports = asyncHandler(async (req, res) => {
   const range = readRange(req, res);
   const prev = T.previousRange(range);
@@ -611,7 +785,28 @@ export const getReports = asyncHandler(async (req, res) => {
   const all = ['1', 'true'].includes(String(req.query.all ?? ''));
   const limit = all ? Math.max(searched.length, 1) : Math.min(Math.max(parseInt(req.query.limit, 10) || 8, 1), 50);
   const page = all ? 1 : Math.max(parseInt(req.query.page, 10) || 1, 1);
+  // RESULTS (2026-12-17): what the shoots' posts brought (the Instagram sync's figures), cost per output and per 1,000 views; and each
+  // editor's record on the shoots in range (utils/shootPosting.js)
+  const listIds = list.map((s) => s._id);
+  const [resultPosts, rangeEdits] = await Promise.all([
+    listIds.length ? ContentItem.find({ shootId: { $in: listIds }, status: 'published' }).select('shootId status metrics').lean() : [],
+    listIds.length ? ShootEdit.find({ shootId: { $in: listIds }, status: { $ne: 'cancelled' } }).select('shootId editorMemberId editorName status dueDate approvedAt versions reviews').lean() : [],
+  ]);
+  const postsOf = (sid) => resultPosts.filter((p) => idOf(p.shootId) === idOf(sid));
+  // a marketing shoot booked as a work: its work's cost (artists, travel, vehicle — Work Profit) is part of what the shoot cost
+  const workCost = await linkedWorkCosts(list);
+  const costOfShoot = (s, own) => own + (s.bookingId ? workCost.get(idOf(s.bookingId)) ?? 0 : 0);
+  const resultsFor = (s, row) => {
+    const r = resultsOf(postsOf(s._id));
+    const cost = costOfShoot(s, Number(s.approvedCost) || row.costTotal || 0);
+    return { ...r, cost, ...costFigures({ cost, outputs: row.deliveredTotal, views: r.views }) };
+  };
+  const totals = resultsOf(resultPosts);
+  const totalCost = list.reduce((t, s) => t + costOfShoot(s, Number(s.approvedCost) || shootCostTotal(s) || 0), 0);
+  const totalOutputs = list.reduce((t, s) => t + (P.reportRow(s, byShoot.get(idOf(s)) ?? []).deliveredTotal ?? 0), 0);
   res.json({
+    results: { ...totals, cost: totalCost, outputs: totalOutputs, ...costFigures({ cost: totalCost, outputs: totalOutputs, views: totals.views }) },
+    editors: editorStats(rangeEdits, new Map(list.map((s) => [idOf(s), s.shootDate]))),
     from: range.from,
     to: range.to,
     brand: range.brand,
@@ -622,7 +817,10 @@ export const getReports = asyncHandler(async (req, res) => {
     total: searched.length,
     page,
     pageSize: limit,
-    rows: searched.slice((page - 1) * limit, page * limit).map((s) => summary(s, byShoot.get(idOf(s)) ?? [])),
+    rows: searched.slice((page - 1) * limit, page * limit).map((s) => {
+      const row = summary(s, byShoot.get(idOf(s)) ?? []);
+      return { ...row, results: resultsFor(s, row) };
+    }),
   });
 });
 

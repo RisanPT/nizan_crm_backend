@@ -9,9 +9,9 @@ const monthly = { cadence: 'monthly', dayOfMonth: 1, time: '09:00', enabled: tru
 const quarterly = { cadence: 'quarterly', dayOfMonth: 1, time: '09:00', enabled: true, lastPeriodKey: '' };
 
 test('the spec\'s schedules, with their switches as drawn', () => {
-  assert.equal(DEFAULT_SCHEDULES.length, 9);
-  assert.deepEqual(new Set(DEFAULT_SCHEDULES.map((s) => s.module)), new Set(['team', 'campaigns', 'leads']));
-  assert.equal(new Set(DEFAULT_SCHEDULES.map((s) => s.key)).size, 9, 'keys are unique');
+  assert.equal(DEFAULT_SCHEDULES.length, 10);
+  assert.deepEqual(new Set(DEFAULT_SCHEDULES.map((s) => s.module)), new Set(['team', 'campaigns', 'leads', 'shoots']));
+  assert.equal(new Set(DEFAULT_SCHEDULES.map((s) => s.key)).size, 10, 'keys are unique');
   assert.deepEqual(DEFAULT_SCHEDULES.filter((s) => !s.enabled).map((s) => s.key), ['team.campaign-summary', 'campaigns.quarterly', 'leads.campaign-performance']);
 });
 
