@@ -6,11 +6,13 @@ import TrainingAssignment from '../models/TrainingAssignment.js';
 import LearningPath from '../models/LearningPath.js';
 import PortfolioItem from '../models/PortfolioItem.js';
 import { notifyTrainingsAssigned, notifyTrainingSubmitted } from '../services/trainingNotify.js';
+import { sendTrainingsAssignedWhatsApp, sendTrainersAssignedWhatsApp, resendTrainingWhatsApp, resendTrainerWhatsApp } from '../services/trainingWhatsApp.js';
 import { isOwnSession, isOwnTraining, photosLocked, rowForTrainer, TRAINING_CHANGED } from '../utils/myTraining.js';
 import { scopeFilter, canManageEmployee, isHrWide } from '../utils/hrDeptScope.js';
 import { uploadLmsImage, uploadLmsPresentation, destroyLmsFile, isOurLmsUrl, fetchLmsFile } from '../utils/lmsMedia.js';
 import { getMediaLink } from './marketingMediaController.js';
 import { isArtistHead } from '../utils/allocationAccess.js';
+import { youtubeVideoId } from '../utils/youtubeLink.js';
 
 // Training & LMS (2026-12-04): course files, the training assignment sheet and
 // learning paths. HR (the `lms` keys, HR-wide) runs it; a department head for
@@ -131,6 +133,9 @@ const getModuleVideo = asyncHandler(async (req, res) => {
   const c = idOk(req.params.id) ? await Course.findById(req.params.id).select('modules').lean() : null;
   const m = c?.modules?.[Number(req.params.index)];
   if (!m || !m.videoUrl) { res.status(404); throw new Error('This module has no video'); }
+  // A YouTube video plays in YouTube's own player in the app — only its id is sent (2026-12-17).
+  const yt = youtubeVideoId(m.videoUrl);
+  if (yt) return res.json({ ok: true, kind: 'youtube', youtubeId: yt });
   req.query = { url: m.videoUrl, ...(String(req.query?.probe || '') === '1' ? { probe: '1' } : {}) };
   await getMediaLink(req, res);
 });
@@ -251,6 +256,8 @@ const createTrainings = asyncHandler(async (req, res) => {
   }));
   const rows = await TrainingAssignment.insertMany(docs);
   await notifyTrainingsAssigned(rows, { actor: req.user }); // the trainee(s) and the trainer are told (2026-12-08)
+  void sendTrainingsAssignedWhatsApp(rows, { actor: req.user }); // 2026-12-17: WhatsApp to each trainee, after the reply; off unless TRAINING_WHATSAPP_ENABLED
+  void sendTrainersAssignedWhatsApp(rows, { actor: req.user }); // …and one to the trainer; off unless TRAINING_TRAINER_WHATSAPP_ENABLED
   res.status(201).json({ message: `Training assigned to ${rows.length} trainee${rows.length === 1 ? '' : 's'}`, rows });
 });
 
@@ -283,6 +290,22 @@ const advanceTraining = asyncHandler(async (req, res) => {
   if (!done) { res.status(409); throw new Error(TRAINING_CHANGED); }
   if (next === 'submitted') await notifyTrainingSubmitted(done, { actor: req.user }); // HR: one to approve
   res.json(await viewFor(req, done));
+});
+
+// POST /lms/training/:id/whatsapp — send the "training assigned" WhatsApp again (e.g. after the number was fixed on the profile).
+const resendWhatsApp = asyncHandler(async (req, res) => {
+  const row = await rowOr404(req, res);
+  if (!(await mayTrain(req, row.traineeId))) { res.status(403); throw new Error('Only HR or the Artist Head can resend this'); }
+  const out = await resendTrainingWhatsApp({ row, user: req.user });
+  res.status(out.status).json(out.body);
+});
+
+// POST /lms/training/:id/whatsapp-trainer — the trainer's "training assigned" WhatsApp again (names every trainee of that course + slot).
+const resendTrainerWhatsAppRoute = asyncHandler(async (req, res) => {
+  const row = await rowOr404(req, res);
+  if (!(await mayTrain(req, row.traineeId))) { res.status(403); throw new Error('Only HR or the Artist Head can resend this'); }
+  const out = await resendTrainerWhatsApp({ row, user: req.user });
+  res.status(out.status).json(out.body);
 });
 
 // POST /lms/training/:id/reopen { from? } — back to In training (e.g. the practical needs redoing). [from] as for advance (2026-12-17).
@@ -431,6 +454,8 @@ const assignPath = asyncHandler(async (req, res) => {
   }
   const rows = await TrainingAssignment.insertMany(docs);
   await notifyTrainingsAssigned(rows, { actor: req.user, pathTitle: path.title }); // one notice per trainee / trainer (2026-12-08)
+  void sendTrainingsAssignedWhatsApp(rows, { actor: req.user }); // 2026-12-17
+  void sendTrainersAssignedWhatsApp(rows, { actor: req.user });
   res.status(201).json({ message: `${path.title}: ${rows.length} training${rows.length === 1 ? '' : 's'} assigned`, rows });
 });
 
@@ -443,6 +468,8 @@ export {
   getTrainings,
   createTrainings,
   advanceTraining,
+  resendWhatsApp,
+  resendTrainerWhatsAppRoute,
   reopenTraining,
   addTrainingPhoto,
   removeTrainingPhoto,

@@ -18,7 +18,11 @@ const offerSchema = new mongoose.Schema(
     incentive: { type: Number, default: 0 },
     incentiveNote: { type: String, default: '' },
     reportingTo: { type: String, default: 'HR Manager' },
-    probationMonths: { type: Number, default: 3 },
+    // 0 = no probation (2026-12-16; HR picks 0/1/2/3/6 per offer).
+    probationMonths: { type: Number, default: 3, min: 0 },
+    // Printed as "After probation your salary will be revised to …" (0 = not shown).
+    salaryAfterProbation: { type: Number, default: 0 },
+    // One per line. A line starting with "- " is a bullet under the heading above it (2026-12-16).
     responsibilities: [{ type: String }],
     joiningDate: { type: Date, default: null },
     status: { type: String, enum: OFFER_STATUSES, default: 'draft' },

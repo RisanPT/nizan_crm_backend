@@ -96,8 +96,9 @@ export const saveQuoteToLead = async (req, res) => {
     // A coupon must be one made in Services → Coupons, still active, at its %.
     const codes = [...new Set(quote.options.map((o) => o.coupon?.code).filter(Boolean))];
     if (codes.length) {
-      const active = await Coupon.find({ code: { $in: codes }, status: 'active' }).select('code percent').lean();
+      const active = await Coupon.find({ code: { $in: codes }, status: 'active' }).select('code percent packageIds').lean();
       const byCode = new Map(active.map((c) => [c.code, c.percent]));
+      const pkgsByCode = new Map(active.map((c) => [c.code, c.packageIds || []]));
       for (const o of quote.options) {
         if (!o.coupon) continue;
         if (!byCode.has(o.coupon.code)) {
@@ -105,6 +106,14 @@ export const saveQuoteToLead = async (req, res) => {
         }
         if (byCode.get(o.coupon.code) !== o.coupon.percent) {
           return res.status(400).json({ message: `Coupon ${o.coupon.code} is now ${byCode.get(o.coupon.code)}% off. Apply it again in the quote, then save.` });
+        }
+        // A coupon limited to some packages may only discount those packages.
+        const allowed = pkgsByCode.get(o.coupon.code) || [];
+        if (allowed.length) {
+          const bad = (o.lines || []).find((l) => l.listAmount != null && l.listAmount > l.amount && !allowed.includes(String(l.packageId)));
+          if (bad) {
+            return res.status(400).json({ message: `Coupon ${o.coupon.code} is not valid for ${bad.service || 'one of the packages'}. Remove it from the quote or add the package to the coupon in Services → Coupons.` });
+          }
         }
       }
     }

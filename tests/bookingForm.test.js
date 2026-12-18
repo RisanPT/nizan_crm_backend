@@ -637,7 +637,8 @@ test('coupon: the client page shows the old price struck through and the coupon'
 test('coupons: code and % are checked', async () => {
   const { cleanCoupon, normalizeCode } = await import('../controllers/couponController.js');
   assert.equal(normalizeCode(' teamn 10 '), 'TEAMN10');
-  assert.deepEqual(cleanCoupon({ code: 'wed-15', percent: '15' }).coupon, { code: 'WED-15', percent: 15, description: '', status: 'active' });
+  assert.deepEqual(cleanCoupon({ code: 'wed-15', percent: '15' }).coupon, { code: 'WED-15', percent: 15, description: '', status: 'active', packageIds: [] });
+  assert.deepEqual(cleanCoupon({ code: 'R20', percent: 20, packageIds: ['a', 'a', ' b ', ''] }).coupon.packageIds, ['a', 'b']);
   assert.match(cleanCoupon({ code: 'ab', percent: 10 }).error, /3–30/);
   assert.match(cleanCoupon({ code: 'OK10', percent: 0 }).error, /between 1 and 100/);
   assert.match(cleanCoupon({ code: 'OK10', percent: 101 }).error, /between 1 and 100/);

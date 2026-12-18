@@ -1,3 +1,4 @@
+import { packageNameRegex } from '../utils/packageName.js';
 import mongoose from 'mongoose';
 import { normalizeAssignedStaff, staffByUnit, summarizeAssignedStaff } from '../utils/bookingStaff.js';
 import { applyBookingTimeChoice, autoAllocateBooking, confirmAllocation, dayFullMessage, fourthWorkCheck, logShadowSuggestion, syncAllocationsForBooking } from '../services/artistAllocation.js';
@@ -969,10 +970,21 @@ export const getPaginatedBookings = async (req, res) => {
       const pkg = await ServicePackage.findById(pkgOid).select('name').lean();
       const anyLine = [{ packageId: pkgOid }, { 'bookingItems.packageId': pkgOid }];
       const lineConds = [{ $eq: ['$$i.packageId', pkgOid] }];
-      if (pkg?.name?.trim()) {
-        const nameRx = new RegExp(`^\\s*${escapeRegex(pkg.name.trim())}\\s*$`, 'i');
-        anyLine.push({ service: nameRx }, { 'bookingItems.service': nameRx });
-        lineConds.push({ $regexMatch: { input: { $ifNull: ['$$i.service', ''] }, regex: nameRx } });
+      // Name fallback ("Royal" = "Team N Royal"), only for lines that carry no
+      // package id — a line with another package's id is never matched by name.
+      const nameRx = packageNameRegex(pkg?.name);
+      if (nameRx) {
+        const noId = { $in: [null, ''] };
+        anyLine.push(
+          { service: nameRx, packageId: noId },
+          { bookingItems: { $elemMatch: { service: nameRx, packageId: noId } } }
+        );
+        lineConds.push({
+          $and: [
+            { $in: [{ $ifNull: ['$$i.packageId', null] }, [null, '']] },
+            { $regexMatch: { input: { $ifNull: ['$$i.service', ''] }, regex: nameRx } },
+          ],
+        });
       }
       packageLineCond = { $or: lineConds };
       baseMatch.$and = [...(baseMatch.$and || []), { $or: anyLine }];

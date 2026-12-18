@@ -161,7 +161,10 @@ const leadListQuery = (user, q = {}) => {
       // strings, but Lead.aggregate ($match for the dashboard stat counts) does
       // NOT — a string assignedTo matches zero docs, so the counts stayed 0
       // while the list filtered correctly.
-      and.push({ assignedTo: new mongoose.Types.ObjectId(salesperson) });
+      // Also the leads this person entered (data-entry staff add leads that
+      // stay unassigned, so "assigned to" alone showed them nothing).
+      const id = new mongoose.Types.ObjectId(salesperson);
+      and.push({ $or: [{ assignedTo: id }, { createdBy: id }] });
     }
   }
 

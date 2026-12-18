@@ -1,6 +1,7 @@
 // My Training (2026-12-08): what an employee — an artist above all — sees of the trainings set for them (and of the ones they give),
 // and the notices sent the moment a training is assigned. Pure: services/myTraining.js loads, services/trainingNotify.js sends.
 import { istDayKey } from './istDate.js';
+import { youtubeVideoId } from './youtubeLink.js';
 
 /** The screen every training notice opens. */
 export const MY_TRAINING_LINK = '/hr/my-training';
@@ -113,7 +114,7 @@ export const courseOutline = (c) =>
         duration: c.durationText ?? '',
         cover: c.coverUrl ?? '',
         hasPresentation: !!c.presentationUrl,
-        modules: (c.modules ?? []).map((m, index) => ({ index, title: m.title ?? '', duration: m.duration ?? '', hasVideo: !!m.videoUrl })),
+        modules: (c.modules ?? []).map((m, index) => ({ index, title: m.title ?? '', duration: m.duration ?? '', hasVideo: !!m.videoUrl, ...(youtubeVideoId(m.videoUrl) ? { youtubeId: youtubeVideoId(m.videoUrl) } : {}) })),
       }
     : null;
 
