@@ -14,12 +14,14 @@ import { MAX_OPEN_UPLOADS, UPLOAD_TTL_MS, uploadView } from '../utils/portfolioU
 import { todayIst } from '../utils/istDate.js';
 import {
   MAX_HIGHLIGHTS, MAX_HIGHLIGHT_STORIES, MAX_STORIES_PER_DAY, MAX_STORY_VIEWS, STORY_MS, STORY_REMOVE_REASONS, UPLOAD_KEEP_MS, cleanCaption,
-  cleanHighlightTitle, cleanLibraryQuery, cleanProfileUpload, cleanRemoval, cleanStoryUpload, newPhotoToken, profilePhotoPath, profilePhotoTokenOf, removedNotice,
+  cleanHighlightTitle, cleanLibraryQuery, cleanProfileUpload, cleanRemoval, cleanStoryUpload, isOwnProfilePhoto, newPhotoToken, profilePhotoPath, profilePhotoTokenOf, removedNotice,
   storyPath, verifyStoryFileToken,
 } from '../utils/storyRules.js';
 import { DropboxProblem, dropboxRoot, startUploadSession } from '../services/dropbox.js';
+import { deleteKeptPhoto, dropboxPhotoLink, profilePhotoName, saveProfilePhotoFile } from '../services/profilePhotos.js';
+import { photoTypeOf } from '../middleware/portfolioPhotoUpload.js';
 import {
-  deleteDropboxFile, fileSecret, forgetProfilePhoto, mediaReady, profilePhotoBytes, profilePhotoUrl, sendStoryFile, storyLinker,
+  deleteDropboxFile, fileSecret, forgetProfilePhoto, mediaReady, profilePhotoBytes, sendStoryFile, storyLinker,
 } from '../services/storyMedia.js';
 import {
   artistStories, deleteStoryFiles, highlightCards, highlightStories, posterSoon, pullFromHighlights, storyArchive, storyLibrary, storyRings,
@@ -365,8 +367,28 @@ export const getHighlight = asyncHandler(async (req, res) => {
 
 // ── her profile photo ───────────────────────────────────────────────────────
 
-// @route POST /api/artist-portfolio/me/photo/upload { fileName, size } — her new profile photo goes to Dropbox in pieces (PUT
-// /uploads/:id, then POST /uploads/:id/finish → { photo }: it is her photo everywhere) → { id, chunkBytes, offset: 0, … }
+// @route POST /api/artist-portfolio/me/photo (multipart, field `photo`: JPEG / PNG / WebP) — her new profile photo, kept in Cloudinary
+// (services/profilePhotos.js; the user, 2026-12-21) → { photo, photoMine: true }: it is her photo everywhere in the app
+export const setProfilePhoto = asyncHandler(async (req, res) => {
+  const employeeId = artistOnly(req, res, 'Only the artists and assistants set their own photo here — HR sets everyone else\'s.');
+  const file = req.file;
+  if (!file?.buffer?.length) bad(res, 'Choose a photo first.');
+  // what it really is comes from its bytes, never from its name or the type the phone claims
+  if (!['jpg', 'png', 'webp'].includes(photoTypeOf(file.buffer))) bad(res, 'Choose a photo (JPEG, PNG or WebP).', 415);
+  const emp = await Employee.findById(employeeId).select('_id').lean();
+  if (!emp) bad(res, 'Your profile was not found.', 404);
+  let kept;
+  try {
+    kept = await saveProfilePhotoFile(file.buffer, { name: profilePhotoName(employeeId) });
+  } catch (err) {
+    console.error('[profile photo] Cloudinary:', err?.message ?? err);
+    bad(res, 'The photo could not be saved just now — try again.', 502);
+  }
+  res.status(201).json(await keepAsHers(req, emp._id, { ...kept, bytes: file.buffer.length }));
+});
+
+// @route POST /api/artist-portfolio/me/photo/upload { fileName, size } — an OLDER app's way: the photo goes to Dropbox in pieces (PUT
+// /uploads/:id, then POST /uploads/:id/finish → { photo }); on finishing it is copied into Cloudinary and its Dropbox file removed
 export const startProfilePhoto = asyncHandler(async (req, res) => {
   const employeeId = artistOnly(req, res, 'Only the artists and assistants set their own photo here — HR sets everyone else\'s.');
   uploadReady(res);
@@ -385,35 +407,51 @@ const letGoOf = async (employeeId, keepToken = '') => {
   await ArtistPhoto.updateMany({ _id: { $in: old.map((p) => p._id) } }, { $set: { current: false } });
   for (const p of old) {
     forgetProfilePhoto(p.token);
-    if (await deleteDropboxFile(p.path)) await ArtistPhoto.deleteOne({ _id: p._id, current: false });
+    if (await deleteKeptPhoto(p)) await ArtistPhoto.deleteOne({ _id: p._id, current: false });
   }
 };
 
-/** The new photo is in Dropbox: hers everywhere in the app → { photo }. */
+/** The photo kept in Cloudinary becomes hers everywhere in the app; the one she had before is let go → { photo, photoMine }. */
+const keepAsHers = async (req, employeeId, { url, publicId, bytes }) => {
+  const token = newPhotoToken();
+  await ArtistPhoto.create({ employeeId, token, cloudinaryId: publicId, url, bytes, setBy: req.user._id });
+  await Employee.updateOne({ _id: employeeId }, { $set: { profileImage: url } });
+  await letGoOf(employeeId, token);
+  return { kind: 'profile', photo: url, photoMine: true };
+};
+
+/** An older app's photo has reached Dropbox: it is copied into Cloudinary, and its Dropbox file removed → { photo }. */
 const finishProfilePhoto = async (req, res, up, saved) => {
   const employeeId = idOf(req.user.employeeId);
   const emp = employeeId ? await Employee.findById(employeeId).select('_id').lean() : null;
-  if (!emp) {
+  const failed = async (message, status) => {
     await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'failed', savedPath: saved.path } });
     await deleteDropboxFile(saved.path);
-    bad(res, 'Your profile was not found.', 404);
+    bad(res, message, status);
+  };
+  if (!emp) await failed('Your profile was not found.', 404);
+  let kept;
+  try {
+    kept = await saveProfilePhotoFile(await dropboxPhotoLink(saved.path), { name: profilePhotoName(employeeId) });
+  } catch (err) {
+    console.error('[profile photo] Dropbox → Cloudinary:', err?.message ?? err);
+    await failed('The photo could not be saved just now — try again.', 502);
   }
-  const token = newPhotoToken();
-  await ArtistPhoto.create({ employeeId: emp._id, token, path: saved.path, bytes: saved.size, setBy: req.user._id });
-  const photo = profilePhotoUrl(req, token);
-  await Employee.updateOne({ _id: emp._id }, { $set: { profileImage: photo } });
   await PortfolioUpload.updateOne({ _id: up._id }, { $set: { state: 'done', savedPath: saved.path } });
-  await letGoOf(employeeId, token);
-  res.status(201).json({ kind: 'profile', photo, photoMine: true });
+  await deleteDropboxFile(saved.path); // Cloudinary has it now
+  res.status(201).json(await keepAsHers(req, emp._id, { ...kept, bytes: saved.size }));
 };
 
 // @route DELETE /api/artist-portfolio/me/photo — takes off the photo SHE set (one HR set stays: HR changes it)
 export const removeProfilePhoto = asyncHandler(async (req, res) => {
   const employeeId = artistOnly(req, res, 'Only the artists and assistants set their own photo here — HR sets everyone else\'s.');
   const emp = await Employee.findById(employeeId).select('profileImage').lean();
-  const token = profilePhotoTokenOf(emp?.profileImage);
-  if (!token || !(await ArtistPhoto.exists({ employeeId: oid(employeeId), token }))) bad(res, 'HR set this photo — ask HR to change it, or put your own.', 409);
-  await Employee.updateOne({ _id: emp._id, profileImage: emp.profileImage }, { $set: { profileImage: '' } });
+  const photo = emp?.profileImage ?? '';
+  const token = profilePhotoTokenOf(photo);
+  // hers = a photo she set that is still her current one: her older Dropbox one (by its token) or her Cloudinary one (by its address)
+  const hers = isOwnProfilePhoto(photo) && (await ArtistPhoto.exists({ employeeId: oid(employeeId), current: true, ...(token ? { token } : { url: photo }) }));
+  if (!hers) bad(res, 'HR set this photo — ask HR to change it, or put your own.', 409);
+  await Employee.updateOne({ _id: emp._id, profileImage: photo }, { $set: { profileImage: '' } });
   await letGoOf(employeeId);
   res.json({ photo: '', photoMine: false });
 });
@@ -442,7 +480,8 @@ export const getStoryFile = asyncHandler(async (req, res) => {
 // @route GET /api/artist-portfolio/photos/:token — the profile photo an artist set (shown everywhere, as HR's photos are)
 export const getProfilePhoto = asyncHandler(async (req, res) => {
   const token = String(req.params.token ?? '');
-  const p = /^[a-f0-9]{32}$/.test(token) ? await ArtistPhoto.findOne({ token, current: true }).select('token path').lean() : null;
+  // only her older photos are kept in Dropbox and shown from here; one in Cloudinary has its own address
+  const p = /^[a-f0-9]{32}$/.test(token) ? await ArtistPhoto.findOne({ token, current: true, path: { $nin: ['', null] } }).select('token path').lean() : null;
   if (!p) return res.status(404).json({ message: 'That photo is no longer there.' });
   let got = null;
   try {

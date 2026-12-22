@@ -1,11 +1,13 @@
 import PDFDocument from 'pdfkit';
-import { BRAND } from './crmReportExport.js';
+import { BRAND, drawCrmReport, sourceLines } from './crmReportExport.js';
 
 // ONE WEEK'S "ADD WEEKLY CRM SUPPORT DATA" FORM AS ENTERED, as a file (the weekly form's "Download"):
-//   PDF   A4 portrait: the week, prepared / reviewed by, its status, then the thirteen numbered sections — every count as it stands (a
-//         figure typed over the registers' one says so, with the registers' figure beside it), the Auto figures, the notes typed in, and
+//   PDF   first the week's dashboard (the Report tab for that week: KPIs, charts and the fourteen sections, three landscape pages —
+//         services/crmReportExport.js drawCrmReport), then the form on A4 portrait: the week, prepared / reviewed by, its status, then
+//         the thirteen numbered sections — every count from the register rows (when some came from rows added by hand: "ERP x · by
+//         hand y"; a number typed over it before 2026-12-21 is shown as history, not counted), the Auto figures, the notes typed in, and
 //         the week's rows (negative reviews, pending forms and photos, outsource, shoots, leave, cancelled / postponed, staff requests)
-//   Excel the same form on one sheet (section · field · value · registers · typed?), then one sheet per list
+//   Excel the same form on one sheet (section · field · value · from the ERP · added by hand · typed earlier), then one sheet per list
 // In the app's own brand colours (services/crmReportExport.js BRAND).
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -30,15 +32,15 @@ const SHEETS = {
 const STATUS = { draft: 'Draft', submitted: 'Submitted · waiting for approval', approved: 'Approved · locked' };
 
 /// The form, section by section, from a week's view (services/crmReport.js weekViewFor). Pure — shared by the PDF and the Excel.
-/// → [{ n, title, fields: [{ label, value, auto, typed, records }], notes: [{ label, text }], lists: [{ title, head, rows }] }]
+/// → [{ n, title, fields: [{ label, value, auto, erp, hand, typedEarlier }], notes: [{ label, text }], lists: [{ title, head, rows }] }]
 export const weekFormSections = (v) => {
   const eff = v.effective ?? {};
-  const rec = v.records ?? {};
+  const src = v.sources ?? {};
   const ov = v.typed?.overrides ?? {};
   const notes = v.typed?.notes ?? {};
   const a = v.auto ?? {};
   const L = v.lists ?? {};
-  const count = (k, label) => ({ label, value: eff[k] ?? 0, typed: ov[k] != null, records: rec[k] ?? 0 });
+  const count = (k, label) => ({ label, value: eff[k] ?? 0, erp: src[k]?.erp ?? null, hand: src[k]?.hand ?? 0, typedEarlier: ov[k] != null ? Number(ov[k]) : null });
   const auto = (label, value) => ({ label: `${label} (Auto)`, value: value == null || value === '' ? '—' : value, auto: true });
   const note = (k, label) => ({ label, text: str(notes[k]) });
   const cells = (k) => (L[k] ?? []).map((r) => r.cells ?? {});
@@ -154,9 +156,15 @@ const PH = 841.89;
 const PM = 32;
 const BOTTOM = PH - 40;
 
-/// The weekly form as a PDF document (call .end() after piping it). [v] = the week's view; [meta] = { exportedOn, exportedBy }.
-export const crmWeekPdf = (v, meta = {}) => {
-  const doc = new PDFDocument({ size: 'A4', margin: 0, bufferPages: true, info: { Title: `CRM Weekly Report ${v.week?.label ?? ''}`, Author: 'Team N Makeovers' } });
+/// The weekly form as a PDF document (call .end() after piping it). [v] = the week's view; [meta] = { exportedOn, exportedBy };
+/// [dashboard] = the week's dashboard { figures, period, meta } (services/crmReport.js dashboardFor), put first when given.
+export const crmWeekPdf = (v, meta = {}, dashboard = null) => {
+  const info = { Title: `CRM Weekly Report ${v.week?.label ?? ''}`, Author: 'Team N Makeovers' };
+  const doc = new PDFDocument(dashboard ? { size: 'A4', layout: 'landscape', margin: 0, bufferPages: true, info } : { size: 'A4', margin: 0, bufferPages: true, info });
+  if (dashboard) {
+    drawCrmReport(doc, dashboard);
+    doc.addPage({ size: 'A4', margin: 0 });
+  }
   const width = PW - 2 * PM;
   const page = () => {
     doc.rect(0, 0, PW, PH).fill(BRAND.bg);
@@ -196,7 +204,15 @@ export const crmWeekPdf = (v, meta = {}) => {
     text(val, x + 8, 110, bw - 16, { size: 10 });
   });
   text(`Exported ${day(meta.exportedOn, true)}${meta.exportedBy ? ` by ${meta.exportedBy}` : ''}`, PM, 136, width, { size: 7.5, color: BRAND.muted });
-  doc.y = 156;
+  // whether it was checked, where the numbers come from, and what changed after it was handed in
+  const changes = (v.changed ?? []).length ? [{ week: v.week?.label ?? 'This week', status: v.status, items: v.changed }] : [];
+  const lines = [v.check?.line ? `Checked: ${v.check.line}` : '', ...sourceLines(v.figures ?? {}, { changes })].filter(Boolean);
+  let ly = 148;
+  for (const l of lines) {
+    text(l, PM, ly, width, { bold: true, size: 7.5, color: BRAND.maroon });
+    ly += 11;
+  }
+  doc.y = ly + 8;
 
   for (const s of weekFormSections(v)) {
     const rowsH = Math.ceil(s.fields.length / 3) * 34;
@@ -217,7 +233,9 @@ export const crmWeekPdf = (v, meta = {}) => {
         doc.save().roundedRect(x, y, fw, 30, 5).lineWidth(0.7).fillAndStroke(f.auto ? BRAND.panel : '#FFFFFF', f.auto ? BRAND.gold : BRAND.border).restore();
         text(f.label, x + 7, y + 4, fw - 14, { size: 7, color: BRAND.muted });
         text(String(f.value ?? '—'), x + 7, y + 15, fw - 14, { bold: true, size: 10 });
-        if (f.typed) text(`typed · registers ${f.records ?? '—'}`, x + 7, y + 17.5, fw - 14, { size: 6.5, color: BRAND.maroon, align: 'right' });
+        if (f.typed) text(`typed · the bookings say ${f.records ?? '—'}`, x + 7, y + 17.5, fw - 14, { size: 6.5, color: BRAND.maroon, align: 'right' });
+        if (f.hand) text(`ERP ${f.erp ?? '—'} · by hand ${f.hand}`, x + 7, y + 17.5, fw - 14, { size: 6.5, color: BRAND.maroon, align: 'right' });
+        if (f.typedEarlier != null) text(`typed earlier ${f.typedEarlier} · not counted`, x + 7, y + 4, fw - 14, { size: 6, color: BRAND.muted, align: 'right' });
       });
       doc.y = y + 36;
     }
@@ -269,7 +287,9 @@ export const crmWeekPdf = (v, meta = {}) => {
   const range = doc.bufferedPageRange();
   for (let i = range.start; i < range.start + range.count; i++) {
     doc.switchToPage(i);
-    text(`CRM Weekly Report · ${v.week?.label ?? ''} · Team N Makeovers · Page ${i + 1} of ${range.count}`, 0, PH - 22, PW, { size: 7, color: BRAND.muted, align: 'center' });
+    // the dashboard's pages are landscape
+    const { width: pw, height: ph } = doc.page;
+    text(`CRM Weekly Report · ${v.week?.label ?? ''} · Team N Makeovers · Page ${i + 1} of ${range.count}`, 0, ph - (pw > ph ? 16 : 22), pw, { size: 7, color: BRAND.muted, align: 'center' });
   }
   return doc;
 };
@@ -288,16 +308,19 @@ export const crmWeekXlsx = async (v, meta = {}) => {
     ['Prepared by (CRM)', str(v.preparedBy) || '—'],
     ['Reviewed by (manager)', str(v.reviewedBy) || '—'],
     ['Exported', meta.exportedOn ?? '', meta.exportedBy ?? ''],
+    ['Checked', v.check?.line ?? '—'],
+    ...sourceLines(v.figures ?? {}, { changes: (v.changed ?? []).length ? [{ week: v.week?.label ?? 'This week', status: v.status, items: v.changed }] : [] }).map((l) => ['Where the numbers come from', l]),
     [],
-    ['Section', 'Field', 'Value', 'From the registers', 'Typed by hand?'],
+    ['Section', 'Field', 'Value', 'From the ERP', 'Added by hand', 'Typed earlier (not counted)'],
   ];
   for (const s of sections) {
     const title = `${s.n}. ${s.title}`;
-    s.fields.forEach((f, i) => aoa.push([i === 0 ? title : '', f.label, f.value ?? '', f.auto ? '' : f.records ?? '', f.auto ? 'Auto' : f.typed ? 'Yes' : '']));
-    s.notes.forEach((nt, i) => aoa.push([!s.fields.length && i === 0 ? title : '', nt.label, nt.text, '', '']));
+    s.fields.forEach((f, i) =>
+      aoa.push([i === 0 ? title : '', f.label, f.value ?? '', f.auto ? 'Auto' : (f.erp ?? ''), f.auto ? '' : (f.hand ?? 0), f.typedEarlier ?? '']));
+    s.notes.forEach((nt, i) => aoa.push([!s.fields.length && i === 0 ? title : '', nt.label, nt.text, '', '', '']));
   }
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [{ wch: 34 }, { wch: 40 }, { wch: 50 }, { wch: 18 }, { wch: 14 }];
+  ws['!cols'] = [{ wch: 34 }, { wch: 40 }, { wch: 50 }, { wch: 14 }, { wch: 14 }, { wch: 24 }];
   XLSX.utils.book_append_sheet(wb, ws, 'Weekly form');
   const used = new Set(['Weekly form']);
   for (const s of sections) {

@@ -11,9 +11,10 @@ import { notify, notifyRoles, getUserIdsByEmployeeIds } from '../utils/notify.js
 import { addDays, istStart, istEnd, todayIst, parseDayParam } from '../utils/istDate.js';
 import { checkRows, checkTotals, checkByArtist, rowHasArtist, accountForMode, responsibleOf, dueDayOf, expectedOf } from '../utils/collectionCheck.js';
 
+// serviceStart/serviceEnd and trialDate = the work's date(s), shown beside the day the collection was entered
 const collectionPopulate = [
-  { path: 'bookingId', select: 'bookingNumber customerName service totalOverAll status' },
-  { path: 'trialId', select: 'trialNumber clientName status' },
+  { path: 'bookingId', select: 'bookingNumber customerName service totalOverAll status serviceStart serviceEnd' },
+  { path: 'trialId', select: 'trialNumber clientName status trialDate' },
   { path: 'employeeId', select: 'name phone artistRole status' },
   { path: 'verifiedBy', select: 'name role' },
 ];

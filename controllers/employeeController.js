@@ -16,6 +16,7 @@ import { parseInstagramHandle } from '../utils/instagramHandle.js';
 import { creditQuietly, captionFilter, fillUnsetParts } from '../services/postCredit.js';
 import { authorizeUserChange } from '../utils/userAccess.js';
 import { cleanSkills } from '../utils/workParts.js';
+import { releaseOwnPhoto } from '../services/profilePhotos.js';
 
 // Employee fields tracked in the HR change log (pay, bank, IDs, job facts).
 const EMPLOYEE_AUDIT_FIELDS = [
@@ -572,6 +573,7 @@ export const updateEmployee = async (req, res) => {
       employee.departmentId = await departmentIdForName(department);
     }
     employee.category = category ?? employee.category ?? 'operations';
+    const oldPhoto = employee.profileImage || '';
     employee.profileImage = profileImage ?? employee.profileImage;
     const oldInstagram = employee.instagram || '';
     if (req.body.instagram !== undefined) {
@@ -650,6 +652,8 @@ export const updateEmployee = async (req, res) => {
       req, entity: 'Employee', entityId: employee._id, employeeId: employee._id,
       action: 'update', before: auditBefore, after: employee, fields: EMPLOYEE_AUDIT_FIELDS,
     });
+    // HR changed or took off a photo an artist had set herself: hers is let go (its file is removed by the stories clean-up)
+    await releaseOwnPhoto(employee._id, oldPhoto, employee.profileImage || '').catch((err) => console.warn('[employees] photo not let go:', err?.message ?? err));
     // a new Instagram handle: the posts that tag it (or tagged the old one) are credited again (the artists' portfolio)
     if ((employee.instagram || '') !== oldInstagram) await creditQuietly('an Instagram handle change', captionFilter([oldInstagram, employee.instagram]));
 

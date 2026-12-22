@@ -6,6 +6,7 @@
 // stand-in on this machine (files held in memory) — nothing leaves. Local throwaway DB (127.0.0.1:27099) only.
 // Run: node tests/e2e/artist-stories.e2e.mjs
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import { readdirSync } from 'node:fs';
 import express from 'express';
@@ -116,6 +117,26 @@ media._setStoryPosterMaker(async (url) => {
   framesAsked.push(url);
   return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]), Buffer.from('a frame')]);
 });
+// a stand-in Cloudinary for her profile photo (services/profilePhotos.js): what was kept, what was removed — Cloudinary is never reached
+const cld = { kept: new Map(), sources: [], removed: [], failSave: false, failRemove: false };
+const { _setProfilePhotoStore, PROFILE_PHOTO_FOLDER } = await import(new URL('services/profilePhotos.js', root));
+_setProfilePhotoStore({
+  save: async (source, { name }) => {
+    if (cld.failSave) throw new Error('Cloudinary is down');
+    const publicId = `${PROFILE_PHOTO_FOLDER}/${name}`;
+    cld.sources.push(source);
+    cld.kept.set(publicId, source);
+    return { url: `https://res.cloudinary.com/test/image/upload/v1/${publicId}.jpg`, publicId };
+  },
+  remove: async (publicId) => {
+    if (cld.failRemove) return false;
+    cld.removed.push(publicId);
+    cld.kept.delete(publicId);
+    return true;
+  },
+});
+const CLD_PHOTO = /^https:\/\/res\.cloudinary\.com\/test\/image\/upload\/v1\/team_n_profile_photos\/artist_[a-f0-9]{24}_\d{14}_[a-f0-9]{6}\.jpg$/;
+const publicIdOf = (url) => /(team_n_profile_photos\/[^/.]+)\.jpg$/.exec(url)?.[1] ?? '';
 // what a phone sends: a JPEG / an MP4 (their first bytes are checked)
 const JPEG = (n = 2000) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]), Buffer.alloc(n, 7)]);
 const MP4 = (n = 5000) => Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypmp42'), Buffer.alloc(n, 9)]);
@@ -197,6 +218,16 @@ const send = async (who, startPath, body, bytes, { finish = true } = {}) => {
     if (r.status !== 200) return { start, piece: { status: r.status, text: await r.text() } };
   }
   return { start, finish: finish ? await call('POST', `/artist-portfolio/uploads/${start.body.id}/finish`, who) : null };
+};
+/** Her new profile photo, as the app sends it now: one file in a form (field `photo`) → Cloudinary. */
+const setPhoto = async (who, bytes, { name = 'me.jpg', type = 'image/jpeg', field = 'photo' } = {}) => {
+  const form = new FormData();
+  if (bytes) form.append(field, new Blob([bytes], { type }), name);
+  const res = await fetch(`${base}/artist-portfolio/me/photo`, { method: 'POST', headers: who ? { authorization: `Bearer ${who.token}` } : {}, body: form });
+  const text = await res.text();
+  let json = {};
+  try { json = JSON.parse(text); } catch { /* not JSON */ }
+  return { status: res.status, body: json, text };
 };
 const post = (who, fileName, bytes, caption = '') => send(who, '/artist-portfolio/stories/upload', { fileName, caption }, bytes);
 const idle = () => new Promise((r) => setTimeout(r, 150)); // a video's picture is made in the background
@@ -541,50 +572,132 @@ await check('she deletes her own: gone from the Stories tab too', async () => {
 });
 
 console.log('Her profile photo');
-await check('she sets her own photo (into Dropbox); it is her photo everywhere, at our own address', async () => {
+await check('she sets her own photo: it is kept in Cloudinary (not Dropbox) and is her photo everywhere', async () => {
   const bytes = JPEG(3000);
-  const { start, finish } = await send(nihala, '/artist-portfolio/me/photo/upload', { fileName: 'me.jpg' }, bytes);
-  assert.equal(start.status, 201, start.text);
-  assert.equal(start.body.kind, 'profile');
-  assert.equal(finish.status, 201, finish.text);
-  assert.match(finish.body.photo, new RegExp(`^${origin}/api/artist-portfolio/photos/[a-f0-9]{32}$`));
-  assert.equal((await Employee.findById(nihala.emp._id).lean()).profileImage, finish.body.photo);
-  const pic = await open(finish.body.photo);
-  assert.equal(pic.status, 200);
-  assert.equal(pic.headers.get('content-type'), 'image/jpeg');
-  assert.match(pic.headers.get('cache-control'), /immutable/);
-  assert.deepEqual(Buffer.from(await pic.arrayBuffer()), bytes);
+  const r = await setPhoto(nihala, bytes);
+  assert.equal(r.status, 201, r.text);
+  assert.match(r.body.photo, CLD_PHOTO);
+  assert.ok(r.body.photo.includes(nihala.id), 'named by her employee id, never her name');
+  assert.equal(r.body.photoMine, true);
+  assert.equal((await Employee.findById(nihala.emp._id).lean()).profileImage, r.body.photo);
+  assert.deepEqual(cld.kept.get(publicIdOf(r.body.photo)), bytes);
+  assert.ok(![...dbx.files.keys()].some((p) => p.includes('/Profile photos/')), 'nothing in Dropbox');
   const me = await call('GET', '/artist-portfolio/me', nihala);
   assert.ok(JSON.stringify(me.body).includes('"photoMine":true'));
   assert.equal((await call('GET', `/artist-portfolio/people/${nihala.id}/stories`, sana)).body.photoMine, true);
-  const firstPath = [...dbx.files.keys()].find((p) => p.includes('/Profile photos/'));
-  assert.match(firstPath, /^\/Team N Works\/Profile photos\/Nihala P T \d{4}-\d{2}-\d{2} \d{6}\.jpg$/);
-  // a new one replaces it: the old file goes, its address stops
-  const second = await send(nihala, '/artist-portfolio/me/photo/upload', { fileName: 'me2.png' }, Buffer.concat([Buffer.from([0x89]), Buffer.from('PNG\r\n\x1a\n'), Buffer.alloc(300, 2)]));
-  assert.equal(second.finish.status, 201);
-  assert.ok(dbx.deleted.includes(firstPath));
-  assert.equal((await open(finish.body.photo)).status, 404);
-  assert.equal((await open(second.finish.body.photo)).headers.get('content-type'), 'image/png');
+  // a new one replaces it: the old one is removed from Cloudinary
+  const second = await setPhoto(nihala, Buffer.concat([Buffer.from([0x89]), Buffer.from('PNG\r\n\x1a\n'), Buffer.alloc(300, 2)]), { name: 'me2.png', type: 'image/png' });
+  assert.equal(second.status, 201, second.text);
+  assert.notEqual(second.body.photo, r.body.photo);
+  assert.ok(cld.removed.includes(publicIdOf(r.body.photo)));
   assert.equal(await ArtistPhoto.countDocuments({ employeeId: nihala.emp._id }), 1);
   // taken off
   assert.equal((await call('DELETE', '/artist-portfolio/me/photo', nihala)).status, 200);
   assert.equal((await Employee.findById(nihala.emp._id).lean()).profileImage, '');
-  assert.equal((await open(second.finish.body.photo)).status, 404);
+  assert.ok(cld.removed.includes(publicIdOf(second.body.photo)));
   assert.equal(await ArtistPhoto.countDocuments({ employeeId: nihala.emp._id }), 0);
-  assert.ok(![...dbx.files.keys()].some((p) => p.includes('/Profile photos/Nihala')));
+});
+await check('an older app (pieces into Dropbox): the photo is copied into Cloudinary and its Dropbox file removed', async () => {
+  const { start, finish } = await send(nihala, '/artist-portfolio/me/photo/upload', { fileName: 'me.jpg' }, JPEG(3000));
+  assert.equal(start.status, 201, start.text);
+  assert.equal(start.body.kind, 'profile');
+  assert.equal(finish.status, 201, finish.text);
+  assert.match(finish.body.photo, CLD_PHOTO);
+  assert.equal((await Employee.findById(nihala.emp._id).lean()).profileImage, finish.body.photo);
+  // Cloudinary was given Dropbox's short-lived link to the file, and the file was then removed from Dropbox
+  const path = dbx.links.get(cld.sources.at(-1));
+  assert.match(path, /^\/Team N Works\/Profile photos\/Nihala P T \d{4}-\d{2}-\d{2} \d{6}\.jpg$/);
+  assert.ok(dbx.deleted.includes(path));
+  assert.ok(![...dbx.files.keys()].some((p) => p.includes('/Profile photos/')));
+  assert.equal((await call('DELETE', '/artist-portfolio/me/photo', nihala)).status, 200);
+  assert.ok(cld.removed.includes(publicIdOf(finish.body.photo)));
+});
+await check('a photo she set in Dropbox before still shows; replacing or taking it off removes its Dropbox file', async () => {
+  const OLD = '/Team N Works/Profile photos/Nihala P T old.jpg';
+  const setOld = async () => {
+    const token = crypto.randomBytes(16).toString('hex');
+    dbx.files.set(OLD, JPEG(500));
+    await ArtistPhoto.create({ employeeId: nihala.emp._id, token, path: OLD, bytes: 512 });
+    const photo = `${origin}/api/artist-portfolio/photos/${token}`;
+    await Employee.updateOne({ _id: nihala.emp._id }, { $set: { profileImage: photo } });
+    return photo;
+  };
+  const old = await setOld();
+  const pic = await open(old);
+  assert.equal(pic.status, 200);
+  assert.equal(pic.headers.get('content-type'), 'image/jpeg');
+  assert.equal((await call('GET', `/artist-portfolio/people/${nihala.id}/stories`, sana)).body.photoMine, true);
+  const r = await setPhoto(nihala, JPEG());
+  assert.equal(r.status, 201, r.text);
+  assert.ok(dbx.deleted.includes(OLD));
+  assert.equal((await open(old)).status, 404);
+  assert.equal((await call('DELETE', '/artist-portfolio/me/photo', nihala)).status, 200);
+  // taken off while it is still the Dropbox one
+  const again = await setOld();
+  dbx.deleted.length = 0;
+  assert.equal((await call('DELETE', '/artist-portfolio/me/photo', nihala)).status, 200);
+  assert.ok(dbx.deleted.includes(OLD));
+  assert.equal((await open(again)).status, 404);
+  assert.equal(await ArtistPhoto.countDocuments({ employeeId: nihala.emp._id }), 0);
+});
+await check('a Cloudinary record is never served from our Dropbox address', async () => {
+  const r = await setPhoto(nihala, JPEG());
+  const p = await ArtistPhoto.findOne({ employeeId: nihala.emp._id, current: true }).lean();
+  assert.equal(p.url, r.body.photo);
+  assert.equal((await open(`${base}/artist-portfolio/photos/${p.token}`)).status, 404);
+  assert.equal((await call('DELETE', '/artist-portfolio/me/photo', nihala)).status, 200);
+});
+await check('Cloudinary down: nothing changes (said plainly); a removal it refused is tried again by the clean-up', async () => {
+  cld.failSave = true;
+  try {
+    const r = await setPhoto(nihala, JPEG());
+    assert.equal(r.status, 502);
+    assert.match(r.body.message, /could not be saved/);
+    assert.equal((await Employee.findById(nihala.emp._id).lean()).profileImage, '');
+    assert.equal(await ArtistPhoto.countDocuments({ employeeId: nihala.emp._id }), 0);
+  } finally {
+    cld.failSave = false;
+  }
+  const first = await setPhoto(nihala, JPEG());
+  cld.failRemove = true;
+  try {
+    assert.equal((await setPhoto(nihala, JPEG())).status, 201);
+  } finally {
+    cld.failRemove = false;
+  }
+  assert.equal(await ArtistPhoto.countDocuments({ employeeId: nihala.emp._id, current: false }), 1, 'kept until its file is gone');
+  _resetStorySweep();
+  const done = await sweepStories(new Date());
+  assert.equal(done.photos, 1);
+  assert.ok(cld.removed.includes(publicIdOf(first.body.photo)));
+  assert.equal(await ArtistPhoto.countDocuments({ employeeId: nihala.emp._id }), 1);
+  assert.equal((await call('DELETE', '/artist-portfolio/me/photo', nihala)).status, 200);
 });
 await check('HR\'s photo stays HR\'s to change; a video, a big file or a photo of someone else\'s address is refused', async () => {
   assert.equal((await call('DELETE', '/artist-portfolio/me/photo', sana)).status, 409);
   assert.equal((await Employee.findById(sana.emp._id).lean()).profileImage, HR_PHOTO);
+  assert.equal((await setPhoto(sana, MP4(), { name: 'a.jpg', type: 'image/jpeg' })).status, 415, 'a video named .jpg');
+  assert.equal((await setPhoto(sana, MP4(), { name: 'a.mp4', type: 'video/mp4' })).status, 415);
+  assert.equal((await setPhoto(sana, JPEG(11 * 1024 * 1024))).status, 413);
+  assert.equal((await setPhoto(sana, null)).status, 400, 'no photo in the form');
+  assert.equal((await setPhoto(sana, JPEG(), { field: 'image' })).status, 415, 'the wrong field');
+  assert.equal((await Employee.findById(sana.emp._id).lean()).profileImage, HR_PHOTO);
+  // the older app's way refuses the same
   assert.equal((await call('POST', '/artist-portfolio/me/photo/upload', sana, { fileName: 'a.jpg', size: 11 * 1024 * 1024 })).status, 400);
   assert.equal((await call('POST', '/artist-portfolio/me/photo/upload', sana, { fileName: 'a.mp4', size: 10 })).status, 400);
   const fake = await send(sana, '/artist-portfolio/me/photo/upload', { fileName: 'a.jpg' }, MP4());
   assert.equal(fake.piece?.status, 415, 'a video named .jpg');
   assert.equal((await Employee.findById(sana.emp._id).lean()).profileImage, HR_PHOTO);
-  // a profile address someone typed in (HR could paste one): not hers to take off
+  // a profile address someone typed in (HR could paste one) — ours or one in her Cloudinary folder: not hers to take off
   await Employee.updateOne({ _id: fida.emp._id }, { $set: { profileImage: `${origin}/api/artist-portfolio/photos/${'a'.repeat(32)}` } });
   assert.equal((await call('DELETE', '/artist-portfolio/me/photo', fida)).status, 409);
-  for (const who of [mkt, ceo]) assert.equal((await call('POST', '/artist-portfolio/me/photo/upload', who, { fileName: 'a.jpg', size: 10 })).status, 403);
+  await Employee.updateOne({ _id: fida.emp._id }, { $set: { profileImage: 'https://res.cloudinary.com/x/image/upload/v1/team_n_profile_photos/someone.jpg' } });
+  assert.equal((await call('DELETE', '/artist-portfolio/me/photo', fida)).status, 409);
+  for (const who of [mkt, ceo]) {
+    assert.equal((await setPhoto(who, JPEG())).status, 403);
+    assert.equal((await call('POST', '/artist-portfolio/me/photo/upload', who, { fileName: 'a.jpg', size: 10 })).status, 403);
+  }
+  assert.equal((await setPhoto(null, JPEG())).status, 401);
   assert.equal((await open(`${base}/artist-portfolio/photos/../../stories`)).status, 404);
 });
 await check('only another\'s upload: nobody sends pieces into hers', async () => {
@@ -601,6 +714,10 @@ await check('nothing can be sent (said plainly); the stories still read', async 
     assert.equal(s.status, 409);
     assert.match(s.body.message, /Dropbox is not connected/);
     assert.equal((await call('POST', '/artist-portfolio/me/photo/upload', nihala, { fileName: 'a.jpg', size: 10 })).status, 409);
+    // her profile photo does not need Dropbox any more
+    const p = await setPhoto(nihala, JPEG());
+    assert.equal(p.status, 201, p.text);
+    assert.equal((await call('DELETE', '/artist-portfolio/me/photo', nihala)).status, 200);
     const r = await call('GET', '/artist-portfolio/stories', nihala);
     assert.equal(r.status, 200);
     assert.equal(r.body.canPost, false);

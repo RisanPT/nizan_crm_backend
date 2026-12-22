@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { crmWeekPdf, crmWeekXlsx, weekFormSections } from '../services/crmWeekExport.js';
-import { OVERRIDE_FIELDS, effectiveCounts } from '../utils/crmReportFigures.js';
+import { OVERRIDE_FIELDS, effectiveCounts, reportFigures, weekPeriod } from '../utils/crmReportFigures.js';
+import { REGISTERS } from '../utils/crmRegisters.js';
 
 const records = Object.fromEntries(Object.keys(OVERRIDE_FIELDS).map((k, i) => [k, (i % 4) + 1]));
 const view = (extra = {}) => {
@@ -13,7 +14,8 @@ const view = (extra = {}) => {
     preparedBy: 'Asha',
     reviewedBy: '',
     records,
-    effective: effectiveCounts(records, overrides),
+    effective: effectiveCounts(records),
+    sources: Object.fromEntries(Object.keys(records).map((k) => [k, k === 'newClients' ? { erp: 0, hand: 1 } : { erp: records[k], hand: 0 }])),
     typed: { overrides, notes: { remarks: 'Two artists short on Sunday', formsPendingReason: 'Awaiting reply' }, mainPendingReason: '', staffAllocatedUpTo: '' },
     auto: { trialsBookedMonth: 6, monthLabel: 'December 2026', latestFormSentOn: '2026-12-10', averageRating: 4.5, leaveApplied: 2, staffAllocatedUpTo: '2026-12-20', mainPendingReason: 'Travelling' },
     lists: {
@@ -30,15 +32,15 @@ const view = (extra = {}) => {
   };
 };
 
-test('the thirteen sections in the form\'s order; a typed count is marked with the registers\' figure beside it', () => {
+test('the thirteen sections in the form\'s order; each count is the rows\' count, split ERP / by hand; a number typed before is history', () => {
   const s = weekFormSections(view());
   assert.deepEqual(s.map((x) => x.n), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
   const nc = s[0].fields.find((f) => f.label === 'New clients');
-  assert.deepEqual([nc.value, nc.typed, nc.records], [9, true, 1]);
+  assert.deepEqual([nc.value, nc.erp, nc.hand, nc.typedEarlier], [1, 0, 1, 9], 'the 9 typed before is not the count');
   const fu = s[0].fields.find((f) => f.label === 'Follow-up clients');
-  assert.equal(fu.typed, false);
-  // the Auto total follows the typed figure
-  assert.equal(s[0].fields.find((f) => f.auto).value, 9 + records.followUpClients + records.supportClients);
+  assert.deepEqual([fu.hand, fu.typedEarlier], [0, null]);
+  // the Auto total is the rows' counts added up
+  assert.equal(s[0].fields.find((f) => f.auto).value, records.newClients + records.followUpClients + records.supportClients);
 });
 
 test('the Auto figures, the notes typed in and the week\'s rows', () => {
@@ -63,7 +65,7 @@ test('a typed "staff allocated up to" and main pending reason win over the regis
 });
 
 test('the PDF and the Excel are made (an empty week too)', async () => {
-  for (const v of [view(), view({ lists: {}, typed: { overrides: {}, notes: {} }, effective: effectiveCounts(records, {}) })]) {
+  for (const v of [view(), view({ lists: {}, typed: { overrides: {}, notes: {} }, effective: effectiveCounts(records) })]) {
     const doc = crmWeekPdf(v, { exportedOn: '2026-12-14', exportedBy: 'Meera' });
     const chunks = [];
     doc.on('data', (c) => chunks.push(c));
@@ -74,4 +76,28 @@ test('the PDF and the Excel are made (an empty week too)', async () => {
     const buf = await crmWeekXlsx(v, { exportedOn: '2026-12-14' });
     assert.equal(buf.subarray(0, 2).toString(), 'PK');
   }
+});
+
+// the pages of a made PDF, each [width, height] (pdfkit writes the page boxes as plain text)
+const pdfPages = async (doc) => {
+  const chunks = [];
+  doc.on('data', (c) => chunks.push(c));
+  const done = new Promise((r) => doc.on('end', r));
+  doc.end();
+  await done;
+  const raw = Buffer.concat(chunks).toString('latin1');
+  return [...raw.matchAll(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/g)].map((m) => [Number(m[1]), Number(m[2])]);
+};
+
+test('with the week\'s dashboard, the PDF opens with its three landscape pages, then the form on portrait pages', async () => {
+  const period = weekPeriod('2026-12-07');
+  const rows = Object.fromEntries(Object.keys(REGISTERS).map((k) => [k, []]));
+  const figures = reportFigures({ rows, period, today: '2026-12-14' });
+  const meta = { preparedBy: 'Asha', approvedBy: '', exportedOn: '2026-12-14', exportedBy: 'Meera' };
+  const alone = await pdfPages(crmWeekPdf(view(), meta));
+  const both = await pdfPages(crmWeekPdf(view(), meta, { figures, period, meta }));
+  assert.ok(alone.length >= 1 && alone.every(([w, h]) => w < h), 'the form alone: portrait pages');
+  assert.equal(both.length, alone.length + 3);
+  assert.ok(both.slice(0, 3).every(([w, h]) => w > h), 'the dashboard first, landscape');
+  assert.deepEqual(both.slice(3), alone, 'then the same form pages');
 });

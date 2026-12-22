@@ -3,8 +3,9 @@ import ArtistStory from '../models/ArtistStory.js';
 import StoryHighlight from '../models/StoryHighlight.js';
 import Employee from '../models/Employee.js';
 import ArtistPhoto from '../models/ArtistPhoto.js';
-import { EXPIRED_KEEP_MS, STORY_LIBRARY_PAGE, UPLOAD_KEEP_MS, istMonthRange, profilePhotoTokenOf, ringsOf } from '../utils/storyRules.js';
+import { EXPIRED_KEEP_MS, STORY_LIBRARY_PAGE, UPLOAD_KEEP_MS, isOwnProfilePhoto, istMonthRange, ringsOf } from '../utils/storyRules.js';
 import { deleteDropboxFile, makePoster } from './storyMedia.js';
+import { deleteKeptPhoto } from './profilePhotos.js';
 
 // THE ARTISTS' STORIES (utils/storyRules.js): the rings at the top of the Artist Gallery and the Portfolio, one artist's stories and
 // Highlights, the Creative Director's Stories tab (every story, kept for good), video stories' pictures, and the clean-up in Dropbox (no timer: run when the stories are read, at most once an
@@ -85,7 +86,7 @@ export const artistStories = async ({ employeeId, me = '', mine = false, now = n
     employeeId: idOf(employeeId),
     name: emp.name ?? '',
     photo: emp.profileImage ?? '',
-    photoMine: !!profilePhotoTokenOf(emp.profileImage),
+    photoMine: isOwnProfilePhoto(emp.profileImage),
     stories: live.map((story) => storyView(story, { me, mine, now, link })),
     highlights: await highlightCards(highlights, { link }),
   };
@@ -261,7 +262,7 @@ export const sweepStories = async (now = new Date(), { limit = 50 } = {}) => {
 
   const oldPhotos = await ArtistPhoto.find({ current: false }).limit(limit).lean();
   for (const p of oldPhotos) {
-    if (await deleteDropboxFile(p.path)) {
+    if (await deleteKeptPhoto(p)) {
       await ArtistPhoto.deleteOne({ _id: p._id, current: false });
       done.photos += 1;
     }

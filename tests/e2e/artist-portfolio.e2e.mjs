@@ -315,6 +315,13 @@ await check('Other Artists: colleagues\' published work — NEVER the client, th
   for (const leak of ['Fathima', 'Amina', 'Bride day', 'Fathima party', 'BK-2', String(B2), 'caption', 'bookingId', 'title']) assert.equal(r.text.includes(leak), false, `leaks ${leak}`);
   const p3 = r.body.posts.find((p) => p.id === String(P3._id));
   assert.deepEqual(p3.artists.map((a) => a.name), ['Fida']);
+  // her profile photo goes with her posts (the Reels / video player's avatar showed initials only)
+  assert.deepEqual(p3.photos, {}, 'no photo yet: none');
+  const photo = 'https://api.test/api/artist-portfolio/photos/' + 'a'.repeat(32);
+  await Employee.updateOne({ _id: fida.id }, { $set: { profileImage: photo } });
+  const withPhoto = (await call('GET', '/artist-portfolio/others', nihala)).body.posts.find((p) => p.id === String(P3._id));
+  assert.deepEqual(withPhoto.photos, { [fida.id]: photo });
+  await Employee.updateOne({ _id: fida.id }, { $set: { profileImage: '' } });
   assert.deepEqual((await call('GET', '/artist-portfolio/others?artist=' + fida.id, nihala)).body.total, 2);
   assert.deepEqual((await call('GET', '/artist-portfolio/others?look=party', nihala)).body.posts.map((p) => p.id), [String(P3._id)]);
   assert.equal((await call('GET', '/artist-portfolio/others', head)).body.total, 5, 'the head sees everyone\'s');

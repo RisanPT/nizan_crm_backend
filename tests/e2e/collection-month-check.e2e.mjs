@@ -274,6 +274,16 @@ await check('the single verify still works (the shared path)', async () => {
   assert.equal((await call('PUT', `/collections/${c._id}/verify`, sales, { status: 'verified' })).status, 403);
 });
 
+await check('the Artist Finance list carries each collection\'s work days and when it was entered', async () => {
+  const r = await call('GET', '/collections?page=1&limit=100', accounts);
+  assert.equal(r.status, 200);
+  const c = r.body.items.find((x) => String(x._id) === String(pendCash._id));
+  assert.ok(c, 'the pending cash collection is listed');
+  assert.equal(new Date(c.bookingId.serviceStart).getTime(), waiting.serviceStart.getTime(), 'the work\'s first day');
+  assert.equal(new Date(c.bookingId.serviceEnd).getTime(), waiting.serviceEnd.getTime());
+  assert.ok(c.createdAt, 'the entry date');
+});
+
 server.close();
 await mongoose.connection.dropDatabase();
 await mongoose.disconnect();

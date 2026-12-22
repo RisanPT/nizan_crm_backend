@@ -76,6 +76,14 @@ test('her own post: everything about her own work, the kept picture first', () =
   assert.equal(myPostView({ ...post, portfolioThumbUrl: '', thumbUrl: '' }).picture, 'https://cdn/ig.jpg');
 });
 
+test('a colleague\'s post carries its artists\' profile photos for the player\'s avatar — only theirs, only ones that exist', () => {
+  const names = new Map([['me', 'Nihala'], ['asst', 'Anu']]);
+  const photos = new Map([['me', 'https://api/api/artist-portfolio/photos/abc'], ['asst', ''], ['other', 'https://x/y.jpg']]);
+  assert.deepEqual(othersPostView(post, names, { photos }).photos, { me: 'https://api/api/artist-portfolio/photos/abc' }, 'no empty photo, nobody else');
+  assert.deepEqual(othersPostView(post, names).photos, {}, 'none given: none');
+  assert.deepEqual(othersPostView(post, new Map([['asst', 'Anu']]), { photos }).photos, {}, 'an artist no longer there: no photo either');
+});
+
 test('a colleague\'s post NEVER carries the client: no title, caption, booking — only the look, the artists and the likes', () => {
   const v = othersPostView(post, new Map([['me', 'Nihala'], ['asst', 'Anu']]), { myReviews: [{ artistId: 'asst', overall: 4 }] });
   const text = JSON.stringify(v);

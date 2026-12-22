@@ -3,7 +3,7 @@ import CrmMonthNote from '../models/CrmMonthNote.js';
 import CrmRegisterRow from '../models/CrmRegisterRow.js';
 import CrmWeekReport from '../models/CrmWeekReport.js';
 import { crmViewerOf } from '../utils/crmAccess.js';
-import { REGISTERS, REGISTER_KEYS, cleanCells, companyOf, registerSpec, rowDay } from '../utils/crmRegisters.js';
+import { REGISTERS, REGISTER_KEYS, cleanCells, companyOf, dupKeyOf, registerSpec, rowDay } from '../utils/crmRegisters.js';
 import { cleanWeekInput, countProblems, effectiveCounts, isLockedDay, resolvePeriod, weekCounts, weekPeriod } from '../utils/crmReportFigures.js';
 import { roleGroupOf } from '../utils/userAccess.js';
 import { istDayKey, isDay } from '../utils/istDate.js';
@@ -70,6 +70,8 @@ export const getDashboard = route(async (req, res) => {
   res.json({
     figures: d.figures,
     weeks: d.weeks,
+    check: d.check,
+    changes: d.changes,
     monthRemark: d.monthRemark,
     viewer: req.crmViewer,
     canEdit: canWrite(req.crmViewer),
@@ -84,8 +86,8 @@ export const listRegisters = route(async (req, res) => {
   res.json({ registers: keys.map(registerSpec), canEdit: canWrite(req.crmViewer), isManagement: isManagement(req.crmViewer) });
 });
 
-// @route GET /api/crm-report/registers/:key?period=…&q=&page=&limit= — the register's rows in the period (a row is in when any of its
-// dates is), newest first
+// @route GET /api/crm-report/registers/:key?period=…&q=&source=erp|hand&page=&limit= — the register's rows in the period (a row is in
+// when any of its dates is), newest first; ?source=hand only the rows added by hand (who added each, and why), ?source=erp the ERP's
 export const getRegister = route(async (req, res) => {
   const key = req.params.key;
   register(key);
@@ -95,6 +97,9 @@ export const getRegister = route(async (req, res) => {
   const words = String(req.query.q ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
   let rows = loaded[key].filter((r) => key === 'staff' || anyDateIn(key, r, period.from, period.to));
   if (words.length) rows = rows.filter((r) => words.every((w) => Object.values(r.cells).join(' ').toLowerCase().includes(w)));
+  const source = String(req.query.source ?? '').trim().toLowerCase();
+  if (source && !['erp', 'hand'].includes(source)) fail(400, 'source must be erp or hand.');
+  if (source) rows = rows.filter((r) => (source === 'hand' ? r.auto === false : r.auto !== false));
   const locked = await lockedWeeks();
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
   const page = Math.max(1, Number(req.query.page) || 1);
@@ -112,7 +117,23 @@ export const getRegister = route(async (req, res) => {
   });
 });
 
-// @route POST /api/crm-report/registers/:key { cells } — a row typed by hand
+// Why a row was added by hand (what the ERP missed): up to 200 characters.
+const reasonOf = (body) => {
+  const r = String(body?.reason ?? '').trim();
+  if (r.length > 200) fail(400, 'The reason is too long (at most 200 characters).');
+  return r;
+};
+
+/// A row from the ERP that is the same as [cells] (the same person on the same day) — adding it by hand would count it twice.
+const erpTwin = async (key, cells) => {
+  const want = dupKeyOf(key, cells);
+  const day = rowDay(key, cells);
+  if (!want || !day) return null;
+  const loaded = await loadRegisters({ keys: [key], from: day, to: day, today: today() });
+  return (loaded[key] ?? []).find((r) => r.auto && dupKeyOf(key, r.cells) === want) ?? null;
+};
+
+// @route POST /api/crm-report/registers/:key { cells, reason } — a row added by hand (what the ERP missed: who added it is kept, and why)
 export const addRow = route(async (req, res) => {
   mustWrite(req);
   const key = req.params.key;
@@ -126,11 +147,14 @@ export const addRow = route(async (req, res) => {
   if (key === 'staff' && !isManagement(req.crmViewer)) cells.decision = 'Pending';
   const day = rowDay(key, cells);
   await lockCheck(day);
-  const doc = await CrmRegisterRow.create({ register: key, refId: '', day, cells, createdBy: req.user._id, createdByName: req.user.name ?? '', updatedBy: req.user._id, updatedByName: req.user.name ?? '' });
-  res.status(201).json({ row: { id: String(doc._id), refId: '', auto: false, day, cells } });
+  const reason = reasonOf(req.body);
+  const twin = await erpTwin(key, cells);
+  if (twin) fail(409, `This is already in the register from the ERP (${twin.cells.client ?? twin.cells.bride ?? 'the same person'}, ${day}). Fill in that row instead of adding it again.`);
+  const doc = await CrmRegisterRow.create({ register: key, refId: '', day, cells, reason, createdBy: req.user._id, createdByName: req.user.name ?? '', updatedBy: req.user._id, updatedByName: req.user.name ?? '' });
+  res.status(201).json({ row: { id: String(doc._id), refId: '', auto: false, day, cells, addedBy: doc.createdByName, reason } });
 });
 
-// @route PUT /api/crm-report/registers/:key/rows/:id { cells } — change a typed row (staff decision: management only)
+// @route PUT /api/crm-report/registers/:key/rows/:id { cells, reason? } — change a typed row (staff decision: management only)
 export const updateRow = route(async (req, res) => {
   const key = req.params.key;
   register(key);
@@ -148,11 +172,12 @@ export const updateRow = route(async (req, res) => {
   await lockCheck(day);
   doc.cells = cells;
   doc.day = day;
+  if (req.body?.reason !== undefined) doc.reason = reasonOf(req.body);
   doc.updatedBy = req.user._id;
   doc.updatedByName = req.user.name ?? '';
   doc.markModified('cells');
   await doc.save();
-  res.json({ row: { id: String(doc._id), refId: '', auto: false, day, cells } });
+  res.json({ row: { id: String(doc._id), refId: '', auto: false, day, cells, addedBy: doc.createdByName ?? '', reason: doc.reason ?? '' } });
 });
 
 // @route DELETE /api/crm-report/registers/:key/rows/:id — remove a typed row
@@ -222,7 +247,8 @@ export const getWeek = route(async (req, res) => {
   res.json(viewJson(req, await weekViewFor({ day: weekDay(req), today: today() })));
 });
 
-// @route PUT /api/crm-report/week { week, overrides?, notes?, mainPendingReason?, staffAllocatedUpTo? } — save the draft
+// @route PUT /api/crm-report/week { week, notes?, mainPendingReason?, staffAllocatedUpTo? } — save the draft. The counts are not typed:
+// they come from the register rows (overrides sent by an older app are ignored; the ones typed before are kept as history).
 export const saveWeek = route(async (req, res) => {
   mustWrite(req);
   const week = weekPeriod(weekDay(req));
@@ -232,14 +258,13 @@ export const saveWeek = route(async (req, res) => {
   if (doc.status !== 'draft') fail(409, doc.status === 'approved' ? 'This week is approved and locked.' : 'This week is handed in. Reopen it to change it.');
   const typed = doc.typed?.toObject?.() ?? doc.typed ?? {};
   const next = {
-    overrides: { ...(typed.overrides ?? {}), ...(out.typed.overrides ?? {}) },
+    overrides: { ...(typed.overrides ?? {}) },
     notes: { ...(typed.notes ?? {}), ...(out.typed.notes ?? {}) },
     mainPendingReason: out.typed.mainPendingReason ?? typed.mainPendingReason ?? '',
     staffAllocatedUpTo: out.typed.staffAllocatedUpTo ?? typed.staffAllocatedUpTo ?? '',
   };
-  for (const k of Object.keys(next.overrides)) if (next.overrides[k] == null) delete next.overrides[k];
   const v = await weekViewFor({ day: week.from, today: today() });
-  const problem = countProblems(effectiveCounts(v.records, next.overrides));
+  const problem = countProblems(effectiveCounts(v.records));
   if (problem) fail(400, problem);
   doc.typed = next;
   doc.markModified('typed');
@@ -311,6 +336,16 @@ export const saveMonthNote = route(async (req, res) => {
   res.json({ month, remark });
 });
 
+// who prepared and approved the weeks of a dashboard, and who exports it — the report file's header line
+const reportMeta = (req, d) => ({
+  preparedBy: [...new Set(d.weeks.map((w) => w.preparedBy).filter(Boolean))].join(', '),
+  approvedBy: [...new Set(d.weeks.filter((w) => w.status === 'approved').map((w) => w.reviewedBy).filter(Boolean))].join(', '),
+  exportedOn: today(),
+  exportedBy: req.user?.name ?? '',
+  check: d.check ?? null,
+  changes: d.changes ?? [],
+});
+
 // @route GET /api/crm-report/export?format=pdf|xlsx&period=… — "CRM_Report_Week48_2026.pdf" / "CRM_Report_Nov_2026.xlsx"
 export const exportReport = route(async (req, res) => {
   mustRead(req);
@@ -318,13 +353,7 @@ export const exportReport = route(async (req, res) => {
   if (!['pdf', 'xlsx'].includes(format)) fail(400, 'format must be pdf or xlsx.');
   const period = periodOf(req.query);
   const d = await dashboardFor({ period, today: today() });
-  const approved = d.weeks.filter((w) => w.status === 'approved');
-  const meta = {
-    preparedBy: [...new Set(d.weeks.map((w) => w.preparedBy).filter(Boolean))].join(', '),
-    approvedBy: [...new Set(approved.map((w) => w.reviewedBy).filter(Boolean))].join(', '),
-    exportedOn: today(),
-    exportedBy: req.user?.name ?? '',
-  };
+  const meta = reportMeta(req, d);
   const name = `CRM_Report_${period.fileTag}.${format}`;
   res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
   if (format === 'xlsx') {
@@ -338,13 +367,15 @@ export const exportReport = route(async (req, res) => {
 });
 
 // @route GET /api/crm-report/week/export?week=<any day of it>&format=pdf|xlsx — one week's form as it was entered (the typed figures,
-// the Auto ones, the notes and the week's rows), to download
+// the Auto ones, the notes and the week's rows), to download; the PDF starts with that week's dashboard (the Report tab's pages)
 export const exportWeek = route(async (req, res) => {
   mustRead(req);
   const format = String(req.query.format ?? 'pdf').toLowerCase();
   if (!['pdf', 'xlsx'].includes(format)) fail(400, 'format must be pdf or xlsx.');
   const v = await weekViewFor({ day: weekDay(req), today: today() });
   const meta = { exportedOn: today(), exportedBy: req.user?.name ?? '' };
+  const period = weekPeriod(v.week.from);
+  const dash = format === 'pdf' ? await dashboardFor({ period, today: today() }) : null;
   const name = `CRM_Weekly_Report_${v.week.fileTag}.${format}`;
   res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
   if (format === 'xlsx') {
@@ -352,7 +383,7 @@ export const exportWeek = route(async (req, res) => {
     return res.send(await crmWeekXlsx(v, meta));
   }
   res.setHeader('Content-Type', 'application/pdf');
-  const pdf = crmWeekPdf(v, meta);
+  const pdf = crmWeekPdf(v, meta, { figures: dash.figures, period, meta: reportMeta(req, dash) });
   pdf.pipe(res);
   pdf.end();
 });

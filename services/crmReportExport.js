@@ -87,26 +87,73 @@ const header = (doc, title, sub) => {
   doc.font('Helvetica').fontSize(8.5).fillColor(BRAND.goldText).text(sub, M, 37, { width: W - 2 * M, lineBreak: false, ellipsis: true });
 };
 
+// Whether the numbers were checked (meta.check: { level, line }) — at the right of the first page's band.
+const CHECK_COLOR = { approved: '#BFE8C8', waiting: BRAND.goldText, draft: '#F6C4C4' };
+const checkLine = (doc, check) => {
+  if (!check?.line) return;
+  const word = check.level === 'approved' ? 'APPROVED' : check.level === 'waiting' ? 'WAITING FOR APPROVAL' : 'NOT APPROVED';
+  doc.font('Helvetica-Bold').fontSize(8.5).fillColor(CHECK_COLOR[check.level] ?? '#FFFFFF').text(`${word} · ${check.line}`, W / 2, 18, { width: W / 2 - M, align: 'right', lineBreak: false, ellipsis: true });
+};
+
+// "ERP 6 · by hand 3" at the top right of a card, when some of its count came from rows added by hand
+const hand = (f, key) => f.sources?.[key]?.hand ?? 0;
+const srcTag = (doc, f, key, x, y, w) => {
+  const s = f.sources?.[key];
+  if (!s?.hand) return;
+  label(doc, `ERP ${s.erp} · added by hand ${s.hand}`, x + w - 194, y + 14, 180, { size: 7, color: PRIMARY, align: 'right', bold: true });
+};
+
+/// Where the numbers come from: the rows added by hand (and by whom), and the weeks whose counts changed after they were handed in.
+export const sourceLines = (f, meta = {}) => {
+  const out = [];
+  const bh = f.byHand;
+  if (bh?.total) {
+    const parts = bh.registers.map((r) => `${r.title} ${r.count}${r.people.length ? ` (${r.people.join(', ')})` : ''}`);
+    out.push(`Added by hand this period: ${bh.total} row${bh.total === 1 ? '' : 's'} — ${parts.join('; ')}. Everything else is from the ERP.`);
+  } else if (bh) {
+    out.push('Every number is from the ERP — no rows were added by hand this period.');
+  }
+  for (const c of meta.changes ?? []) {
+    const items = c.items.map((i) => `${i.label} ${i.was} → ${i.now}`).join(', ');
+    out.push(`${c.week} changed after it was ${c.status === 'approved' ? 'approved' : 'handed in'}: ${items}.`);
+  }
+  return out;
+};
+
 const periodLine = (period, meta) => {
   const what = period.kind === 'week' ? `Weekly report: ${period.label}` : period.kind === 'month' ? `Monthly report: ${period.label} (${day(period.from)} – ${day(period.to)})` : `Report: ${period.label}`;
   return `${what}  ·  Prepared by ${meta.preparedBy || '—'}  ·  Approved by ${meta.approvedBy || '—'}  ·  Exported ${day(meta.exportedOn, true)}`;
 };
 
 /// The report as a PDF (a PDFKit document — pipe it, then end it).
-export const crmReportPdf = ({ figures: f, period, meta }) => {
+export const crmReportPdf = ({ figures, period, meta }) => {
   const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 0, bufferPages: true, info: { Title: `CRM Report ${period.label}`, Author: 'Team N Makeovers' } });
+  drawCrmReport(doc, { figures, period, meta });
+  const range = doc.bufferedPageRange();
+  for (let i = range.start; i < range.start + range.count; i++) {
+    doc.switchToPage(i);
+    doc.font('Helvetica').fontSize(7).fillColor(MUTED).text(`CRM Weekly and Monthly Report · Team N Makeovers · Page ${i + 1} of ${range.count}`, 0, H - 16, { width: W, align: 'center', lineBreak: false });
+  }
+  return doc;
+};
+
+/// The report's three landscape pages (the dashboard), drawn into [doc] from its current page on — the page must be A4 landscape.
+/// No page footers: the file that holds them writes its own (the weekly form's PDF puts these pages before the form).
+export const drawCrmReport = (doc, { figures: f, period, meta }) => {
   const colW = (W - 2 * M - GAP) / 2;
   const x2 = M + colW + GAP;
 
   // ── page 1: the KPIs, 1 clients, 2 Nizan vs Team, 3 trials, 4 verification
   header(doc, 'Team N Makeovers · CRM Weekly & Monthly Report', periodLine(period, meta));
+  checkLine(doc, meta.check);
+  const byHand = (key) => (hand(f, key) ? ` · ${hand(f, key)} by hand` : '');
   const kpis = [
-    ['Clients handled', n(f.kpis.clients), period.kind === 'month' ? `in ${period.label.split(' ')[0]}` : 'in the period'],
+    ['Clients handled', n(f.kpis.clients), `${period.kind === 'month' ? `in ${period.label.split(' ')[0]}` : 'in the period'}${byHand('clientsTotal')}`],
     ['Works completed', n(f.works.completed.total), `Nizan ${f.works.completed.nizan} · Team ${f.works.completed.team}`],
     ['Works booked', n(f.works.booked.total), `Nizan ${f.works.booked.nizan} · Team ${f.works.booked.team}`],
     ['Starting messages sent', n(f.works.startingMessages.total), `Nizan ${f.works.startingMessages.nizan} · Team ${f.works.startingMessages.team}`],
     ['Trials completed', `${f.trials.completed}/${f.trials.booked}`, `Complaints: ${f.trials.complaints}`],
-    ['Average star rating', f.reviews.average == null ? '—' : f.reviews.average.toFixed(1), `${f.reviews.count} reviews`],
+    ['Average star rating', f.reviews.average == null ? '—' : f.reviews.average.toFixed(1), `${f.reviews.count} reviews${byHand('reviewsReceived')}`],
   ];
   const kw = (W - 2 * M - 5 * 10) / 6;
   kpis.forEach(([t, v, s], i) => {
@@ -120,6 +167,7 @@ export const crmReportPdf = ({ figures: f, period, meta }) => {
   const top = 144;
   const h1 = 200;
   card(doc, M, top, colW, h1, '1. Clients handled');
+  srcTag(doc, f, 'clientsTotal', M, top, colW);
   label(doc, `${f.clients.total} clients, week by week · new ${f.clients.new} · follow-up ${f.clients.followUp} · support ${f.clients.support}`, M + 14, top + 28, colW - 28, { size: 7.5, color: MUTED });
   const wk = f.clients.weekly;
   const maxC = Math.max(1, ...wk.map((w) => w.count));
@@ -166,6 +214,7 @@ export const crmReportPdf = ({ figures: f, period, meta }) => {
   label(doc, ctext, M + 24, boxY + 19, colW - 48, { size: 7.5, color: BRAND.goldText });
 
   card(doc, x2, top2, colW, h2, '4. Verification forms');
+  srcTag(doc, f, 'formsSent', x2, top2, colW);
   ring(doc, x2 + 70, top2 + 30 + (h2 - 40) / 2, 40, f.verification.pct == null ? 0 : f.verification.pct / 100, f.verification.pct == null ? '—' : `${f.verification.pct}%`, 'filled');
   [['Forms sent', f.verification.sent], ['Filled by client', f.verification.filled], ['Pending', f.verification.pending]].forEach(([t, v], i) => {
     label(doc, `${t}: ${v}`, x2 + 135, top2 + 45 + i * 18, colW - 150, { size: 9, bold: i === -1 });
@@ -178,6 +227,7 @@ export const crmReportPdf = ({ figures: f, period, meta }) => {
   const p2 = 70;
   const ph = 225;
   card(doc, M, p2, colW, ph, '5. Reviews');
+  srcTag(doc, f, 'reviewsReceived', M, p2, colW);
   label(doc, f.reviews.average == null ? '—' : f.reviews.average.toFixed(1), M + 14, p2 + 32, 80, { bold: true, size: 24 });
   for (let i = 0; i < 5; i++) star(doc, M + 20 + i * 15, p2 + 70, 6, (f.reviews.average ?? 0) >= i + 0.5 ? PRIMARY : PANEL);
   label(doc, `${f.reviews.count} reviews`, M + 14, p2 + 80, 90, { size: 7, color: MUTED });
@@ -198,6 +248,7 @@ export const crmReportPdf = ({ figures: f, period, meta }) => {
   });
 
   card(doc, x2, p2, colW, ph, '6. Bride photo collection');
+  srcTag(doc, f, 'photosDue', x2, p2, colW);
   ring(doc, x2 + 70, p2 + 80, 40, f.photos.due ? f.photos.received / f.photos.due : 0, String(f.photos.received), `of ${f.photos.due} brides`);
   label(doc, `Already sent photos: ${f.photos.received}`, x2 + 135, p2 + 62, colW - 150, { size: 9 });
   label(doc, `Pending brides: ${f.photos.pending}`, x2 + 135, p2 + 80, colW - 150, { size: 9 });
@@ -214,6 +265,7 @@ export const crmReportPdf = ({ figures: f, period, meta }) => {
   const p3 = p2 + ph + GAP;
   const ph3 = H - p3 - 26;
   card(doc, M, p3, colW, ph3, '7. Works given to outsource artists');
+  srcTag(doc, f, 'outsourceTotal', M, p3, colW);
   label(doc, String(f.outsource.total), M + 14, p3 + 34, 60, { bold: true, size: 22 });
   label(doc, 'works', M + 14 + (String(f.outsource.total).length * 13) + 6, p3 + 44, 60, { size: 8, color: MUTED });
   const ot = f.outsource.whole + f.outsource.partial;
@@ -224,6 +276,7 @@ export const crmReportPdf = ({ figures: f, period, meta }) => {
   label(doc, f.outsource.byArtist.slice(0, 5).map((a) => `${a.label} ${a.count}`).join(' · ') || '', M + 14, p3 + 112, colW - 28, { size: 7, color: MUTED });
 
   card(doc, x2, p3, colW, ph3, `8. Shoots conducted: ${f.shoots.count}`);
+  srcTag(doc, f, 'shoots', x2, p3, colW);
   const shown = f.shoots.list.slice(0, 5);
   shown.forEach((s, i) => {
     const y = p3 + 34 + i * 22;
@@ -256,6 +309,11 @@ export const crmReportPdf = ({ figures: f, period, meta }) => {
   });
 
   card(doc, x2, q1, colW, qh, '10 & 11. Cancelled and postponed works');
+  {
+    const e = (f.sources?.cancelled?.erp ?? 0) + (f.sources?.postponed?.erp ?? 0);
+    const h = hand(f, 'cancelled') + hand(f, 'postponed');
+    if (h) label(doc, `ERP ${e} · added by hand ${h}`, x2 + colW - 194, q1 + 14, 180, { size: 7, color: PRIMARY, align: 'right', bold: true });
+  }
   const bw = (colW - 28 - 8) / 2;
   doc.save().roundedRect(x2 + 14, q1 + 32, bw, 52, 6).fill(BRAND.deep).restore();
   label(doc, String(f.changes.cancelled), x2 + 24, q1 + 38, bw - 20, { bold: true, size: 20, color: '#FFFFFF' });
@@ -282,15 +340,16 @@ export const crmReportPdf = ({ figures: f, period, meta }) => {
 
   const q3 = q2 + qh2 + GAP;
   card(doc, M, q3, W - 2 * M, H - q3 - 26, '14. Remarks');
-  const text = f.remarks.map((r) => (f.remarks.length > 1 ? `${r.label}: ${r.text}` : r.text)).join('\n') || 'No remarks.';
-  doc.font('Helvetica').fontSize(8).fillColor(INK).text(text, M + 14, q3 + 30, { width: W - 2 * M - 28, height: H - q3 - 70, ellipsis: true });
-
-  const range = doc.bufferedPageRange();
-  for (let i = range.start; i < range.start + range.count; i++) {
-    doc.switchToPage(i);
-    doc.font('Helvetica').fontSize(7).fillColor(MUTED).text(`CRM Weekly and Monthly Report · Team N Makeovers · Page ${i + 1} of ${range.count}`, 0, H - 16, { width: W, align: 'center', lineBreak: false });
+  // where the numbers come from, then the remarks
+  const src = sourceLines(f, meta);
+  let ry = q3 + 30;
+  for (const line of src) {
+    doc.font('Helvetica-Bold').fontSize(7.5).fillColor(PRIMARY).text(line, M + 14, ry, { width: W - 2 * M - 28, lineBreak: false, ellipsis: true });
+    ry += 12;
   }
-  return doc;
+  if (src.length) ry += 4;
+  const text = f.remarks.map((r) => (f.remarks.length > 1 ? `${r.label}: ${r.text}` : r.text)).join('\n') || 'No remarks.';
+  doc.font('Helvetica').fontSize(8).fillColor(INK).text(text, M + 14, ry, { width: W - 2 * M - 28, height: Math.max(12, H - ry - 40), ellipsis: true });
 };
 
 /// The report as an Excel workbook: a summary sheet, then one sheet per register (its rows in the period). → Buffer
@@ -302,7 +361,9 @@ export const crmReportXlsx = async ({ figures: f, rows, period, meta, weekCounts
     ['Period', period.label, `${period.from} to ${period.to}`],
     ['Prepared by', meta.preparedBy || '—'],
     ['Approved by', meta.approvedBy || '—'],
+    ['Checked', meta.check?.line || '—'],
     ['Exported', meta.exportedOn, meta.exportedBy],
+    ...sourceLines(f, meta).map((l) => ['Where the numbers come from', l]),
     [],
     ['Item', 'What', 'Value'],
     ['1. Clients handled', 'Total (each client once)', f.clients.total],
@@ -333,8 +394,8 @@ export const crmReportXlsx = async ({ figures: f, rows, period, meta, weekCounts
     ['14. Remarks', '', f.remarks.map((r) => `${r.label}: ${r.text}`).join('\n')],
   ];
   if (weekCounts) {
-    summary.push([], ['Weekly form counts', '', '']);
-    for (const [k, l] of Object.entries(OVERRIDE_FIELDS)) summary.push(['', l, weekCounts[k]]);
+    summary.push([], ['Weekly form counts', '', '', 'From the ERP', 'Added by hand']);
+    for (const [k, l] of Object.entries(OVERRIDE_FIELDS)) summary.push(['', l, weekCounts[k], f.sources?.[k]?.erp ?? '', f.sources?.[k]?.hand ?? '']);
   }
   const ws = XLSX.utils.aoa_to_sheet(summary);
   ws['!cols'] = [{ wch: 30 }, { wch: 48 }, { wch: 40 }];
@@ -346,13 +407,23 @@ export const crmReportXlsx = async ({ figures: f, rows, period, meta, weekCounts
         return d && d >= period.from && d <= period.to;
       })
     );
-    const aoa = [r.columns.map((c) => c.label), ...list.map((row) => r.columns.map((c) => {
-      const v = row.cells?.[c.key];
-      if (c.type === 'bool') return v === true ? 'Yes' : 'No';
-      return v ?? '';
-    }))];
+    // where each row comes from: the ERP, or added by hand (by whom, and why); a hand row the ERP also has is not counted
+    const source = (row) =>
+      row.auto !== false ? 'ERP' : `Added by hand${row.addedBy || row.by ? ` by ${row.addedBy || row.by}` : ''}${row.dupOf ? ' — also in the ERP, not counted' : ''}`;
+    const aoa = [
+      [...r.columns.map((c) => c.label), 'Source', 'Why added by hand'],
+      ...list.map((row) => [
+        ...r.columns.map((c) => {
+          const v = row.cells?.[c.key];
+          if (c.type === 'bool') return v === true ? 'Yes' : 'No';
+          return v ?? '';
+        }),
+        source(row),
+        row.reason ?? '',
+      ]),
+    ];
     const sheet = XLSX.utils.aoa_to_sheet(aoa);
-    sheet['!cols'] = r.columns.map(() => ({ wch: 18 }));
+    sheet['!cols'] = [...r.columns.map(() => ({ wch: 18 })), { wch: 26 }, { wch: 30 }];
     XLSX.utils.book_append_sheet(wb, sheet, r.title.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31));
   }
   return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });

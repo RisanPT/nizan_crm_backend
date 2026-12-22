@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MAX_CAPTION, MAX_PROFILE_PHOTO_BYTES, MAX_STORY_PHOTO_BYTES, MAX_STORY_VIDEO_BYTES, MAX_STORY_VIEWS, STORY_MS, cleanCaption, cleanHighlightTitle,
-  cleanProfileUpload, cleanRemoval, cleanStoryUpload, isLive, newPhotoToken, posterPathOf, profilePhotoPath, profilePhotoTokenOf, removedNotice,
+  cleanProfileUpload, cleanRemoval, cleanStoryUpload, isLive, newPhotoToken, posterPathOf, profilePhotoPath, profilePhotoTokenOf, removedNotice, isOwnProfilePhoto,
   ringsOf, signStoryFileToken, storyPath, verifyStoryFileToken, withView, cleanLibraryQuery, istMonthRange,
 } from '../utils/storyRules.js';
 
@@ -145,4 +145,17 @@ test('a month in India time: from its first midnight to the next month\'s', () =
   assert.equal(dec.from.toISOString(), '2026-11-30T18:30:00.000Z');
   assert.equal(dec.to.toISOString(), '2026-12-31T18:30:00.000Z');
   assert.equal(istMonthRange('2027-01').to.toISOString(), '2027-01-31T18:30:00.000Z');
+});
+
+test('a photo she set herself (so she may take it off): her Cloudinary one, or her older one at our address — never HR\'s', () => {
+  const own = 'https://res.cloudinary.com/demo/image/upload/v1734700000/team_n_profile_photos/artist_64b000000000000000000001_20261221101500_a1b2c3.jpg';
+  assert.equal(isOwnProfilePhoto(own), true);
+  assert.equal(isOwnProfilePhoto(own.replace('/v1734700000', '/c_limit,w_800/v1734700000')), true); // with a transformation
+  assert.equal(isOwnProfilePhoto(`https://api.example.com/api/artist-portfolio/photos/${'a1'.repeat(16)}`), true);
+  assert.equal(isOwnProfilePhoto('https://res.cloudinary.com/demo/image/upload/v1/team_n_crm/abc.jpg'), false); // HR's
+  assert.equal(isOwnProfilePhoto('http://res.cloudinary.com/demo/image/upload/v1/team_n_profile_photos/a.jpg'), false); // not https
+  assert.equal(isOwnProfilePhoto('https://evil.example.com/team_n_profile_photos/a.jpg'), false);
+  assert.equal(isOwnProfilePhoto('https://res.cloudinary.com/demo/image/upload/v1/team_n_profile_photos/a.jpg?x=1'), false);
+  assert.equal(isOwnProfilePhoto(''), false);
+  assert.equal(isOwnProfilePhoto(null), false);
 });

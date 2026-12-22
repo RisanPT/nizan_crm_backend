@@ -3,11 +3,12 @@
 // PERIODS. A week runs Monday to Sunday. A month is its calendar dates (1st to the last day) taken from the register rows, so a week that
 // crosses two months splits correctly. A custom from/to (up to a year) is offered too.
 //
-// THE WEEKLY FORM. Each count is filled in from the registers; the CRM can type a figure by hand where the registers missed something
-// (overrides). The "Auto" figures are worked out from the counts as shown (a total is its parts; pending = sent − filled). Reasons and
-// remarks are typed. Before it is handed in, the week's rows must keep the build rules (missingForSubmit).
+// THE WEEKLY FORM. Each count is the registers' count — the ERP's rows and the rows the CRM added by hand ("Add missing row"), never a
+// number typed over it (2026-12-21: a typed total had nothing behind it, and the dashboard never showed it). Numbers typed before that
+// (overrides) are kept as history only (legacyTyped). The "Auto" figures are worked out from the counts (a total is its parts; pending =
+// sent − filled). Reasons and remarks are typed. Before it is handed in, the week's rows must keep the build rules (missingForSubmit).
 
-import { addDays, isDay, istWeekStart } from './istDate.js';
+import { addDays, isDay, istDayKey, istWeekStart } from './istDate.js';
 import { REGISTERS, inRange, typedClientKey } from './crmRegisters.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -139,8 +140,50 @@ export const allocatedUpTo = (works, today) => {
 /**
  * Everything the dashboard shows for [period], from the register rows ([rows] = { registerKey: mergedRows }, loaded wide enough to hold
  * the period). [today] = the report date; [allocation] = allocatedUpTo(); [remarks] = the week's or month's remarks.
+ *
+ * Every number is a count of rows — the ERP's and the ones the CRM added by hand (the user, 2026-12-21: "how to properly control the
+ * dashboard with manual data and ERP data"). [sources] splits each count: { key: { erp, hand } } (the weekly form's keys and their
+ * totals); [byHand] lists the rows added by hand in the period, per register, with who added them. A hand row the ERP also has
+ * (dupOf) is not counted.
  */
 export const reportFigures = ({ rows, period, today, allocation = null, remarks = [] }) => {
+  const counted = {};
+  for (const [k, list] of Object.entries(rows ?? {})) counted[k] = (list ?? []).filter((r) => !r.dupOf);
+  const f = figuresOf({ rows: counted, period, today, allocation, remarks });
+  const erpOnly = {};
+  for (const [k, list] of Object.entries(counted)) erpOnly[k] = list.filter((r) => r.auto !== false);
+  f.sources = splitSources(effectiveCounts(weekCounts(f)), effectiveCounts(weekCounts(figuresOf({ rows: erpOnly, period, today, allocation }))));
+  f.byHand = handRowsOf(counted, period);
+  return f;
+};
+
+/// Each count's { erp, hand }: hand = what the rows added by hand put on top of the ERP's rows (never below 0; erp + hand = the count).
+const splitSources = (all, erp) => {
+  const out = {};
+  for (const k of Object.keys(all)) {
+    const hand = Math.max(0, (all[k] ?? 0) - (erp[k] ?? 0));
+    out[k] = { erp: (all[k] ?? 0) - hand, hand };
+  }
+  return out;
+};
+
+/// The rows added by hand in [period] (by their own day), per register: { total, people, registers: [{ key, title, count, people }] }.
+const handRowsOf = (rows, period) => {
+  const registers = [];
+  const people = new Set();
+  for (const [key, list] of Object.entries(rows)) {
+    if (key === 'staff') continue; // a staff request is always typed — it is not a count the ERP could have
+    const hand = inRange(list, period.from, period.to).filter((r) => r.auto === false);
+    if (!hand.length) continue;
+    const who = [...new Set(hand.map((r) => str(r.addedBy || r.by)).filter(Boolean))];
+    who.forEach((w) => people.add(w));
+    registers.push({ key, title: REGISTERS[key]?.title ?? key, count: hand.length, people: who });
+  }
+  registers.sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
+  return { total: registers.reduce((s, r) => s + r.count, 0), people: [...people].sort(), registers };
+};
+
+const figuresOf = ({ rows, period, today, allocation = null, remarks = [] }) => {
   const p = period;
   const R = (k, col) => inRange(rows[k] ?? [], p.from, p.to, col ? by(rows[k], col) : undefined);
 
@@ -295,7 +338,7 @@ export const reportFigures = ({ rows, period, today, allocation = null, remarks 
 
 // ── the weekly form ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// The counts of the form a person may type over (key → label), in the form's order.
+/// The form's counts (key → label), in the form's order. Before 2026-12-21 a person could type a number over each (overrides).
 export const OVERRIDE_FIELDS = {
   newClients: 'New clients',
   followUpClients: 'Follow-up clients',
@@ -364,10 +407,9 @@ export const weekCounts = (f) => ({
   postponed: f.changes.postponed,
 });
 
-/// The form's numbers: [records] with the typed [overrides] over them, and the Auto ones worked out from those.
-export const effectiveCounts = (records, overrides = {}) => {
+/// The form's numbers: the registers' counts, and the Auto ones worked out from them.
+export const effectiveCounts = (records) => {
   const e = { ...records };
-  for (const k of Object.keys(OVERRIDE_FIELDS)) if (overrides?.[k] != null) e[k] = overrides[k];
   return {
     ...e,
     clientsTotal: e.newClients + e.followUpClients + e.supportClients,
@@ -380,23 +422,10 @@ export const effectiveCounts = (records, overrides = {}) => {
   };
 };
 
-/// What a person typed into the form, cleaned. → { typed } | { error }. Keys left out are not changed (the caller merges).
+/// What a person typed into the form, cleaned. → { typed } | { error }. Keys left out are not changed (the caller merges). Counts are not
+/// typed any more: [overrides] from an older app is ignored (the count comes from the rows).
 export const cleanWeekInput = (body = {}) => {
   const typed = {};
-  if (body.overrides !== undefined) {
-    if (body.overrides === null || typeof body.overrides !== 'object') return { error: 'overrides must be an object.' };
-    typed.overrides = {};
-    for (const [k, v] of Object.entries(body.overrides)) {
-      if (!(k in OVERRIDE_FIELDS)) return { error: `Unknown figure: ${k}.` };
-      if (v === null || v === '') {
-        typed.overrides[k] = null;
-        continue;
-      }
-      const n = Number(v);
-      if (!Number.isInteger(n) || n < 0 || n > 100000) return { error: `${OVERRIDE_FIELDS[k]}: a whole number from 0.` };
-      typed.overrides[k] = n;
-    }
-  }
   if (body.notes !== undefined) {
     if (body.notes === null || typeof body.notes !== 'object') return { error: 'notes must be an object.' };
     typed.notes = {};
@@ -417,7 +446,21 @@ export const cleanWeekInput = (body = {}) => {
   return { typed };
 };
 
-/// A part typed bigger than its whole (filled > sent, sent photos > due). → message | ''
+/// The numbers typed over the counts before 2026-12-21, beside the registers' counts: [{ key, label, typed, records }] — shown as
+/// history, never counted.
+export const legacyTyped = (overrides = {}, records = {}) =>
+  Object.keys(OVERRIDE_FIELDS)
+    .filter((k) => overrides?.[k] != null)
+    .map((k) => ({ key: k, label: OVERRIDE_FIELDS[k], typed: Number(overrides[k]), records: records?.[k] ?? 0 }));
+
+/// The counts that are different now from when the week was handed in: [{ key, label, was, now }] (ERP records that arrived or changed
+/// later — the week's own rows are locked once it is approved).
+export const changedSince = (was = {}, now = {}) =>
+  Object.keys(OVERRIDE_FIELDS)
+    .filter((k) => (was?.[k] ?? 0) !== (now?.[k] ?? 0))
+    .map((k) => ({ key: k, label: OVERRIDE_FIELDS[k], was: was?.[k] ?? 0, now: now?.[k] ?? 0 }));
+
+/// A part bigger than its whole (filled > sent, sent photos > due). → message | ''
 export const countProblems = (e) => {
   if (e.formsFilled > e.formsSent) return 'Forms filled is more than forms sent.';
   if (e.photosSent > e.photosDue) return 'Brides who already sent is more than brides due.';
@@ -452,6 +495,42 @@ export const missingForSubmit = ({ rows, period, typed = {}, effective }) => {
   const p = effective ? countProblems(effective) : '';
   if (p) out.push(p);
   return out;
+};
+
+/**
+ * Whether the numbers were checked — one plain line for the dashboard and its PDF. [weeks]: the period's weeks, each { label, status,
+ * preparedBy, reviewedBy, submittedAt, approvedAt }. → { level: 'approved' | 'waiting' | 'draft', line, approved, waiting, draft }
+ */
+export const reportStatus = (period, weeks = [], today = '') => {
+  const on = (d) => {
+    if (!d) return '';
+    const k = istDayKey(new Date(d));
+    return k ? `${short(k)} ${k.slice(0, 4)}` : '';
+  };
+  // a draft week that has not ended yet (its Sunday is today or later) cannot be handed in: it is not counted as late
+  const running = (w) => Boolean(today) && (w.status ?? 'draft') === 'draft' && Boolean(w.monday) && addDays(w.monday, 6) >= today;
+  const done = weeks.filter((w) => !running(w));
+  const open = weeks.length - done.length;
+  const n = { approved: 0, submitted: 0, draft: 0 };
+  for (const w of done) n[w.status in n ? w.status : 'draft'] += 1;
+  const level = n.draft ? 'draft' : n.submitted ? 'waiting' : done.length ? 'approved' : 'draft';
+  if (period.kind === 'week') {
+    const w = weeks[0] ?? { status: 'draft' };
+    const line =
+      w.status === 'approved'
+        ? `Approved by ${w.reviewedBy || 'the CRM Head'}${on(w.approvedAt) ? ` on ${on(w.approvedAt)}` : ''}`
+        : w.status === 'submitted'
+          ? `Handed in by ${w.preparedBy || 'the CRM team'}${on(w.submittedAt) ? ` on ${on(w.submittedAt)}` : ''} — waiting for the CRM Head's approval`
+          : running(w)
+            ? 'Draft — the week is not over yet'
+            : 'Draft — not handed in or checked yet';
+    return { level, line, approved: n.approved, waiting: n.submitted, draft: n.draft };
+  }
+  const parts = done.length ? [`${n.approved} of ${done.length} week${done.length === 1 ? '' : 's'} approved`] : ['No week has ended yet'];
+  if (n.submitted) parts.push(`${n.submitted} waiting for approval`);
+  if (n.draft) parts.push(`${n.draft} still draft`);
+  if (open && done.length) parts.push(`${open} not over yet`);
+  return { level, line: parts.join(' · '), approved: n.approved, waiting: n.submitted, draft: n.draft };
 };
 
 /// Is [day] inside a locked (approved) week? [lockedWeeks]: the weeks' Monday days.

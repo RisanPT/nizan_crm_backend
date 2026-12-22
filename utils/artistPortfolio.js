@@ -83,7 +83,8 @@ export const myPostView = (p, { me = '', skills = new Map() } = {}) => ({
 });
 
 /** A COLLEAGUE's post: the work as it went out — never who the client was. [names] = Map(employee id → name). */
-export const othersPostView = (p, names = new Map(), { myReviews = [], withWork = false, clients = new Map(), skills = new Map() } = {}) => ({
+/** [photos] = Map(employee id → her profile photo's address): the player's avatar shows the photo of the artist it names. */
+export const othersPostView = (p, names = new Map(), { myReviews = [], withWork = false, clients = new Map(), skills = new Map(), photos = new Map() } = {}) => ({
   id: idOf(p),
   contentType: p.contentType ?? '',
   mediaType: p.mediaType ?? '',
@@ -95,6 +96,8 @@ export const othersPostView = (p, names = new Map(), { myReviews = [], withWork 
   // the look and the place (the month and brand tags are left out: the day says when)
   tags: (p.workTags ?? []).filter((t) => !/^\d{4}-\d{2}$/.test(t) && !['main', 'kerala'].includes(t)),
   artists: (p.artistIds ?? []).map(idOf).filter((id) => names.has(id)).map((id) => ({ id, name: names.get(id) })),
+  // their profile photos (id → address), only the ones that have one — the Reels / video player's avatar (it showed initials only)
+  photos: Object.fromEntries((p.artistIds ?? []).map(idOf).filter((id) => names.has(id) && photos.get(id)).map((id) => [id, photos.get(id)])),
   // who did which part (utils/workParts.js): "Makeup · Nihala  Hair · Sana"; part '' = on it, part not set
   credits: effectiveCredits(p, skills)
     .filter((c) => names.has(c.employeeId))

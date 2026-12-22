@@ -282,19 +282,20 @@ export const getOthers = asyncHandler(async (req, res) => {
   // the brides — the gallery's own view only
   const bookingIds = wide ? [...new Set(posts.map((p) => idOf(p.bookingId)).filter((id) => mongoose.isValidObjectId(id)))] : [];
   const [people, mine, brides] = await Promise.all([
-    ids.length ? Employee.find({ _id: { $in: ids } }).select('name skills').lean() : [],
+    ids.length ? Employee.find({ _id: { $in: ids } }).select('name skills profileImage').lean() : [],
     posts.length ? ArtistWorkReview.find({ kind: 'peer', byUser: req.user._id, postId: { $in: posts.map((p) => p._id) } }).select('postId artistId ratings.overall').lean() : [],
     bookingIds.length ? Booking.find({ _id: { $in: bookingIds } }).select('customerName').lean() : [],
   ]);
   const names = new Map(people.map((e) => [idOf(e), e.name]));
   const skills = new Map(people.map((e) => [idOf(e), e.skills ?? []]));
+  const photos = new Map(people.map((e) => [idOf(e), e.profileImage ?? '']));
   const clients = new Map(brides.map((b) => [idOf(b), String(b.customerName ?? '').trim()]));
   res.json({
     page,
     pageSize: OTHERS_PAGE_SIZE,
     total,
     posts: posts.map((p) => ({
-      ...othersPostView(p, names, { withWork: wide, clients, skills, myReviews: mine.filter((r) => idOf(r.postId) === idOf(p)).map((r) => ({ artistId: idOf(r.artistId), overall: r.ratings?.overall ?? null })) }),
+      ...othersPostView(p, names, { withWork: wide, clients, skills, photos, myReviews: mine.filter((r) => idOf(r.postId) === idOf(p)).map((r) => ({ artistId: idOf(r.artistId), overall: r.ratings?.overall ?? null })) }),
       ...(seesRejected && isRejectedPost(p, open) ? { rejected: true } : {}),
     })),
   });
@@ -331,21 +332,22 @@ export const getReels = asyncHandler(async (req, res) => {
       ? await PortfolioItem.find({ status: 'returned', mediaType: 'video', artistIds: oid(me) }).sort({ 'sentBack.at': -1, _id: -1 }).limit(MAX_LOCKED_REELS).lean()
       : [];
   const ids = [...new Set([...list, ...locked].flatMap((p) => (p.artistIds ?? []).map(idOf)))];
-  const people = ids.length ? await Employee.find({ _id: { $in: ids } }).select('name skills').lean() : [];
+  const people = ids.length ? await Employee.find({ _id: { $in: ids } }).select('name skills profileImage').lean() : [];
   const names = new Map(people.map((e) => [idOf(e), e.name]));
   const skills = new Map(people.map((e) => [idOf(e), e.skills ?? []]));
+  const photos = new Map(people.map((e) => [idOf(e), e.profileImage ?? '']));
   res.json({
     page,
     pageSize: REELS_PAGE_SIZE,
     hasMore,
     posts: [
       ...locked.map((p) => {
-        const { fileName, ...view } = othersPostView({ ...p, source: 'dropbox' }, names, { skills });
+        const { fileName, ...view } = othersPostView({ ...p, source: 'dropbox' }, names, { skills, photos });
         // hers: the work and the day, for her new version
         return { ...view, mine: true, locked: true, version: p.version ?? 1, title: p.title ?? '', bookingId: idOf(p.bookingId), workDay: p.workDay || '', sentBack: sentBackView(p.sentBack) };
       }),
       ...list.map((p) => {
-        const { fileName, ...view } = othersPostView(p, names, { skills }); // never the file's own name: it may carry the bride's
+        const { fileName, ...view } = othersPostView(p, names, { skills, photos }); // never the file's own name: it may carry the bride's
         return { ...view, mine: Boolean(me) && (p.artistIds ?? []).some((a) => idOf(a) === me) };
       }),
     ],

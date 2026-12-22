@@ -34,6 +34,7 @@ const MarketingShoot = await imp('models/MarketingShoot.js');
 const Conversation = await imp('models/Conversation.js');
 const Message = await imp('models/Message.js');
 const CrmRegisterRow = await imp('models/CrmRegisterRow.js');
+const CrmWeekReport = await imp('models/CrmWeekReport.js');
 const { addDays, istDayKey, istWeekStart } = await mod('utils/istDate.js');
 const { isoWeekOf } = await mod('utils/crmReportFigures.js');
 await CrmRegisterRow.init();
@@ -196,6 +197,31 @@ await check('management approves a staff request; it no longer counts as more st
   assert.equal((await api('GET', `/dashboard?${week}`, head.token)).body.figures.staff.moreNeeded, 1);
 });
 
+await check('a row added by hand keeps who added it and why; the ERP\'s own row cannot be added again; every count is split ERP / by hand', async () => {
+  const add = await api('POST', '/registers/support', asha.token, { cells: { date: dA, client: 'Gopika', type: 'New enquiry' }, reason: 'Called on the office phone' });
+  assert.equal(add.status, 201, JSON.stringify(add.body));
+  assert.deepEqual([add.body.row.addedBy, add.body.row.reason], ['Asha', 'Called on the office phone']);
+  // Diya is in the chat that day, and Bride B's review came in from the form: adding them by hand would count them twice
+  const twin = await api('POST', '/registers/support', asha.token, { cells: { date: dA, client: ' diya ', type: 'Follow-up' } });
+  assert.equal(twin.status, 409, JSON.stringify(twin.body));
+  assert.match(twin.body.message, /already in the register from the ERP/);
+  assert.equal((await api('POST', '/registers/reviews', asha.token, { cells: { date: dB, client: 'Bride B', stars: 3 } })).status, 409);
+  assert.equal((await api('POST', '/registers/support', asha.token, { cells: { date: dA, client: 'Hiba', type: 'Follow-up' }, reason: 'x'.repeat(201) })).status, 400);
+  // only the rows added by hand, with who and why
+  const hand = (await api('GET', `/registers/support?${week}&source=hand`, head.token)).body.rows;
+  assert.deepEqual(hand.map((r) => [r.cells.client, r.addedBy, r.reason]), [['Gopika', 'Asha', 'Called on the office phone']]);
+  const erp = (await api('GET', `/registers/support?${week}&source=erp`, head.token)).body.rows;
+  assert.deepEqual(erp.map((r) => r.cells.client), ['Diya']);
+  assert.equal((await api('GET', `/registers/support?${week}&source=typed`, head.token)).status, 400);
+  const d = (await api('GET', `/dashboard?${week}`, head.token)).body;
+  assert.equal(d.figures.clients.total, 2);
+  assert.deepEqual(d.figures.sources.clientsTotal, { erp: 1, hand: 1 });
+  assert.deepEqual(d.figures.sources.formsSent, { erp: 0, hand: 1 }, 'the form typed in the verification register');
+  assert.deepEqual(d.figures.sources.completedTotal, { erp: 2, hand: 0 }, 'bookings come only from the ERP');
+  assert.deepEqual(d.figures.byHand.registers.map((r) => [r.key, r.count, r.people]), [['support', 1, ['Asha']], ['verification', 1, ['Asha']]]);
+  assert.deepEqual([d.check.level, d.check.line], ['draft', 'Draft — not handed in or checked yet']);
+});
+
 // ── the weekly form ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 console.log('Weekly form');
 await check('the build rules stop the hand-in until the reasons are there', async () => {
@@ -210,11 +236,18 @@ await check('the build rules stop the hand-in until the reasons are there', asyn
   assert.equal(s.body.missing.length, 4);
 });
 
-await check('typed counts over the registers (a part bigger than its whole is refused); reasons added; handed in', async () => {
-  assert.equal((await api('PUT', '/week', asha.token, { week: mon, overrides: { formsFilled: 5 } })).status, 400);
-  const saved = await api('PUT', '/week', asha.token, { week: mon, overrides: { newClients: 3 }, notes: { formsPendingReason: 'Awaiting reply', remarks: 'Close the pending forms first.' } });
+await check('counts are never typed: a number sent over one is ignored, one typed before is history; reasons added; handed in', async () => {
+  // an older app still sends numbers typed over the counts — they are dropped, the counts stay the rows'
+  const odd = await api('PUT', '/week', asha.token, { week: mon, overrides: { formsFilled: 5, newClients: 30 } });
+  ok(odd, 'save with typed numbers');
+  assert.deepEqual([odd.body.effective.formsFilled, odd.body.effective.newClients], [0, 2]);
+  // a number typed before the change stays beside the count, not in it
+  await CrmWeekReport.updateOne({ weekFrom: mon }, { $set: { 'typed.overrides.newClients': 3 } });
+  const saved = await api('PUT', '/week', asha.token, { week: mon, notes: { formsPendingReason: 'Awaiting reply', remarks: 'Close the pending forms first.' } });
   ok(saved, 'save');
-  assert.equal(saved.body.effective.clientsTotal, 3);
+  assert.equal(saved.body.effective.clientsTotal, 2, 'Diya from the chat and Gopika added by hand');
+  assert.deepEqual(saved.body.legacy, [{ key: 'newClients', label: 'New clients', typed: 3, records: 2 }]);
+  assert.deepEqual(saved.body.sources.newClients, { erp: 1, hand: 1 });
   ok(await api('PUT', '/registers/reviews/notes', asha.token, { refId: String(review.insertedId), cells: { action: 'Called and apologised' } }), 'review action');
   for (const id of [bkA, bkB]) ok(await api('PUT', '/registers/photos/notes', asha.token, { refId: id, cells: { requestedOn: dB, pendingReason: 'Travelling' } }), 'photo reason');
   ok(await api('PUT', '/registers/changes/notes', asha.token, { refId: bkD, cells: { dateNotFixed: true, reason: 'Date change' } }), 'postponed');
@@ -248,6 +281,27 @@ await check('the CRM Head cannot approve a week they handed in themselves — ma
   assert.equal(a.body.reviewedBy, 'Boss');
   const kept = (await api('GET', `/week?week=${mon}`, asha.token)).body;
   assert.equal(kept.figures.verification.filled, 1, 'the snapshot of the hand-in');
+  assert.match(kept.check.line, /^Approved by Boss on \d{1,2} [A-Z][a-z]{2} \d{4}$/);
+});
+
+await check('an approved week shows what was approved; an ERP record that came later is listed beside it, not mixed in', async () => {
+  // a review for that week is submitted after the approval
+  await Review.collection.insertOne({ token: 'tok-2', booking: new mongoose.Types.ObjectId(bkA), brideName: 'Bride A', status: 'submitted', overall: 5, submittedAt: at(dA), createdAt: new Date(), updatedAt: new Date() });
+  const d = (await api('GET', `/dashboard?${week}`, head.token)).body;
+  assert.equal(d.figures.reviews.count, 1, 'the approved figure');
+  assert.equal(d.figures.handedIn, 'approved');
+  assert.equal(d.check.level, 'approved');
+  assert.deepEqual(d.changes.map((c) => c.items.map((i) => [i.key, i.was, i.now])), [[['reviewsReceived', 1, 2]]]);
+  const v = (await api('GET', `/week?week=${mon}`, asha.token)).body;
+  assert.deepEqual(v.changed.map((i) => [i.key, i.was, i.now]), [['reviewsReceived', 1, 2]]);
+  // the month is the registers as they are, and says which approved week changed
+  const month = dA.slice(0, 7);
+  const m = (await api('GET', `/dashboard?period=month&month=${month}`, head.token)).body;
+  assert.match(m.check.line, /weeks? approved/);
+  if (addDays(mon, 6).slice(0, 7) === month && mon.slice(0, 7) === month) {
+    assert.deepEqual(m.changes.map((c) => c.monday), [mon], 'a whole week of the month');
+    assert.equal(m.figures.reviews.count, 2, 'the month counts every row');
+  }
 });
 
 // ── month remark and export ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -282,12 +336,15 @@ await check('export: "CRM_Report_Week<N>_<year>.pdf" and the Excel workbook; a c
   assert.equal((await download(`/export?format=pdf&${week}`, artist.token)).status, 403);
 });
 
-await check('the weekly form downloads as entered: "CRM_Weekly_Report_Week<N>_<year>" PDF and Excel, the typed figure marked', async () => {
+await check('the weekly form downloads as entered: "CRM_Weekly_Report_Week<N>_<year>" PDF and Excel, each count split ERP / by hand', async () => {
   const { week: wn, year } = isoWeekOf(mon);
   const pdf = await download(`/week/export?week=${dB}&format=pdf`, asha.token);
   assert.equal(pdf.status, 200, pdf.bytes.toString().slice(0, 200));
   assert.match(pdf.name, new RegExp(`CRM_Weekly_Report_Week${wn}_${year}\\.pdf`));
   assert.equal(pdf.bytes.subarray(0, 4).toString(), '%PDF');
+  const boxes = [...pdf.bytes.toString('latin1').matchAll(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/g)].map((m) => Number(m[1]) > Number(m[2]));
+  assert.ok(boxes.length > 3, 'the dashboard and the form');
+  assert.deepEqual(boxes.slice(0, 4), [true, true, true, false], "the week's dashboard first (3 landscape pages), then the form");
   const xlsx = await download(`/week/export?week=${mon}&format=xlsx`, head.token);
   assert.equal(xlsx.status, 200);
   assert.match(xlsx.name, new RegExp(`CRM_Weekly_Report_Week${wn}_${year}\\.xlsx`));
@@ -296,7 +353,10 @@ await check('the weekly form downloads as entered: "CRM_Weekly_Report_Week<N>_<y
   assert.equal(wb.SheetNames[0], 'Weekly form');
   const rows = XLSX.utils.sheet_to_json(wb.Sheets['Weekly form'], { header: 1 });
   const nc = rows.find((r) => r[1] === 'New clients');
-  assert.deepEqual([nc[2], nc[4]], [3, 'Yes'], 'the typed figure, marked typed');
+  assert.deepEqual(nc.slice(2, 6), [2, 1, 1, 3], 'the count, from the ERP, added by hand, and the number typed before (not counted)');
+  assert.ok(rows.some((r) => r[0] === 'Checked' && /^Approved by Boss/.test(r[1])), 'whether it was checked');
+  assert.ok(rows.some((r) => r[0] === 'Where the numbers come from' && /Added by hand this period: 2 rows/.test(r[1])), JSON.stringify(rows.filter((r) => r[0] === 'Where the numbers come from')));
+  assert.ok(rows.some((r) => r[0] === 'Where the numbers come from' && /changed after it was approved: Reviews received 1 → 2/.test(r[1])));
   assert.ok(rows.some((r) => r[1] === 'Remarks' && r[2] === 'Close the pending forms first.'), 'the notes typed in');
   assert.ok(rows.some((r) => r[1] === 'Status' || r[0] === 'Status'));
   assert.ok(wb.SheetNames.includes('Cancelled and postponed'));

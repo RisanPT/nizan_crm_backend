@@ -2,7 +2,7 @@ import express from 'express';
 import { protect } from '../middleware/authMiddleware.js';
 import { portfolioLinkGuard } from '../middleware/portfolioLinkGuard.js';
 import { postConsentAttach } from '../middleware/postConsentAttach.js';
-import { portfolioPhotoUpload } from '../middleware/portfolioPhotoUpload.js';
+import { portfolioPhotoUpload, profilePhotoUpload } from '../middleware/portfolioPhotoUpload.js';
 import { isPortfolioArtist } from '../utils/portfolioAccess.js';
 import {
   getMe, setMyInstagram, getMyPosts, getMyWork, getMyRaw, uploadMyPhotos, getOthers, getReels, getArtists, getFilters,
@@ -24,7 +24,7 @@ import {
 import { getReadyToPost, setPosted } from '../controllers/readyToPostController.js';
 import {
   createHighlight, deleteHighlight, deleteLibraryStory, deleteStory, getArtistStories, getHighlight, getProfilePhoto, getStories, getStoryArchive,
-  getStoryFile, getStoryLibrary, getStoryViewers, markStorySeen, removeProfilePhoto, removeStory, startProfilePhoto, startStoryUpload,
+  getStoryFile, getStoryLibrary, getStoryViewers, markStorySeen, removeProfilePhoto, removeStory, setProfilePhoto, startProfilePhoto, startStoryUpload,
   updateHighlight,
 } from '../controllers/artistStoryController.js';
 
@@ -103,7 +103,8 @@ router.post('/highlights', createHighlight);
 router.get('/highlights/:id', getHighlight);
 router.put('/highlights/:id', updateHighlight);
 router.delete('/highlights/:id', deleteHighlight);
-router.post('/me/photo/upload', startProfilePhoto);
+router.post('/me/photo', artistsOnly, profilePhotoUpload, setProfilePhoto); // her photo → Cloudinary (2026-12-21)
+router.post('/me/photo/upload', startProfilePhoto); // an older app's way (Dropbox pieces → copied into Cloudinary)
 router.delete('/me/photo', removeProfilePhoto);
 router.get('/head/queue', getHeadQueue);
 router.get('/head/artist/:employeeId', getHeadArtist);

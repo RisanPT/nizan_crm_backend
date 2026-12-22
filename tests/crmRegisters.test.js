@@ -4,6 +4,7 @@ import {
   bookingRows,
   changeRows,
   cleanCells,
+  dupKeyOf,
   mergeRows,
   outsourceRows,
   photoRows,
@@ -14,12 +15,15 @@ import {
 } from '../utils/crmRegisters.js';
 import {
   allocatedUpTo,
+  changedSince,
   cleanWeekInput,
   countProblems,
   effectiveCounts,
   isoWeekOf,
+  legacyTyped,
   missingForSubmit,
   reportFigures,
+  reportStatus,
   resolvePeriod,
   weekCounts,
   weeksIn,
@@ -185,16 +189,16 @@ test('reportFigures for November: every section from the rows', () => {
   assert.equal(f.kpis.trialsCompleted, 2);
 });
 
-test('weekly form: counts from the registers, typed over, Auto totals; the build rules stop the hand-in', () => {
+test('weekly form: counts from the registers, Auto totals; the build rules stop the hand-in; counts are never typed', () => {
   const rows = sampleRows();
   for (const list of Object.values(rows)) for (const r of list) r.day = r.cells.date ?? r.cells.trialDate ?? r.cells.sentOn ?? r.cells.workDate ?? r.cells.appliedOn ?? r.cells.changedOn ?? r.cells.raisedOn ?? '';
   const week = resolvePeriod({ period: 'week', week: '2026-11-23' }, TODAY);
   const f = reportFigures({ rows, period: week, today: TODAY });
   const records = weekCounts(f);
-  const e = effectiveCounts(records, { newClients: 4, formsFilled: null });
-  assert.equal(e.clientsTotal, 4 + records.followUpClients + records.supportClients);
+  const e = effectiveCounts(records);
+  assert.equal(e.clientsTotal, records.newClients + records.followUpClients + records.supportClients);
   assert.equal(e.formsPending, records.formsSent - records.formsFilled);
-  assert.equal(countProblems(effectiveCounts(records, { formsFilled: 9 })), 'Forms filled is more than forms sent.');
+  assert.equal(countProblems(effectiveCounts({ ...records, formsFilled: 9 })), 'Forms filled is more than forms sent.');
   const missing = missingForSubmit({ rows, period: week, typed: {}, effective: e });
   assert.equal(missing.length, 4, missing.join(' | '));
   assert.match(missing.join(' '), /unfilled forms \(C4\)/);
@@ -203,9 +207,84 @@ test('weekly form: counts from the registers, typed over, Auto totals; the build
   assert.match(missing.join(' '), /brides who have not sent photos \(B7\)/);
   // the typed reasons cover the forms and the photos
   assert.equal(missingForSubmit({ rows, period: week, typed: { notes: { formsPendingReason: 'Awaiting reply', photosPendingDetails: 'Travelling' } }, effective: e }).length, 2);
-  assert.ok(cleanWeekInput({ overrides: { nope: 1 } }).error);
-  assert.ok(cleanWeekInput({ overrides: { newClients: -1 } }).error);
-  assert.deepEqual(cleanWeekInput({ overrides: { newClients: '3', formsSent: null }, notes: { remarks: ' ok ' } }).typed, { overrides: { newClients: 3, formsSent: null }, notes: { remarks: 'ok' } });
+  // a number typed over a count (an older app) is dropped — the count is the rows'
+  assert.deepEqual(cleanWeekInput({ overrides: { newClients: '3', nope: -1 }, notes: { remarks: ' ok ' } }).typed, { notes: { remarks: 'ok' } });
+  // the numbers typed before stay as history beside the rows' counts
+  assert.deepEqual(legacyTyped({ newClients: 9, formsSent: null }, records), [{ key: 'newClients', label: 'New clients', typed: 9, records: records.newClients }]);
+});
+
+test('every count is split: from the ERP and added by hand; a hand row the ERP also has counts once', () => {
+  const week = resolvePeriod({ period: 'week', week: '2026-11-23' }, TODAY);
+  const auto = (cells, extra = {}) => ({ id: '', refId: `r${Math.random()}`, auto: true, cells, day: cells.date ?? cells.sentOn ?? cells.workDate ?? '', ...extra });
+  const hand = (cells, extra = {}) => ({ id: `h${Math.random()}`, refId: '', auto: false, cells, day: cells.date ?? cells.sentOn ?? cells.workDate ?? '', addedBy: 'Anu', ...extra });
+  const rows = {
+    support: [
+      auto({ date: '2026-11-23', client: 'Diya', type: 'New enquiry' }, { clientKey: 'p:1' }),
+      auto({ date: '2026-11-24', client: 'Fida', type: 'Follow-up' }, { clientKey: 'p:2' }),
+      hand({ date: '2026-11-25', client: 'Gopika', type: 'New enquiry' }),
+      hand({ date: '2026-11-25', client: 'Hana', type: 'Follow-up' }, { addedBy: 'Sneha' }),
+      // the ERP has her on the same day: not counted again
+      hand({ date: '2026-11-23', client: 'Diya', type: 'New enquiry' }, { dupOf: 'x' }),
+    ],
+    verification: [hand({ client: 'C1', sentOn: '2026-11-24', filled: true })],
+    reviews: [auto({ date: '2026-11-24', client: 'R1', stars: 5 }), hand({ date: '2026-11-26', client: 'R2', stars: 4 })],
+  };
+  const f = reportFigures({ rows, period: week, today: TODAY });
+  assert.equal(f.clients.total, 4, 'the duplicate is not counted');
+  assert.deepEqual(f.sources.newClients, { erp: 1, hand: 1 });
+  assert.deepEqual(f.sources.followUpClients, { erp: 1, hand: 1 });
+  assert.deepEqual(f.sources.clientsTotal, { erp: 2, hand: 2 });
+  assert.deepEqual(f.sources.formsSent, { erp: 0, hand: 1 });
+  assert.deepEqual(f.sources.reviewsReceived, { erp: 1, hand: 1 });
+  assert.deepEqual(f.sources.bookedTotal, { erp: 0, hand: 0 });
+  // every count's two parts add up to it
+  for (const [k, v] of Object.entries(f.sources)) assert.equal(v.erp + v.hand, effectiveCounts(weekCounts(f))[k], k);
+  assert.equal(f.byHand.total, 4, 'the duplicate is not one of the rows added by hand that count');
+  assert.deepEqual(f.byHand.people, ['Anu', 'Sneha']);
+  assert.deepEqual(f.byHand.registers.map((r) => [r.key, r.count]), [['support', 2], ['reviews', 1], ['verification', 1]]);
+});
+
+test('mergeRows: a hand row the ERP also has (same person, same day) is marked; a hand support row takes the ERP\'s client key', () => {
+  const auto = [{ refId: 'rv1', cells: { date: '2026-11-24', client: 'Diya  K', stars: 5 } }];
+  const typed = [
+    { _id: 'h1', cells: { date: '2026-11-24', client: 'diya k', stars: 4 }, createdByName: 'Anu', reason: 'Told on the phone' },
+    { _id: 'h2', cells: { date: '2026-11-25', client: 'Diya K', stars: 4 }, createdByName: 'Anu' },
+  ];
+  const rows = mergeRows('reviews', auto, [], typed);
+  const h1 = rows.find((r) => r.id === 'h1');
+  assert.deepEqual([h1.dupOf, h1.addedBy, h1.reason], ['rv1', 'Anu', 'Told on the phone']);
+  assert.equal(rows.find((r) => r.id === 'h2').dupOf, '', 'another day is another review');
+  const support = mergeRows('support', [{ refId: '2026-11-23|p:9', clientKey: 'p:9', cells: { date: '2026-11-23', client: 'Diya', type: 'Follow-up' } }], [], [
+    { _id: 's1', cells: { date: '2026-11-26', client: 'DIYA', type: 'New enquiry' } },
+  ]);
+  assert.equal(support.find((r) => r.id === 's1').clientKey, 'p:9', 'the same client counts once in the period');
+  assert.equal(dupKeyOf('verification', { client: 'A', sentOn: '2026-11-24' }), '', 'the ERP has no forms to match');
+  assert.equal(dupKeyOf('photos', { bride: ' Zara ', workDate: '2026-11-21' }), 'zara|2026-11-21');
+});
+
+test('the plain line: approved by whom and when, handed in, a draft; a month counts its weeks', () => {
+  const wk = resolvePeriod({ period: 'week', week: '2026-12-14' }, TODAY);
+  assert.deepEqual(reportStatus(wk, [{ status: 'approved', reviewedBy: 'Meera', approvedAt: new Date('2026-12-22T05:00:00Z') }]), {
+    level: 'approved',
+    line: 'Approved by Meera on 22 Dec 2026',
+    approved: 1,
+    waiting: 0,
+    draft: 0,
+  });
+  assert.match(reportStatus(wk, [{ status: 'submitted', preparedBy: 'Anu', submittedAt: new Date('2026-12-21T05:00:00Z') }]).line, /^Handed in by Anu on 21 Dec 2026 — waiting/);
+  assert.equal(reportStatus(wk, [{ status: 'draft' }]).line, 'Draft — not handed in or checked yet');
+  const m = reportStatus(resolvePeriod({ period: 'month', month: '2026-11' }, TODAY), [{ status: 'approved' }, { status: 'approved' }, { status: 'submitted' }, { status: 'draft' }, { status: 'draft' }]);
+  assert.deepEqual([m.level, m.line], ['draft', '2 of 5 weeks approved · 1 waiting for approval · 2 still draft']);
+  // a week not over yet is not "still draft": it cannot be handed in before its Monday
+  const dec = resolvePeriod({ period: 'month', month: '2026-12' }, TODAY);
+  const decWeeks = ['2026-11-30', '2026-12-07', '2026-12-14', '2026-12-21', '2026-12-28'].map((monday, i) => ({ monday, status: i === 0 ? 'approved' : 'draft' }));
+  assert.deepEqual([reportStatus(dec, decWeeks, '2026-12-16').level, reportStatus(dec, decWeeks, '2026-12-16').line], ['draft', '1 of 2 weeks approved · 1 still draft · 3 not over yet']);
+  assert.equal(reportStatus(dec, decWeeks.slice(0, 1), '2026-12-16').level, 'approved');
+  assert.equal(reportStatus(dec, decWeeks.slice(3), '2026-12-16').line, 'No week has ended yet');
+  assert.equal(reportStatus(wk, [{ monday: '2026-12-14', status: 'draft' }], '2026-12-20').line, 'Draft — the week is not over yet', 'Sunday: still running');
+  assert.equal(reportStatus(wk, [{ monday: '2026-12-14', status: 'draft' }], '2026-12-21').line, 'Draft — not handed in or checked yet');
+  assert.match(reportStatus(wk, [{ monday: '2026-12-14', status: 'submitted', preparedBy: 'Anu' }], '2026-12-20').line, /^Handed in by Anu/, 'handed in early is still handed in');
+  assert.deepEqual(changedSince({ reviewsReceived: 4, newClients: 2 }, { reviewsReceived: 5, newClients: 2 }), [{ key: 'reviewsReceived', label: 'Reviews received', was: 4, now: 5 }]);
 });
 
 test('allocatedUpTo: the day before the first work with nobody on it', () => {

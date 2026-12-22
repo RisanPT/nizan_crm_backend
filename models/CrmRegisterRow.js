@@ -10,6 +10,7 @@ const crmRegisterRowSchema = new mongoose.Schema(
     refId: { type: String, default: '' },
     day: { type: String, default: '' }, // the row's own date (its register's date column) — the period and the week's lock go by it
     cells: { type: mongoose.Schema.Types.Mixed, default: {} },
+    reason: { type: String, default: '', maxlength: 200 }, // a row added by hand: what the ERP missed (2026-12-21)
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     createdByName: { type: String, default: '' },
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

@@ -20,7 +20,7 @@ import { eventDaysOf } from '../utils/crmCare.js';
 import { istStart, istEnd } from '../utils/istDate.js';
 import { dropboxEnabled, listFolder, temporaryLink } from './dropbox.js';
 import { countPortfolioPosts, findPortfolioPosts } from './portfolioPosts.js';
-import { profilePhotoTokenOf } from '../utils/storyRules.js';
+import { isOwnProfilePhoto } from '../utils/storyRules.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 export const oid = (v) => new mongoose.Types.ObjectId(String(v));
@@ -160,7 +160,7 @@ export const headerOf = async (employeeId) => {
     name: emp?.name ?? '',
     photo: emp?.profileImage ?? '',
     // a photo she set herself (she may take it off; one HR set, HR changes — controllers/artistStoryController.js)
-    photoMine: !!profilePhotoTokenOf(emp?.profileImage),
+    photoMine: isOwnProfilePhoto(emp?.profileImage),
     instagram: emp?.instagram ?? '',
     artistRole: emp?.artistRole ?? '',
     skills: emp?.skills ?? [],

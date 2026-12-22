@@ -42,3 +42,25 @@ export const portfolioPhotoUpload = (req, res, next) => {
     return res.status(400).json({ message: 'Could not read those photos.' });
   });
 };
+
+// Her own profile photo (field `photo`, one file) — kept in Cloudinary (controllers/artistStoryController.js setProfilePhoto). Mounted
+// after the login and the artist check, like the work photos.
+export const MAX_PROFILE_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024;
+const oneProfilePhoto = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_PROFILE_PHOTO_UPLOAD_BYTES, files: 1, fields: 2 },
+  fileFilter: (req, file, cb) => {
+    const claimed = String(file.mimetype || '').split(';')[0].trim().toLowerCase();
+    if (CLAIMED.test(claimed)) return cb(null, true);
+    return cb(new multer.MulterError('LIMIT_UNEXPECTED_FILE', file.fieldname), false);
+  },
+});
+
+export const profilePhotoUpload = (req, res, next) => {
+  oneProfilePhoto.single('photo')(req, res, (err) => {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ message: `The photo must be under ${MAX_PROFILE_PHOTO_UPLOAD_BYTES / 1024 / 1024} MB.` });
+    if (err.code === 'LIMIT_UNEXPECTED_FILE' || err.code === 'LIMIT_FILE_COUNT') return res.status(415).json({ message: 'Choose one photo (JPEG, PNG or WebP).' });
+    return res.status(400).json({ message: 'Could not read that photo.' });
+  });
+};

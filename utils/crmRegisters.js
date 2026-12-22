@@ -476,23 +476,72 @@ export const supportRows = (events) => {
 
 // ── putting the CRM's typing over the records ──────────────────────────────────────────────────────────────────────────────────────────
 
+/// A person's name for matching: lower case, single spaces.
+const nameKey = (v) => str(v).toLowerCase().replace(/\s+/g, ' ');
+
+/**
+ * What makes a row added by hand the same as a row from the ERP in [key]'s register (the same person on the same day) — '' when the
+ * register has no ERP rows to match (verification, staff) or the row has no name or day. A hand row the ERP also has is counted once
+ * (the ERP's row counts); the hand row stays in the register, marked.
+ */
+export const dupKeyOf = (key, cells = {}) => {
+  const k = (a, b) => (nameKey(a) && str(b) ? `${nameKey(a)}|${str(b).slice(0, 10)}` : '');
+  switch (key) {
+    case 'support':
+    case 'reviews':
+      return k(cells.client, cells.date);
+    case 'photos':
+      return k(cells.bride, cells.workDate);
+    case 'outsource':
+      return k(cells.client, cells.workDate);
+    case 'shoots':
+      return k(cells.client || cells.type, cells.date);
+    case 'changes':
+      return k(cells.client, cells.originalDate);
+    default:
+      return '';
+  }
+};
+
 /**
  * The register's rows for the app: AUTO rows with the CRM's columns laid over them ([notes]: CrmRegisterRow docs with a refId), then the
- * rows typed by hand ([typed]: CrmRegisterRow docs without a refId). Newest first. Each row: { id, refId, auto, day, cells, link, by, at }.
+ * rows typed by hand ([typed]: CrmRegisterRow docs without a refId). Newest first. Each row: { id, refId, auto, day, cells, link, by, at };
+ * a hand row also carries who added it and why (addedBy, reason) and, when the ERP has the same row, dupOf (that row's refId — it is not
+ * counted again). A support row typed for a client the ERP knows by another key takes the ERP's key, so the client counts once.
  */
 export const mergeRows = (key, autoRows, notes = [], typed = []) => {
   const r = REGISTERS[key];
   const noteOf = new Map(notes.map((n) => [n.refId, n]));
   const crmKeys = r.columns.filter((c) => c.crm).map((c) => c.key);
   const out = [];
+  const autoByDup = new Map();
+  const keyByName = new Map();
   for (const a of autoRows) {
     const n = noteOf.get(a.refId);
     const cells = { ...a.cells };
     for (const k of crmKeys) if (n?.cells && k in n.cells && n.cells[k] !== undefined) cells[k] = n.cells[k];
     out.push({ id: n ? idOf(n) : '', refId: a.refId, auto: true, day: rowDay(key, cells), cells, link: a.link ?? null, clientKey: a.clientKey ?? '', by: n?.updatedByName ?? '', at: n?.updatedAt ?? null });
+    const d = dupKeyOf(key, cells);
+    if (d && !autoByDup.has(d)) autoByDup.set(d, a.refId);
+    if (key === 'support' && a.clientKey && nameKey(cells.client) && !keyByName.has(nameKey(cells.client))) keyByName.set(nameKey(cells.client), a.clientKey);
   }
   for (const t of typed) {
-    out.push({ id: idOf(t), refId: '', auto: false, day: rowDay(key, t.cells ?? {}), cells: { ...(t.cells ?? {}) }, link: null, clientKey: '', by: t.updatedByName || t.createdByName || '', at: t.updatedAt ?? null });
+    const cells = { ...(t.cells ?? {}) };
+    out.push({
+      id: idOf(t),
+      refId: '',
+      auto: false,
+      day: rowDay(key, cells),
+      cells,
+      link: null,
+      clientKey: key === 'support' ? (keyByName.get(nameKey(cells.client)) ?? '') : '',
+      by: t.updatedByName || t.createdByName || '',
+      at: t.updatedAt ?? null,
+      addedBy: t.createdByName || t.updatedByName || '',
+      addedAt: t.createdAt ?? null,
+      reason: str(t.reason),
+      dupOf: autoByDup.get(dupKeyOf(key, cells)) ?? '',
+    });
   }
   const name = (x) => String(x.cells.client ?? x.cells.bride ?? x.cells.appliedBy ?? x.cells.role ?? '');
   return out.sort((a, b) => b.day.localeCompare(a.day) || name(a).localeCompare(name(b)));

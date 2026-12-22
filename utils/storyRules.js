@@ -8,8 +8,10 @@
 //   - Every story she posts is also kept in the Creative Director's Artist Gallery, in its "Stories" tab — after its 24 hours too,
 //     for good (the user: "when they upload the story that story in creative director role gallery"; only the Creative Director and
 //     admin / management see that tab; nothing is deleted by itself — the CD deletes one by hand, she deletes her own).
-//   - The files (her stories and the profile photo she sets) are kept in the company Dropbox (the user: "no need store cloudinary it's
-//     store the drop box") and open only through addresses our server makes (services/storyMedia.js).
+//   - Her stories' files are kept in the company Dropbox (the user: "no need store cloudinary it's store the drop box") and open only
+//     through addresses our server makes (services/storyMedia.js). The profile photo she sets went there too until 2026-12-21; since
+//     then it is kept in Cloudinary (the user: "the profile picture need save to the cloudinary not in the dropbox" —
+//     services/profilePhotos.js).
 
 import crypto from 'node:crypto';
 
@@ -199,6 +201,12 @@ export const profilePhotoTokenOf = (url) => {
   const m = /\/api\/artist-portfolio\/photos\/([a-f0-9]{32})(?:[?#]|$)/.exec(str(url));
   return m ? m[1] : '';
 };
+
+/** A photo she set herself in Cloudinary (services/profilePhotos.js, folder team_n_profile_photos; HR's go to team_n_crm). */
+export const OWN_CLOUDINARY_PHOTO = /^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/(?:[^/?#]+\/)*team_n_profile_photos\/[^/?#]+$/;
+
+/** Did SHE set this photo (so she may take it off)? Her Cloudinary one (2026-12-21 on), or her older Dropbox one. HR's: no. */
+export const isOwnProfilePhoto = (url) => OWN_CLOUDINARY_PHOTO.test(str(url)) || !!profilePhotoTokenOf(url);
 
 /** The Stories tab's filters (?artist=&month=YYYY-MM&type=photo|video&page=) → { artist, month, type, page }; anything else ignored. */
 export const cleanLibraryQuery = (q = {}) => {
