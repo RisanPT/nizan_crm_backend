@@ -51,6 +51,9 @@ export const DEFAULT_AGENT_SETTINGS = {
   maxCallAttempts: perMarket(MAX_CALL_ATTEMPTS_DEFAULT),
   marketingMode: 'off',
   marketingOfferPresets: [],
+  // Voice-notes step (utils/agentVoiceNotes.js): may the agent service transcribe a customer's WhatsApp voice note in this market? OFF.
+  // The service's own VOICE_NOTES_ENABLED and a transcriber are needed too. Off = the voice note is stored as "not transcribed".
+  voiceNotesEnabled: perMarket(false),
 };
 
 export const DUTY_KEYS = ['payment_alert_owner', 'payment_alert_backup', 'refund_approver'];
@@ -117,6 +120,7 @@ const ruleOf = (path) => {
   if (path === 'quotePackageIds') return { kind: 'check', check: checkPackageIds, says: 'a list of 0 to 20 different package ids' };
   if (path === 'marketlessLeadMode') return { kind: 'marketless' };
   if (a === 'callsEnabled' && MARKETS.includes(b) && !c) return { kind: 'bool' };
+  if (a === 'voiceNotesEnabled' && MARKETS.includes(b) && !c) return { kind: 'bool' };
   if (a === 'callingHours' && MARKETS.includes(b) && ['start', 'end'].includes(c)) return { kind: 'check', check: checkHhmm, says: 'a time as HH:MM (24 hours, Indian time)' };
   if (a === 'maxCallAttempts' && MARKETS.includes(b) && !c) return { kind: 'int', limits: MAX_CALL_ATTEMPTS_LIMITS };
   if (path === 'marketingMode') return { kind: 'check', check: checkMarketingMode, says: 'off or drafts' };

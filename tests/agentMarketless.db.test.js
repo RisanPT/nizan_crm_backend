@@ -135,7 +135,7 @@ test('default (manual): a market-less lead gets 409 AGENT_MODE_MANUAL as before;
 
   const c = await config(bot, '?market=unknown');
   assert.equal(c.status, 200);
-  assert.deepEqual(c.body, { market: 'unknown', model: null, effort: null, enabledLanguages: null, mode: 'manual', quotesEnabled: false, sendEnabled: false, stopped: false, callsEnabled: false, callingHours: null, maxCallAttempts: null });
+  assert.deepEqual(c.body, { market: 'unknown', model: null, effort: null, enabledLanguages: null, mode: 'manual', quotesEnabled: false, sendEnabled: false, stopped: false, callsEnabled: false, callingHours: null, maxCallAttempts: null, voiceNotesEnabled: false });
   assert.equal((await config(bot, '')).status, 400); // a missing market is still refused
   assert.equal((await config(bot, '?market=')).status, 400);
 
@@ -188,7 +188,7 @@ test('hybrid: the market-less draft is stored for staff (nothing sent); config u
   assert.equal((await conversationOf(lead)).botStatus, 'active');
 
   const c = await config(bot, '?market=unknown');
-  assert.deepEqual(c.body, { market: 'unknown', model: null, effort: null, enabledLanguages: null, mode: 'hybrid', quotesEnabled: false, sendEnabled: false, stopped: false, callsEnabled: false, callingHours: null, maxCallAttempts: null });
+  assert.deepEqual(c.body, { market: 'unknown', model: null, effort: null, enabledLanguages: null, mode: 'hybrid', quotesEnabled: false, sendEnabled: false, stopped: false, callsEnabled: false, callingHours: null, maxCallAttempts: null, voiceNotesEnabled: false });
   assert.equal((await config(bot, '?market=bangalore')).body.mode, 'manual'); // the markets are unchanged
 
   // staff approve: a status change only, never sent
