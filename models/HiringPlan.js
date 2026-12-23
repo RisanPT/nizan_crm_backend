@@ -37,6 +37,8 @@ const hiringPlanSchema = new mongoose.Schema(
     approvedAt: { type: Date, default: null },
     approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     rejectionReason: { type: String, default: '' },
+    // When HR / leadership approved or rejected the plan (HR metrics, 2026-12-18). Cleared when the plan is re-raised.
+    decidedAt: { type: Date, default: null },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     // Held for the CEO / Executive Director when the policy asks for it (see models/leadershipStamp.js).
     leadership: leadershipStampField(),

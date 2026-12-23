@@ -1,4 +1,6 @@
 import mongoose from 'mongoose';
+import { stampOfferSent } from '../utils/hrStamps.js';
+import { letterSectionSchema } from './OfferLetterTemplate.js';
 
 export const OFFER_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'withdrawn'];
 
@@ -24,16 +26,28 @@ const offerSchema = new mongoose.Schema(
     salaryAfterProbation: { type: Number, default: 0 },
     // One per line. A line starting with "- " is a bullet under the heading above it (2026-12-16).
     responsibilities: [{ type: String }],
+    // This offer's own letter layout (2026-12-23): a copy of HR's template taken when the offer is
+    // created, so later template changes never alter it. Empty = the app's standard layout.
+    letterSections: { type: [letterSectionSchema], default: [] },
+    letterCustomized: { type: Boolean, default: false },
     joiningDate: { type: Date, default: null },
     status: { type: String, enum: OFFER_STATUSES, default: 'draft' },
     letterUrl: { type: String, default: '' },
     notes: { type: String, default: '' },
     employeeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', default: null },
     decidedAt: { type: Date, default: null },
+    // Stamped by the server when the offer is first marked sent / when the candidate did not turn up after accepting
+    // (HR metrics, 2026-12-18).
+    sentAt: { type: Date, default: null },
+    noShowAt: { type: Date, default: null },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { timestamps: true }
 );
+
+offerSchema.pre('save', async function stampOfferDates() {
+  stampOfferSent(this);
+});
 
 const Offer = mongoose.model('Offer', offerSchema);
 export default Offer;

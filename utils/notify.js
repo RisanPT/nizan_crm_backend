@@ -133,6 +133,8 @@ export const NOTIFICATION_TYPES = {
   TRAINING_ASSIGNED: 'training_assigned',
   // A photo / video of a work was rejected (kept out of the gallery for training): HR is told — opens Artist Training.
   TRAINING_NEEDED: 'training_needed',
+  // A saved HR metric missed its target two periods in a row (services/hrMetricSnapshots.js): HR and the admins are told — opens HR Analytics.
+  HR_METRIC_FLAG: 'hr_metric_flag',
   // A trainer submitted a session (with its result photos) for approval: HR is told — opens Orientation & Training → Training Assignments.
   TRAINING_SUBMITTED: 'training_submitted',
   // The reel review panel (services/reelReview.js): a reel given to a reviewer, their reviews due by tomorrow (once a day), and the
@@ -158,6 +160,13 @@ export const NOTIFICATION_TYPES = {
   CRM_OVERDUE: 'crm_overdue',
   // Internal staff mail (controllers/mailController.js): sent WITHOUT the admin copy, mail is private.
   MAIL_RECEIVED: 'mail_received',
+  // Community groups (controllers/communityController.js): new messages in a group / added to a group. Members only, no admin copy.
+  COMMUNITY_MESSAGE: 'community_message',
+  COMMUNITY_ADDED: 'community_added',
+  // The day-of work flow (services/workVisit.js): an OTP bypassed, a code locked out, a low instant review — to the managers at once.
+  WORK_VISIT_ALERT: 'work_visit_alert',
+  // the bride's booking page (controllers/bridalDetailsController.js): something to approve (CRM) / approved or a voice note (her artists)
+  BRIDAL_DETAILS: 'bridal_details',
   // The AI agent (step 3): a lead was handed to a person / an agent alert needs someone (payment alert, escalation, refund request).
   AGENT_HANDOVER: 'agent_handover',
   AGENT_ALERT: 'agent_alert',

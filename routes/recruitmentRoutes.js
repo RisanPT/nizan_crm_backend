@@ -11,9 +11,15 @@ import {
   deleteCandidate,
   bulkDeleteCandidates,
   roundDecision,
+  markOfferNoShow,
+  setWalkIn,
   getOffers,
   createOffer,
   updateOffer,
+  getOfferLetterTemplate,
+  saveOfferLetterTemplate,
+  getOfferLetter,
+  saveOfferLetter,
   deleteOffer,
   acceptOffer,
   declineOffer,
@@ -67,11 +73,15 @@ router.route('/candidates').get(getCandidates).post(createCandidate);
 router.post('/candidates/bulk-import', bulkImportCandidates);
 router.post('/candidates/bulk-delete', bulkDeleteCandidates);
 router.post('/candidates/round-decision', roundDecision);
+router.post('/candidates/:id/walk-in', setWalkIn);
 router.route('/candidates/:id').put(updateCandidate).delete(deleteCandidate);
 
+router.route('/offer-letter-template').get(getOfferLetterTemplate).put(saveOfferLetterTemplate);
 router.route('/offers').get(getOffers).post(createOffer);
+router.route('/offers/:id/letter').get(getOfferLetter).put(saveOfferLetter);
 router.route('/offers/:id').put(updateOffer).delete(deleteOffer);
 router.post('/offers/:id/accept', acceptOffer);
 router.post('/offers/:id/decline', declineOffer);
+router.post('/offers/:id/no-show', markOfferNoShow);
 
 export default router;

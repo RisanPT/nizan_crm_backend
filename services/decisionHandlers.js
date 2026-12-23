@@ -160,8 +160,8 @@ const hiring = {
     const approve = action === 'approve';
     const done = approve ? 'approved' : 'rejected';
     const set = approve
-      ? { status: 'approved', approvedAt: now, approvedBy: leader._id, 'leadership.state': 'approved' }
-      : { status: 'rejected', rejectionReason: note || 'Not approved', 'leadership.state': 'rejected' };
+      ? { status: 'approved', approvedAt: now, decidedAt: now, approvedBy: leader._id, 'leadership.state': 'approved' }
+      : { status: 'rejected', decidedAt: now, rejectionReason: note || 'Not approved', 'leadership.state': 'rejected' };
     const claimed = await HiringPlan.findOneAndUpdate(
       { _id: request.refId, status: { $in: ['draft', 'raised'] }, 'leadership.requestId': request._id, 'leadership.state': 'awaiting' },
       { $set: set },

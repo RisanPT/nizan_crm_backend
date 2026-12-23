@@ -257,7 +257,11 @@ const deleteOnboarding = asyncHandler(async (req, res) => {
   // Take the candidate out of the Hired column. 'rejected' is a real stage
   // (there is no 'archived'); the invalid value used to break the candidate.
   if (row.candidateId) {
-    await Candidate.findByIdAndUpdate(row.candidateId, { stage: 'rejected' }, { runValidators: true });
+    await Candidate.findByIdAndUpdate(
+      row.candidateId,
+      { stage: 'rejected', $push: { stageHistory: { stage: 'rejected', at: new Date() } } },
+      { runValidators: true },
+    );
   }
   await Onboarding.findByIdAndDelete(req.params.id);
   res.json({ message: 'Onboarding removed', id: req.params.id });

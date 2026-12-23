@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { stampStage } from '../utils/hrStamps.js';
 
 export const CANDIDATE_STAGES = ['applied', 'screening', 'interview', 'offer', 'hired', 'rejected'];
 
@@ -49,6 +50,17 @@ const candidateSchema = new mongoose.Schema(
       ],
       default: [],
     },
+    // Every stage the candidate has been in, stamped by the server (HR metrics, 2026-12-18).
+    // Older candidates have no history; metrics treat them as unknown, not as zero.
+    stageHistory: {
+      type: [{ stage: String, at: Date, _id: false }],
+      default: [],
+    },
+    // Walk-in interview (HR metrics Phase 3, 2026-12-18). walkInCalledAt is stamped by the server the first
+    // time a walk-in is scheduled; walkInDate is the day HR set.
+    walkInCalledAt: { type: Date, default: null },
+    walkInDate: { type: Date, default: null },
+    walkInStatus: { type: String, enum: ['', 'scheduled', 'attended', 'no_show'], default: '' },
     rating: { type: Number, default: 0 }, // 0..5
     resumeUrl: { type: String, default: '' },
     notes: { type: String, default: '' },
@@ -59,6 +71,11 @@ const candidateSchema = new mongoose.Schema(
 );
 
 candidateSchema.index({ jobPostId: 1, stage: 1 });
+
+// Saves (create + edit) stamp the stage history. Bulk updates that bypass save push their own entry.
+candidateSchema.pre('save', async function stampStageHistory() {
+  stampStage(this);
+});
 
 const Candidate = mongoose.model('Candidate', candidateSchema);
 export default Candidate;

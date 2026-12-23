@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import JobRole from '../models/JobRole.js';
 import Employee from '../models/Employee.js';
 import Offer from '../models/Offer.js';
+import OfferLetterTemplate from '../models/OfferLetterTemplate.js';
 import Candidate from '../models/Candidate.js';
 import JobPost from '../models/JobPost.js';
 import Onboarding from '../models/Onboarding.js';
@@ -37,6 +38,7 @@ const HR = { _id: 'u1', name: 'Hana', role: 'hr', permissions: [] };
 const offerFor = async (body) => {
   let created = null;
   stub(Candidate, 'findById', () => q({ _id: 'c1', name: 'Jumana', jobTitle: 'Digital Marketing Executive', stage: 'interview', save: async () => {} }));
+  stub(OfferLetterTemplate, 'findOne', () => q(null));
   stub(Offer, 'create', async (d) => { created = d; return d; });
   const { error } = await call(createOffer, { user: HR, body: { candidateId: 'c1', department: 'Marketing', ...body } });
   restore();
