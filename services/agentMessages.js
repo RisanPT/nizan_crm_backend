@@ -22,6 +22,7 @@ import {
   visibleName,
 } from '../utils/agentMessages.js';
 import { toHandoverView } from '../utils/agentHandovers.js';
+import { voiceNoteView } from '../utils/agentVoiceNotes.js';
 import { MARKETS } from '../utils/agentSettings.js';
 import { reasonView } from '../utils/notBookedReason.js';
 import { istDayKey } from '../utils/istDate.js';
@@ -57,6 +58,7 @@ export const postBotMessage = async (body, client) => {
     externalId: v.externalId,
     createdBy: v.direction === 'inbound' ? 'customer' : `bot:${client.name}`,
     createdByName: v.direction === 'inbound' ? '' : 'AI agent',
+    ...(v.voiceNote ? { voiceNote: v.voiceNote } : {}),
   };
   try {
     const row = await AgentMessage.create(fields);
@@ -113,7 +115,7 @@ export const listConversations = async (query = {}, user) => {
       $group: {
         _id: '$leadId',
         lastAt: { $last: '$createdAt' },
-        last: { $last: { direction: '$direction', text: '$text', createdAt: '$createdAt' } },
+        last: { $last: { direction: '$direction', text: '$text', createdAt: '$createdAt', voiceNote: '$voiceNote' } },
         pendingDrafts: { $sum: { $cond: [{ $eq: ['$direction', 'outbound_draft'] }, 1, 0] } },
       },
     },
@@ -155,7 +157,7 @@ export const listConversations = async (query = {}, user) => {
         language: lead.language ?? '',
         leadStatus: lead.status,
         reopened: Boolean(lead.reopenedAt),
-        lastMessage: g.last ? { direction: g.last.direction, text: g.last.text, createdAt: g.last.createdAt } : null,
+        lastMessage: g.last ? { direction: g.last.direction, text: g.last.text, createdAt: g.last.createdAt, voiceNote: voiceNoteView(g.last.voiceNote) } : null,
         pendingDrafts: g.pendingDrafts,
         botStatus: botStatusOf({ settings, market: lead.agentMarket, handoverStatus: h?.status ?? null }),
         handover: h ? { id: String(h._id), reason: h.reason, status: h.status } : null,

@@ -1,5 +1,19 @@
 import mongoose from 'mongoose';
 import { DIRECTIONS } from '../utils/agentMessages.js';
+import { VOICE_NOTE_FAIL_REASONS } from '../utils/agentVoiceNotes.js';
+
+// Voice-notes step (utils/agentVoiceNotes.js): set only on an inbound message that was a WhatsApp voice note. No audio is ever stored.
+const voiceNoteSchema = new mongoose.Schema(
+  {
+    durationSec: { type: Number, default: null },
+    transcribed: { type: Boolean, required: true },
+    confidence: { type: Number, default: null, min: 0, max: 1 },
+    language: { type: String, default: '' },
+    provider: { type: String, default: '' },
+    failReason: { type: String, enum: ['', ...VOICE_NOTE_FAIL_REASONS], default: '' },
+  },
+  { _id: false },
+);
 
 // A message in a lead's conversation: from the customer, a draft the bot wrote (and what staff decided about it), or an internal staff note.
 // STEP 3 SENDS NOTHING: `deliveredAt` stays null (rules: utils/agentMessages.js, database side: services/agentMessages.js).
@@ -22,6 +36,8 @@ const agentMessageSchema = new mongoose.Schema(
     providerMessageId: { type: String, default: '' }, // the provider's id of the sent message: makes the post idempotent
     draftId: { type: mongoose.Schema.Types.ObjectId, ref: 'AgentMessage', default: null }, // the draft it was sent from, if any
     sentAt: { type: Date, default: null },
+    // Voice-notes step, inbound only: the text is the transcript or "[Voice note, 0:42, not transcribed]". Absent on every other message.
+    voiceNote: { type: voiceNoteSchema, default: undefined },
   },
   { timestamps: true },
 );

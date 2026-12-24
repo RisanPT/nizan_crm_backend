@@ -207,7 +207,7 @@ export const postMessage = async (req, res) => {
     targetType: 'message',
     targetId: r.ok ? r.message.id : '',
     summary: r.ok
-      ? `${sent ? 'Recorded a message the agent service sent' : `Stored ${direction === 'inbound' ? 'an inbound message' : 'a draft'}`} for lead ${r.message.leadId}${r.created ? '' : ' (repeat, nothing new)'}${sent && r.details?.stopped ? ' - while the sales agent was stopped' : ''}`
+      ? `${sent ? 'Recorded a message the agent service sent' : `Stored ${direction === 'inbound' ? (r.message.voiceNote ? `an inbound voice note (${r.message.voiceNote.transcribed ? 'transcribed' : 'not transcribed'})` : 'an inbound message') : 'a draft'}`} for lead ${r.message.leadId}${r.created ? '' : ' (repeat, nothing new)'}${sent && r.details?.stopped ? ' - while the sales agent was stopped' : ''}`
       : `Refused: ${r.errors.join(' ')}`,
     result: r.ok ? 'ok' : 'refused',
     ip: ipOf(req),

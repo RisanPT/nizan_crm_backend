@@ -4,6 +4,7 @@
 // Option B: `market=unknown` asks for a lead that has NO market yet. Its mode is marketlessLeadMode (manual or hybrid, never automatic);
 // model, effort and languages are null (the service's own defaults) and quotesEnabled and sendEnabled are always false (no market = no
 // price, no send). A missing or empty market is still a 400, as before: the bot must say `unknown` on purpose.
+// Voice-notes step: voiceNotesEnabled per market (false for `unknown`, and while the sales agent is stopped).
 import { MARKETS, UNKNOWN_MARKET, effectiveMode, getPath, leadSalesMode } from './agentSettings.js';
 
 export const validateConfigQuery = (q = {}) => {
@@ -13,11 +14,11 @@ export const validateConfigQuery = (q = {}) => {
     : { ok: false, market: '', errors: [`"market" must be one of ${MARKETS.join(', ')}, or ${UNKNOWN_MARKET} (a lead without a market).`] };
 };
 
-/** { market, model, effort, enabledLanguages, mode, quotesEnabled, sendEnabled, stopped }. null = use the service's own default. */
+/** { market, model, effort, enabledLanguages, mode, quotesEnabled, sendEnabled, stopped, callsEnabled, callingHours, maxCallAttempts, voiceNotesEnabled }. null = use the service's own default. */
 export const botConfigOf = (settings, market) => {
   const stopped = getPath(settings, 'stopped.sales') === true;
   if (market === UNKNOWN_MARKET) {
-    return { market, model: null, effort: null, enabledLanguages: null, mode: leadSalesMode(settings, ''), quotesEnabled: false, sendEnabled: false, stopped, callsEnabled: false, callingHours: null, maxCallAttempts: null };
+    return { market, model: null, effort: null, enabledLanguages: null, mode: leadSalesMode(settings, ''), quotesEnabled: false, sendEnabled: false, stopped, callsEnabled: false, callingHours: null, maxCallAttempts: null, voiceNotesEnabled: false };
   }
   const hours = getPath(settings, `callingHours.${market}`);
   const langs = getPath(settings, `enabledLanguages.${market}`);
@@ -34,5 +35,7 @@ export const botConfigOf = (settings, market) => {
     callsEnabled: !stopped && getPath(settings, `callsEnabled.${market}`) === true,
     callingHours: hours ? { start: hours.start, end: hours.end } : null,
     maxCallAttempts: getPath(settings, `maxCallAttempts.${market}`) ?? null,
+    // Voice-notes step: transcribing a customer's voice note. Reads false while stopped (the stored value is unchanged).
+    voiceNotesEnabled: !stopped && getPath(settings, `voiceNotesEnabled.${market}`) === true,
   };
 };

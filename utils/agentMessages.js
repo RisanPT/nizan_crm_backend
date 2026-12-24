@@ -4,6 +4,7 @@ import { LANGUAGES } from './botRouter.js';
 import { isObjectId } from './agentHandovers.js';
 import { UNKNOWN_NAME } from './botLeads.js';
 import { getPath, leadSalesMode } from './agentSettings.js';
+import { validateVoiceNote, voiceNoteView } from './agentVoiceNotes.js';
 
 // outbound_sent (Phase B): a message the agent service really sent; stored only while the market's sendEnabled is on (services/agentSentMessages.js).
 export const DIRECTIONS = ['inbound', 'outbound_draft', 'outbound_approved', 'outbound_rejected', 'staff_note', 'outbound_sent'];
@@ -29,8 +30,18 @@ export const validateBotMessage = (body = {}) => {
   if (!t.ok) errors.push(`"text" needs ${TEXT_MIN} to ${TEXT_MAX} characters.`);
   const l = cleanLanguage(body.language);
   if (!l.ok) errors.push(`"language" must be one of ${LANGUAGES.join(', ')} or empty.`);
+  // Voice-notes step: an inbound message may say it was a WhatsApp voice note (utils/agentVoiceNotes.js). Never on a draft.
+  let voiceNote = null;
+  if (body.voiceNote != null) {
+    if (body.direction !== 'inbound') errors.push('"voiceNote" is allowed only on an inbound message.');
+    else {
+      const vn = validateVoiceNote(body.voiceNote);
+      if (vn.ok) voiceNote = vn.value;
+      else errors.push(...vn.errors);
+    }
+  }
   if (errors.length) return { ok: false, value: null, errors };
-  return { ok: true, errors: [], value: { leadId: String(body.leadId), direction: body.direction, text: t.text, language: l.language, externalId: text(body.externalId, 120) } };
+  return { ok: true, errors: [], value: { leadId: String(body.leadId), direction: body.direction, text: t.text, language: l.language, externalId: text(body.externalId, 120), voiceNote } };
 };
 
 /** A staff note or an edited text: { ok, text, errors }. */
@@ -103,6 +114,8 @@ export const toMessageView = (m) => ({
   providerMessageId: m.providerMessageId ?? '',
   draftId: m.draftId ? String(m.draftId) : null,
   sentAt: m.sentAt ?? null,
+  // Voice-notes step: null unless the customer sent a voice note (then the text is its transcript or the "not transcribed" placeholder).
+  voiceNote: voiceNoteView(m.voiceNote),
 });
 
 export const CONVERSATION_LIMIT_DEFAULT = 50;

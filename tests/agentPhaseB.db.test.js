@@ -340,7 +340,7 @@ test('the agent config: defaults, admin-only changes with a reason and history, 
   const bot = await makeBot(['settings:read']);
   const d = await api('GET', '/api/bot/agent-config?market=chennai', { token: bot.token });
   assert.equal(d.status, 200);
-  assert.deepEqual(d.body, { market: 'chennai', model: null, effort: null, enabledLanguages: null, mode: 'manual', quotesEnabled: false, sendEnabled: false, stopped: false, callsEnabled: false, callingHours: { start: '09:00', end: '21:00' }, maxCallAttempts: 3 });
+  assert.deepEqual(d.body, { market: 'chennai', model: null, effort: null, enabledLanguages: null, mode: 'manual', quotesEnabled: false, sendEnabled: false, stopped: false, callsEnabled: false, callingHours: { start: '09:00', end: '21:00' }, maxCallAttempts: 3, voiceNotesEnabled: false });
   assert.equal((await api('GET', '/api/bot/agent-config?market=mysore', { token: bot.token })).status, 400);
 
   const change = { model: { chennai: 'claude-sonnet-5-5' }, effort: { chennai: 'high' }, enabledLanguages: { chennai: ['en', 'ta'] }, quotesEnabled: { chennai: true }, sendEnabled: { chennai: true }, modes: { sales: { chennai: 'hybrid' } } };
@@ -351,7 +351,7 @@ test('the agent config: defaults, admin-only changes with a reason and history, 
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   assert.equal(saved.body.changed, 6);
   const c = await api('GET', '/api/bot/agent-config?market=chennai', { token: bot.token });
-  assert.deepEqual(c.body, { market: 'chennai', model: 'claude-sonnet-5-5', effort: 'high', enabledLanguages: ['en', 'ta'], mode: 'hybrid', quotesEnabled: true, sendEnabled: true, stopped: false, callsEnabled: false, callingHours: { start: '09:00', end: '21:00' }, maxCallAttempts: 3 });
+  assert.deepEqual(c.body, { market: 'chennai', model: 'claude-sonnet-5-5', effort: 'high', enabledLanguages: ['en', 'ta'], mode: 'hybrid', quotesEnabled: true, sendEnabled: true, stopped: false, callsEnabled: false, callingHours: { start: '09:00', end: '21:00' }, maxCallAttempts: 3, voiceNotesEnabled: false });
   // the console reads the same settings; history and audit keep old and new values and the reason
   const s = await api('GET', '/api/agent-settings', { token: users.salesToken });
   assert.deepEqual([s.body.settings.quotesEnabled.chennai, s.body.settings.quotesEnabled.kerala, s.body.settings.model.chennai], [true, false, 'claude-sonnet-5-5']);
