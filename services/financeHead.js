@@ -14,6 +14,10 @@ import Salary from '../models/Salary.js';
 import HraRecord from '../models/HraRecord.js';
 import ExpenseClaim from '../models/ExpenseClaim.js';
 import CashTransaction from '../models/CashTransaction.js';
+import Purchase from '../models/Purchase.js';
+import Subscription from '../models/Subscription.js';
+import TaxFiling from '../models/TaxFiling.js';
+import { FORECAST_ALL, FORECAST_TOP, forecastFor, forecastWindow, usualPayDay } from '../utils/financeForecast.js';
 import { cashBankTotalsAt } from '../controllers/bankAccountController.js';
 import { makeCountsTowardSales } from '../utils/salesRules.js';
 import { istDayKey, istEnd, istStart } from '../utils/istDate.js';
@@ -272,3 +276,80 @@ export const financeHeadDepartments = async ({ from, to }) => {
   }
   return { from, to, ...departmentRows(items) };
 };
+
+/**
+ * FORECAST for the days of [from]–[to] still to come (rules: utils/financeForecast.js): money expected in and out, the net, and the
+ * bank + cash expected by the last day (today's balance + everything from tomorrow on). Nothing here is in the books yet.
+ */
+export const financeHeadForecast = async ({ from, to, now = new Date(), all = false } = {}) => {
+  const today = istDayKey(now);
+  const w = forecastWindow(from, to, today);
+  if (w.error === 'past') throw new FinanceHeadError('Choose days after today to see a forecast.');
+  if (w.error === 'long') throw new FinanceHeadError('Choose up to a year ahead.');
+  if (w.error) throw new FinanceHeadError('Choose the days to show.');
+  const ahead = { from: w.tomorrow, to: w.to }; // from tomorrow: what the balance on the last day depends on
+  const firstMonth = `${w.tomorrow.slice(0, 7)}-01`;
+  const payWindowStart = new Date(istStart(firstMonth).getTime() - 92 * 86400000);
+
+  const [bookings, purchases, subscriptions, filings, lastRun, paidLately, money] = await Promise.all([
+    Booking.find({ serviceStart: { $gte: istStart(w.tomorrow), $lte: istEnd(w.to) } })
+      .select(`bookingNumber customerName serviceStart status totalPrice discountAmount advanceAmount collectedAmount${all ? ' phone service district pincode address createdAt assignedStaff.artistName' : ''}`)
+      .lean(),
+    // studio bills (an artist's own purchase is not a company bill) still owed, with a due date by the last day
+    Purchase.find({ owner: null, paid: { $ne: true }, dueDate: { $ne: null, $lte: istEnd(w.to) } })
+      .select('supplier invoiceNo dueDate total gstAmount amountPaid')
+      .lean(),
+    Subscription.find({ status: 'active' }).select('name cost currency billingCycle renewalDate status autoRenew').lean(),
+    TaxFiling.find({ status: 'pending', dueDate: { $gte: istStart(w.tomorrow), $lte: istEnd(w.to) } }).select('type periodMonth periodYear status dueDate amount').lean(),
+    Salary.findOne({ status: { $in: ['approved_by_hr', 'paid'] } }).sort({ year: -1, month: -1 }).select('month year').lean(),
+    Salary.find({ status: 'paid', paymentDate: { $gte: payWindowStart } }).select('paymentDate').lean(),
+    cashBankTotalsAt(null),
+  ]);
+
+  let payroll = null;
+  if (lastRun) {
+    const rows = await Salary.find({ year: lastRun.year, month: lastRun.month, status: { $in: ['approved_by_hr', 'paid'] } }).select('netAmount').lean();
+    payroll = {
+      month: `${lastRun.year}-${String(lastRun.month).padStart(2, '0')}`,
+      total: Math.round(rows.reduce((t, r) => t + (Number(r.netAmount) || 0), 0) * 100) / 100,
+      people: rows.length,
+    };
+  }
+  const paidDays = paidLately.map((r) => (r.paymentDate ? istDayKey(r.paymentDate) : '')).filter(Boolean);
+  const records = {
+    bookings: bookings.map((b) => ({ ...b, day: b.serviceStart ? istDayKey(b.serviceStart) : '', bookedOn: b.createdAt ? istDayKey(b.createdAt) : '' })),
+    purchases: purchases.map((p) => ({ ...p, day: istDayKey(p.dueDate) })),
+    subscriptions: subscriptions.map((s) => ({ ...s, day: s.renewalDate ? istDayKey(s.renewalDate) : '' })),
+    filings: filings.map((f) => ({ ...f, day: istDayKey(f.dueDate) })),
+    payroll,
+    payDay: usualPayDay(paidDays),
+    // a month whose salaries have already gone out (this month, paid early) is not counted again
+    paidMonths: [...new Set(paidDays.filter((d) => d >= firstMonth).map((d) => d.slice(0, 7)))],
+  };
+
+  // all = the downloadable report: every row in each list, not the biggest few
+  const inDays = forecastFor(w, records, all ? FORECAST_ALL : FORECAST_TOP, all);
+  const untilEnd = w.from === w.tomorrow ? inDays : forecastFor({ ...ahead }, records);
+  const opening = Math.round(((Number(money.bank) || 0) + (Number(money.cash) || 0)) * 100) / 100;
+  return {
+    today,
+    asked: w.asked,
+    from: w.from,
+    to: w.to,
+    days: w.days,
+    ...inDays,
+    // overdue bills (due before these days, still unpaid) are shown apart, not added
+    balance: {
+      today: opening,
+      bank: money.bank,
+      cash: money.cash,
+      accountsMissing: money.missing,
+      accounts: money.count,
+      from: ahead.from,
+      in: untilEnd.in.total,
+      out: untilEnd.out.total,
+      expected: Math.round((opening + untilEnd.net) * 100) / 100,
+    },
+  };
+};
+

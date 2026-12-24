@@ -3,7 +3,7 @@
 // the department split carries salary totals, and a small department's total is one person's pay (leadership sees no pay).
 import asyncHandler from 'express-async-handler';
 import { parseDayParam } from '../utils/istDate.js';
-import { FinanceHeadError, financeHeadActivity, financeHeadDepartments, financeHeadSummary } from '../services/financeHead.js';
+import { FinanceHeadError, financeHeadActivity, financeHeadDepartments, financeHeadForecast, financeHeadSummary } from '../services/financeHead.js';
 
 const READERS = ['admin', 'manager', 'accounts', 'finance_head'];
 export const mayReadFinanceHead = (u) => !!u && READERS.includes(String(u.role ?? '').trim().toLowerCase());
@@ -44,4 +44,11 @@ export const getFinanceHeadDepartments = asyncHandler(async (req, res) => {
     return res.status(400).json({ message: 'Choose a year or less.' });
   }
   await send(res, () => financeHeadDepartments({ from, to }));
+});
+
+// @route GET /api/finance-head/forecast?from=YYYY-MM-DD&to=YYYY-MM-DD[&rows=all] — money expected in and out over the days still to come
+//        (rows=all: every row in each list, for the downloadable forecast report)
+export const getFinanceHeadForecast = asyncHandler(async (req, res) => {
+  if (!mayReadFinanceHead(req.user)) return refuse(res);
+  await send(res, () => financeHeadForecast({ from: parseDayParam(req.query.from) ?? '', to: parseDayParam(req.query.to) ?? '', all: req.query.rows === 'all' }));
 });
