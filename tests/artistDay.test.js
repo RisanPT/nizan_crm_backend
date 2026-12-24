@@ -116,8 +116,50 @@ test('positionsInDay: "work 2 of 3", the next work and the road to it; the last 
     { fromId: 'B', toId: 'C', km: 30 },
   ];
   const p = positionsInDay(order, legs);
-  assert.deepEqual(p.get('A'), { position: 1, total: 3, nextId: 'B', leg: legs[0] });
-  assert.deepEqual(p.get('B'), { position: 2, total: 3, nextId: 'C', leg: legs[1] });
-  assert.deepEqual(p.get('C'), { position: 3, total: 3, nextId: null, leg: null });
-  assert.deepEqual(positionsInDay(['A'], []).get('A'), { position: 1, total: 1, nextId: null, leg: null });
+  assert.deepEqual(p.get('A'), { position: 1, total: 3, nextId: 'B', leg: legs[0], prevId: null, inLeg: null });
+  assert.deepEqual(p.get('B'), { position: 2, total: 3, nextId: 'C', leg: legs[1], prevId: 'A', inLeg: legs[0] });
+  assert.deepEqual(p.get('C'), { position: 3, total: 3, nextId: null, leg: null, prevId: 'B', inLeg: legs[1] });
+  assert.deepEqual(positionsInDay(['A'], []).get('A'), { position: 1, total: 1, nextId: null, leg: null, prevId: null, inLeg: null });
+});
+
+// 2026-12-24, the user: "first work show the HiLITE Business Park to first work, then the second work the time and distance from
+// the first … if n works" — the day starts at the office.
+const office = { lat: 11, lng: 0, label: 'HiLITE Business Park' }; // 10 km before A
+
+test('the day starts at the office: office → first work, then work → work; the first leg says it is from the start', async () => {
+  const r = await planArtistLegs({ works: [work('C', 17), work('A', 8), work('B', 12)], ...deps(), start: office });
+  assert.deepEqual(r.order, ['A', 'B', 'C']);
+  assert.deepEqual(
+    r.legs.map((l) => [l.fromId, l.toId, l.km, l.durationMin, !!l.fromStart]),
+    [[null, 'A', 10, 20, true], ['A', 'B', 20, 40, false], ['B', 'C', 30, 60, false]],
+  );
+});
+
+test('one work in the day still has the road from the office; no works, no legs', async () => {
+  const one = await planArtistLegs({ works: [work('B', 9)], ...deps(), start: office });
+  assert.deepEqual(one.legs.map((l) => [l.fromId, l.toId, l.km]), [[null, 'B', 30]]);
+  assert.deepEqual((await planArtistLegs({ works: [], ...deps(), start: office })).legs, []);
+});
+
+test('a first work with no location: the office leg is unmeasured, says why', async () => {
+  const r = await planArtistLegs({ works: [work('Z', 8), work('A', 12)], ...deps(), start: office });
+  assert.deepEqual([r.legs[0].fromStart, r.legs[0].km, r.legs[0].note], [true, null, 'location_missing']);
+  assert.match(r.warnings.join(' '), /Work Z: location not found/);
+});
+
+test('moving the office changes the signature (old plans are measured again)', () => {
+  const works = [work('A', 8), work('B', 12)];
+  assert.notEqual(artistDaySignature({ works, start: office }), artistDaySignature({ works }));
+  assert.notEqual(artistDaySignature({ works, start: office }), artistDaySignature({ works, start: { ...office, lng: 0.5 } }));
+});
+
+test('positionsInDay with an office leg: the first work is reached from the office, the rest from the work before', () => {
+  const legs = [
+    { fromId: null, fromStart: true, toId: 'A', km: 10 },
+    { fromId: 'A', toId: 'B', km: 20 },
+  ];
+  const p = positionsInDay(['A', 'B'], legs);
+  assert.deepEqual([p.get('A').prevId, p.get('A').inLeg, p.get('A').leg], [null, legs[0], legs[1]]);
+  assert.deepEqual([p.get('B').prevId, p.get('B').inLeg, p.get('B').leg], ['A', legs[1], null]);
+  assert.equal(positionsInDay(['A'], [legs[0]]).get('A').inLeg, legs[0]);
 });

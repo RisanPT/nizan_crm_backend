@@ -3,7 +3,7 @@ import Booking from '../models/Booking.js';
 import ArtistDayRoute from '../models/ArtistDayRoute.js';
 import { planArtistLegs, artistDaySignature, inTimeOrder } from '../utils/artistDay.js';
 import { artistsOf } from '../utils/workArtists.js';
-import { resolveWorkPlace, routeLeg, distanceConfigured } from '../utils/distance.js';
+import { resolveWorkPlace, routeLeg, distanceConfigured, headquarters } from '../utils/distance.js';
 import { istStart, istEnd } from '../utils/istDate.js';
 import { DEAD_STATUSES } from './dayTrip.js';
 import { workArtistFilter, workRangeFilter } from '../utils/galleryWorks.js';
@@ -72,8 +72,14 @@ export const toArtistPlanWork = (b, dayKey) => ({
 
 const isIncomplete = (r) => (r.legs || []).some((l) => l.km === null);
 
+/// Where an artist's day starts: the office (HiLITE Business Park, Kozhikode — HQ_LAT / HQ_LNG / HQ_LABEL), 2026-12-24.
+export const dayStart = () => {
+  const hq = headquarters();
+  return { lat: hq.lat, lng: hq.lng, label: hq.label };
+};
+
 /**
- * The legs between one artist's consecutive works on one day. Reuses the stored legs
+ * The legs of one artist's day — office → first work, then each work → the next. Reuses the stored legs
  * while nothing they depend on has changed; otherwise measures them with the map
  * services and stores the result. Never throws for map problems — a leg that could
  * not be measured has `km: null`.
@@ -82,23 +88,24 @@ const isIncomplete = (r) => (r.legs || []).some((l) => l.km === null);
  * @param {*}      o.employeeId
  * @param {string} o.dayKey  'YYYY-MM-DD' (IST)
  * @param {Array}  o.works   from loadArtistDayWorks (so callers load them once)
+ * @param {boolean} [o.singleToo]  measure a day with ONE work too (office → that work: the calendar shows it on every work);
+ *                  without it a one-work day has no legs and nothing is looked up (the works screen only needs days with several)
  * @returns {{ order: string[], legs: Array, distanceReady: boolean }}
- *          legs: [{ fromId, toId, km, durationMin, approximate, note }]
+ *          legs: [{ fromId, fromStart?, toId, km, durationMin, approximate, note }] — the first from the office (fromId null)
  */
-export const getArtistDayLegs = async ({ employeeId, dayKey, works }) => {
+export const getArtistDayLegs = async ({ employeeId, dayKey, works, singleToo = false }) => {
   const ordered = inTimeOrder(works.map((b) => toArtistPlanWork(b, dayKey)));
   const order = ordered.map((w) => w.id);
 
-  // One work (or none) in the day: nothing to travel between. Drop a stale plan.
-  if (works.length < 2) {
-    await ArtistDayRoute.deleteOne({ employeeId, dayKey });
-    return { order, legs: [], distanceReady: true };
-  }
+  // No works: nothing to travel. One work: only the calendar asks for its office leg (a stored one is kept for it).
+  if (works.length === 0 || (works.length === 1 && !singleToo)) return { order, legs: [], distanceReady: true };
 
-  const signature = artistDaySignature({ works: ordered });
+  const start = dayStart();
+  const signature = artistDaySignature({ works: ordered, start });
   const asLegs = (stored) =>
     (stored.legs || []).map((l) => ({
-      fromId: String(l.fromBookingId),
+      fromId: l.fromStart ? null : String(l.fromBookingId),
+      ...(l.fromStart ? { fromStart: true } : {}),
       toId: String(l.toBookingId),
       km: l.km,
       durationMin: l.durationMin || 0,
@@ -115,8 +122,8 @@ export const getArtistDayLegs = async ({ employeeId, dayKey, works }) => {
   // Several works but no map service configured: say so (nothing was calculated,
   // so nothing is stored). The legs are listed without distances.
   if (!distanceConfigured()) {
-    const legs = order.slice(0, -1).map((id, i) => ({
-      fromId: id, toId: order[i + 1], km: null, durationMin: 0, approximate: true, note: 'not_configured',
+    const legs = [null, ...order.slice(0, -1)].map((fromId, i) => ({
+      fromId, ...(fromId === null ? { fromStart: true } : {}), toId: order[i], km: null, durationMin: 0, approximate: true, note: 'not_configured',
     }));
     return { order, legs, distanceReady: false };
   }
@@ -126,12 +133,14 @@ export const getArtistDayLegs = async ({ employeeId, dayKey, works }) => {
     works: ordered,
     placeOf: (w) => resolveWorkPlace(byId.get(w.id), dayKey),
     legOf: routeLeg,
+    start,
   });
 
   const doc = {
     signature,
     legs: plan.legs.map((l) => ({
-      fromBookingId: new mongoose.Types.ObjectId(l.fromId),
+      fromBookingId: l.fromStart ? null : new mongoose.Types.ObjectId(l.fromId),
+      fromStart: !!l.fromStart,
       toBookingId: new mongoose.Types.ObjectId(l.toId),
       km: l.km,
       durationMin: l.durationMin,

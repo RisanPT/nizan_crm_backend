@@ -7,7 +7,9 @@ import mongoose from 'mongoose';
 // never a client's location.
 const legSchema = new mongoose.Schema(
   {
-    fromBookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', required: true },
+    // null on the first leg of the day: from the office (fromStart) to the first work — 2026-12-24
+    fromBookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', default: null },
+    fromStart: { type: Boolean, default: false },
     toBookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', required: true },
     km: { type: Number, default: null }, // null = couldn't be measured
     durationMin: { type: Number, default: 0 },

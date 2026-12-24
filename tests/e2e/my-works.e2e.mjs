@@ -18,6 +18,9 @@ process.env.JWT_SECRET = 'e2e-secret';
 for (const k of ['NODEMAILER_EMAIL', 'NODEMAILER_PASS', 'SMTP_HOST', 'MSG91_AUTHKEY', 'SMS_PROVIDER', 'TEAMN_CHAT_KEY', 'ORS_API_KEY', 'GEMINI_API_KEY', 'CLOUDFLARE_API_TOKEN', 'HF_TOKEN', 'POLLEN_KEY', 'REVIEW_AUTO_SEND_FROM', 'TIMEBOX_API_KEY', 'TIMEBOX_API_URL', 'CLOUDINARY_URL', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET', 'META_APP_SECRET', 'META_SYSTEM_TOKEN', 'DROPBOX_APP_KEY', 'DROPBOX_APP_SECRET', 'DROPBOX_REFRESH_TOKEN', 'DROPBOX_ACCESS_TOKEN']) {
   process.env[k] = '';
 }
+// The map service is a stand-in on a host that can't exist (checked below); the office is fixed so the numbers are exact.
+process.env.ORS_BASE_URL = 'https://ors.e2e.invalid';
+Object.assign(process.env, { HQ_LAT: '11.25', HQ_LNG: '75.83', HQ_LABEL: 'HiLITE Business Park, Kozhikode' });
 await mongoose.connect('mongodb://127.0.0.1:27099/my_works_e2e');
 assert.equal(mongoose.connection.host, '127.0.0.1', 'SAFETY: not the local throwaway DB');
 assert.equal(mongoose.connection.port, 27099, 'SAFETY: not the throwaway port');
@@ -203,6 +206,94 @@ await check('day +1 has three works (the wedding\'s last day included): each kno
   assert.equal(body.hints[String(wedding._id)].dayKey, D(-1));
   assert.equal(body.hints[String(tmrEarly._id)].dayKey, D(1));
   assert.equal(body.distanceReady, false, 'no map service on this machine: places and order only');
+  // 2026-12-24: the road INTO each work — her first from the office, the others from the work before (not measured here)
+  assert.deepEqual(h(tmrEarly, D(1)).from, { kind: 'office', label: 'HiLITE Business Park, Kozhikode', km: null, durationMin: 0, approximate: true, note: 'not_configured' });
+  assert.deepEqual([h(wedding, D(1)).from.kind, h(wedding, D(1)).from.bookingId, h(wedding, D(1)).from.note], ['work', String(tmrEarly._id), 'not_configured']);
+  assert.equal(new Date(h(tmrLate, D(1)).from.serviceStart).toISOString(), at(D(1), '06:00').toISOString(), 'from the wedding, at its time that day');
+  assert.equal(body.office.label, 'HiLITE Business Park, Kozhikode');
+});
+
+// ── the office → first work → next work, measured (2026-12-24, the user: "first work show the HiLITE Business Park to first work,
+// then the second work the time and distance from the first … if n works") ──
+// A stand-in map: 0.01° = 1 km, 2 min a km. Only requests to the stand-in host are answered; anything else goes on as normal.
+const realFetch = globalThis.fetch;
+let mapCalls = 0;
+const withMap = async (fn) => {
+  process.env.ORS_API_KEY = 'e2e-stand-in';
+  globalThis.fetch = async (url, opts) => {
+    const u = new URL(String(url));
+    if (u.hostname !== 'ors.e2e.invalid') return realFetch(url, opts);
+    mapCalls += 1;
+    const [a, b] = [u.searchParams.get('start'), u.searchParams.get('end')].map((p) => p.split(',').map(Number)); // lng,lat
+    const km = Math.round((Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1])) * 100 * 10) / 10;
+    return new Response(JSON.stringify({ features: [{ properties: { summary: { distance: km * 1000, duration: km * 120 } } }] }), { status: 200 });
+  };
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = realFetch;
+    process.env.ORS_API_KEY = '';
+  }
+};
+const ammu = await login('Ammu', 'artist');
+const pin = (lat, lng) => ({ mapUrl: `https://www.google.com/maps?q=${lat},${lng}` });
+const a1 = await work('Ammu First', [D(5)], [staff(ammu)], { start: '09:00', ...pin(11.3, 75.83) }); // 5 km from the office
+const a2 = await work('Ammu Second', [D(5)], [staff(ammu)], { start: '14:00', ...pin(11.3, 75.93) }); // 10 km on from the first
+const a3 = await work('Ammu Alone', [D(6)], [staff(ammu)], { start: '10:00', ...pin(11.25, 75.88) }); // her only work that day, 5 km
+const ArtistDayRoute = await imp('models/ArtistDayRoute.js');
+const nextWork = async (who, list) => (await fetch(`${origin}/next-work?ids=${list.map((b) => String(b._id)).join(',')}`, { headers: { authorization: `Bearer ${who.token}` } })).json();
+const dayRoutes = async (who, date, emps) => fetch(`${origin}/day-routes?date=${date}&employeeIds=${emps.map((e) => String(e.emp._id)).join(',')}`, { headers: { authorization: `Bearer ${who.token}` } });
+
+await check('two works: the first is 5 km · 10 min from the office, the second 10 km · 20 min from the first', async () => {
+  const body = await withMap(() => nextWork(ammu, [a1, a2]));
+  const first = body.dayHints[String(a1._id)][D(5)];
+  const second = body.dayHints[String(a2._id)][D(5)];
+  assert.deepEqual(first.from, { kind: 'office', label: 'HiLITE Business Park, Kozhikode', km: 5, durationMin: 10, approximate: false, note: '' });
+  assert.deepEqual([second.from.kind, second.from.bookingId, second.from.km, second.from.durationMin], ['work', String(a1._id), 10, 20]);
+  assert.equal(first.next.km, 10, 'the road on to the next work is unchanged');
+  assert.equal(body.distanceReady, true);
+  const stored = await ArtistDayRoute.findOne({ employeeId: ammu.emp._id, dayKey: D(5) }).lean();
+  assert.deepEqual(stored.legs.map((l) => [l.fromStart, l.fromBookingId && String(l.fromBookingId), String(l.toBookingId), l.km]), [
+    [true, null, String(a1._id), 5],
+    [false, String(a1._id), String(a2._id), 10],
+  ]);
+});
+await check('asked again, the stored day answers — the map is not asked again', async () => {
+  const before = mapCalls;
+  const body = await withMap(() => nextWork(ammu, [a1, a2]));
+  assert.equal(body.dayHints[String(a2._id)][D(5)].from.km, 10);
+  assert.equal(mapCalls, before);
+});
+await check('the works screen does not measure a day with one work; the calendar does: 5 km from the office', async () => {
+  const before = mapCalls;
+  const mine = await withMap(() => nextWork(ammu, [a3]));
+  assert.deepEqual([mine.dayHints[String(a3._id)][D(6)].total, mine.dayHints[String(a3._id)][D(6)].from], [1, null]);
+  assert.equal(mapCalls, before, 'nothing looked up for the works screen');
+  const res = await withMap(() => dayRoutes(boss, D(6), [ammu]));
+  assert.equal(res.status, 200);
+  const cal = await res.json();
+  assert.deepEqual(cal.artists[String(ammu.emp._id)][String(a3._id)], {
+    position: 1, total: 1, from: { kind: 'office', label: 'HiLITE Business Park, Kozhikode', km: 5, durationMin: 10, approximate: false, note: '' },
+  });
+  assert.equal(cal.office.label, 'HiLITE Business Park, Kozhikode');
+});
+await check('the calendar\'s day: every work of each artist named, in order, with the road into it', async () => {
+  const cal = await (await withMap(() => dayRoutes(boss, D(5), [ammu, nihala]))).json();
+  const day = cal.artists[String(ammu.emp._id)];
+  assert.deepEqual(Object.keys(day), [String(a1._id), String(a2._id)]);
+  assert.deepEqual([day[String(a1._id)].from.kind, day[String(a1._id)].from.km, day[String(a2._id)].from.kind, day[String(a2._id)].from.km], ['office', 5, 'work', 10]);
+  assert.equal(cal.artists[String(nihala.emp._id)], undefined, 'Nihala has no work that day');
+});
+await check('the calendar\'s day: an artist sees only her own; a bad date is refused; moving a venue measures again', async () => {
+  const sneaky = await (await dayRoutes(sana, D(5), [ammu])).json();
+  assert.deepEqual(sneaky.artists, {});
+  const own = await (await dayRoutes(ammu, D(6), [ammu])).json();
+  assert.equal(own.artists[String(ammu.emp._id)][String(a3._id)].from.km, 5);
+  assert.equal((await dayRoutes(boss, '2026-13-01', [ammu])).status, 400);
+  await Booking.updateOne({ _id: a1._id }, { $set: pin(11.35, 75.83) }); // 10 km from the office now, 15 km to the second
+  const moved = await (await withMap(() => dayRoutes(boss, D(5), [ammu]))).json();
+  const day = moved.artists[String(ammu.emp._id)];
+  assert.deepEqual([day[String(a1._id)].from.km, day[String(a2._id)].from.km], [10, 15]);
 });
 await check('another artist\'s work is not counted in her day; a cancelled one is not either', async () => {
   const res = await fetch(`${origin}/next-work?ids=${String(tmrEarly._id)}`, { headers: { authorization: `Bearer ${nihala.token}` } });
@@ -217,6 +308,16 @@ await check('an artist cannot read another artist\'s works; admin can with emplo
   assert.ok(!names(sneaky.body).some((x) => x.startsWith('Far Away')), 'the artist still sees only her own');
   const admin = await get(boss, { employeeId: String(nihala.emp._id) });
   assert.equal(admin.body.totalItems, 7);
+});
+// 2026-12-24: Manage Booking's "Today's works" card shows the road between the artist's works to whoever opens the booking
+await check('the road between her works: a CRM login may name the artist; another artist naming her still gets her own day', async () => {
+  const crm = await login('Crm Desk', 'crm', await Employee.create({ name: 'Crm Desk', department: 'CRM', role: 'crm' }));
+  const ids = [tmrEarly, tmrLate].map((b) => String(b._id)).join(',');
+  const ask = async (who) => (await fetch(`${origin}/next-work?ids=${ids}&employeeId=${String(nihala.emp._id)}`, { headers: { authorization: `Bearer ${who.token}` } })).json();
+  const staff = await ask(crm);
+  assert.deepEqual([staff.dayHints[String(tmrEarly._id)][D(1)].position, staff.dayHints[String(tmrEarly._id)][D(1)].total], [1, 3]);
+  const other = await ask(sana);
+  assert.deepEqual(other.dayHints, {}, 'Sana is on neither work: nothing of Nihala\'s day');
 });
 await check('a login with no staff profile sees nothing', async () => {
   n += 1;

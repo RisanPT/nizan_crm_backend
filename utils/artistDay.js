@@ -6,6 +6,12 @@
 //
 //   work 1 ──12.4 km──▶ work 2 ──8.0 km──▶ work 3        (the last work has no "next")
 //
+// The day starts at the office (the user, 2026-12-24: "first work show the HiLITE Business Park to first work, then the second
+// work the time and distance from the first"): with a `start` point the plan also measures office → first work, so every work
+// has the road INTO it —
+//
+//   HiLITE ──30 km──▶ work 1 ──12.4 km──▶ work 2 ──8.0 km──▶ work 3
+//
 // Pure functions: the map lookups are passed in (`placeOf`, `legOf`), so the rules
 // are tested with exact numbers — tests/artistDay.test.js. The real lookups
 // (OpenStreetMap + OpenRouteService) live in services/artistDay.js.
@@ -26,13 +32,15 @@ export const inTimeOrder = (works) =>
  * @param {Array}    o.works    [{ id, label, serviceStart }] — any order
  * @param {Function} o.placeOf  async (work) → { lat, lng, label, approximate? } | null
  * @param {Function} o.legOf    async (fromPoint, toPoint) → { km, durationMin }
+ * @param {object}  [o.start]   where the day starts ({ lat, lng, label } — the office); adds the leg start → first work
  * @returns {{ order: string[], legs: Array, warnings: string[] }}
  *   `order`  the work ids in time order
- *   `legs`   one per consecutive pair: { fromId, toId, km, durationMin, approximate, note }
+ *   `legs`   one per consecutive pair: { fromId, toId, km, durationMin, approximate, note } — with a start, first the leg
+ *            { fromId: null, fromStart: true, toId: <first work>, … }
  *            km is null when the road could not be measured (no location, or the map failed);
  *            `approximate` when a venue is only known to its pincode area.
  */
-export const planArtistLegs = async ({ works, placeOf, legOf }) => {
+export const planArtistLegs = async ({ works, placeOf, legOf, start = null }) => {
   const ordered = inTimeOrder(works);
   const warnings = [];
 
@@ -48,10 +56,13 @@ export const planArtistLegs = async ({ works, placeOf, legOf }) => {
     places.push(place);
   }
 
+  // The stops in order — the start (office) first when there is one — and a leg between each two.
+  const stops = [...(start && ordered.length ? [{ id: null, label: start.label || 'Start', place: start }] : []), ...ordered.map((w, i) => ({ id: w.id, label: w.label, place: places[i] }))];
   const legs = [];
-  for (let i = 0; i + 1 < ordered.length; i++) {
-    const [a, b] = [places[i], places[i + 1]];
-    const leg = { fromId: ordered[i].id, toId: ordered[i + 1].id, km: null, durationMin: 0, approximate: true, note: '' };
+  for (let i = 0; i + 1 < stops.length; i++) {
+    const [a, b] = [stops[i].place, stops[i + 1].place];
+    const leg = { fromId: stops[i].id, toId: stops[i + 1].id, km: null, durationMin: 0, approximate: true, note: '' };
+    if (stops[i].id === null) leg.fromStart = true;
     if (!a || !b) {
       leg.note = 'location_missing';
     } else if (sameSpot(a, b)) {
@@ -66,7 +77,7 @@ export const planArtistLegs = async ({ works, placeOf, legOf }) => {
         }
       } catch (e) {
         leg.note = 'not_measured';
-        warnings.push(`${ordered[i].label} → ${ordered[i + 1].label}: couldn't measure the road distance (${e.message}).`);
+        warnings.push(`${stops[i].label} → ${stops[i + 1].label}: couldn't measure the road distance (${e.message}).`);
       }
     }
     legs.push(leg);
@@ -77,7 +88,9 @@ export const planArtistLegs = async ({ works, placeOf, legOf }) => {
 
 /// Everything the legs depend on. If it is unchanged since the last calculation the
 /// stored legs are still right and the map services are not asked again.
-export const artistDaySignature = ({ works }) =>
+/// Moving the start (the office) changes it too.
+export const artistDaySignature = ({ works, start = null }) =>
+  (start ? `start:${start.lat},${start.lng};` : '') +
   inTimeOrder(works)
     .map((w) => [w.id, new Date(w.serviceStart).toISOString(), w.mapUrl || '', w.address || '', w.pincode || ''].join('|'))
     .join(';');
@@ -86,14 +99,26 @@ export const artistDaySignature = ({ works }) =>
  * What the works screen shows for one work of the day.
  * @param {string[]} order   work ids in time order (from planArtistLegs)
  * @param {Array}    legs    from planArtistLegs
- * @returns {Map<string, { position: number, total: number, nextId: string|null, leg: object|null }>}
+ * @returns {Map<string, { position, total, nextId, leg, prevId, inLeg }>}
+ *   `leg`    the road from this work to the next (null for the last)
+ *   `prevId` the work before it (null for the first); `inLeg` the road INTO it — from the previous work, or for the first work
+ *            from the start (the office) when the plan has one (null when not)
  */
 export const positionsInDay = (order, legs) => {
-  const byFrom = new Map((legs || []).map((l) => [l.fromId, l]));
+  const between = (legs || []).filter((l) => !l.fromStart);
+  const byFrom = new Map(between.map((l) => [l.fromId, l]));
+  const fromStart = (legs || []).find((l) => l.fromStart) ?? null;
   return new Map(
     order.map((id, i) => [
       id,
-      { position: i + 1, total: order.length, nextId: order[i + 1] ?? null, leg: byFrom.get(id) ?? null },
+      {
+        position: i + 1,
+        total: order.length,
+        nextId: order[i + 1] ?? null,
+        leg: byFrom.get(id) ?? null,
+        prevId: order[i - 1] ?? null,
+        inLeg: i === 0 ? (fromStart && fromStart.toId === id ? fromStart : null) : (byFrom.get(order[i - 1]) ?? null),
+      },
     ]),
   );
 };

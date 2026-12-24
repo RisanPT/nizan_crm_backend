@@ -84,6 +84,22 @@ export const workOnArtistDay = (booking, employeeId, day) => {
 };
 
 const byTime = (a, b) => (a.start || '99:99').localeCompare(b.start || '99:99');
+/**
+ * Whether [employeeId]'s work on [day] of [booking] is finished: the booking is completed, or (a booking of several package lines,
+ * where the artist's timer completes one day's work at a time, 2026-12-22) every line of that day she is on (all of the day's lines
+ * when she is on none) is completed. A line with no status of its own has the booking's.
+ */
+export const dayCompleted = (booking, employeeId, day) => {
+  if (statusOf(booking) === 'completed') return true;
+  const items = Array.isArray(booking?.bookingItems) ? booking.bookingItems : [];
+  if (items.length < 2) return false;
+  const id = String(employeeId ?? '');
+  const pk = packagesOf(booking);
+  const onDay = pk.map((p, i) => (p.days.includes(day) ? i : -1)).filter((i) => i >= 0);
+  const mine = onDay.filter((i) => isMe(pk[i].staff, id));
+  const lines = mine.length ? mine : onDay;
+  return lines.length > 0 && lines.every((i) => (String(items[i]?.status ?? '').trim().toLowerCase() || statusOf(booking)) === 'completed');
+};
 
 /**
  * The rows of [view] ('upcoming' | 'completed') for [employeeId] from [bookings]:
@@ -95,9 +111,9 @@ export const myWorkRows = (bookings, employeeId, { view = 'upcoming', todayKey, 
   for (const b of bookings ?? []) {
     const status = statusOf(b);
     if (DEAD_STATUSES.has(status)) continue;
-    const done = status === 'completed';
     const days = artistDays(b, employeeId);
     days.forEach((d, i) => {
+      const done = dayCompleted(b, employeeId, d.day); // that day's own work (one day at a time in a booking of several works)
       const row = { booking: b, day: d.day, dayIndex: i + 1, dayCount: days.length, start: d.start, end: d.end, autoDone: false };
       if (view === 'completed') {
         if (month && !d.day.startsWith(month)) return;

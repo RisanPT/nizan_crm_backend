@@ -3,7 +3,7 @@
 // Completed (flagged autoDone when the work was never marked completed), cancelled works never listed, and the figures above the list.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { artistDays, istTime, myWorkRows, myWorkSummary, workOnArtistDay } from '../utils/myWorks.js';
+import { artistDays, dayCompleted, istTime, myWorkRows, myWorkSummary, workOnArtistDay } from '../utils/myWorks.js';
 
 const ME = '64a000000000000000000001';
 const OTHER = '64a000000000000000000002';
@@ -173,4 +173,36 @@ test('workOnArtistDay: her package\'s own hours that day; a time not fixed falls
   const late = work('n', '2026-12-10', { bookingItems: [{ service: 'Reception', startTime: '22:00', endTime: '01:00', assignedStaff: [lead(ME)] }] });
   const n = workOnArtistDay(late, ME, '2026-12-10');
   assert.equal(n.serviceEnd - n.serviceStart, 3 * 3600e3);
+});
+
+// 2026-12-22: a bride with works on two days (one package line per day). The artist's timer completes one day's work at a time
+// (its line), and the booking itself once every line is; the other day stays on her list.
+test('a booking of several works: the day whose own line is completed is done, the other day stays upcoming', () => {
+  const line = (day, extra = {}) => ({ service: 'Airbrush', selectedDates: [day], assignedStaff: [lead(ME)], status: '', ...extra });
+  const b = work('bride', '2026-12-07', {
+    selectedDates: ['2026-12-07', '2026-12-08'],
+    bookingItems: [line('2026-12-07', { status: 'completed' }), line('2026-12-08')],
+  });
+  assert.equal(dayCompleted(b, ME, '2026-12-07'), true);
+  assert.equal(dayCompleted(b, ME, '2026-12-08'), false);
+  const up = myWorkRows([b], ME, { view: 'upcoming', todayKey: TODAY });
+  assert.deepEqual(up.map((r) => r.day), ['2026-12-08']);
+  const done = myWorkRows([b], ME, { view: 'completed', todayKey: TODAY, month: '2026-12' });
+  assert.deepEqual(done.map((r) => [r.day, r.autoDone]), [['2026-12-07', false]]);
+  // the booking completed: every day done
+  assert.equal(dayCompleted({ ...b, status: 'completed' }, ME, '2026-12-08'), true);
+  // a line with no status of its own has the booking's; one line alone follows the booking
+  assert.equal(dayCompleted(work('one', '2026-12-07', { bookingItems: [line('2026-12-07', { status: 'completed' })] }), ME, '2026-12-07'), false);
+});
+
+test('a day of two lines: done only when every line she is on that day is completed (all of the day\'s when she is on none)', () => {
+  const b = work('twoSlots', '2026-12-08', {
+    bookingItems: [
+      { service: 'Morning', selectedDates: ['2026-12-08'], assignedStaff: [lead(ME)], status: 'completed' },
+      { service: 'Evening', selectedDates: ['2026-12-08'], assignedStaff: [lead(OTHER)], status: '' },
+    ],
+  });
+  assert.equal(dayCompleted(b, ME, '2026-12-08'), true); // her line is done; the other artist's is not hers
+  assert.equal(dayCompleted(b, OTHER, '2026-12-08'), false);
+  assert.equal(dayCompleted(b, DRIVER, '2026-12-08'), false); // on no line: all of the day's lines
 });

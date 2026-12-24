@@ -14,7 +14,7 @@ import { getPostConsent, putPostConsent } from '../controllers/postConsentContro
 import { getClientMedia, getClientMediaFile, getRecentClientMedia, postClientMediaLink } from '../controllers/clientMediaController.js';
 import { getSalesExcludedCreatorsHandler } from '../utils/salesRules.js';
 import { getBookingMap } from '../controllers/bookingMapController.js';
-import { getNextWorkHints, getMyWorks } from '../controllers/artistDayController.js';
+import { getNextWorkHints, getMyWorks, getDayRoutes } from '../controllers/artistDayController.js';
 import { fleetAssignmentGuard } from '../middleware/fleetAssignmentGuard.js';
 import { artistAssignmentGuard } from '../middleware/artistAssignmentGuard.js';
 import { artistEditPermission } from '../middleware/artistEditPermission.js';
@@ -32,6 +32,8 @@ router.get('/sales-excluded-creators', getSalesExcludedCreatorsHandler);
 router.get('/map', getBookingMap);
 // An artist's works screen: where each work falls in their day + the road to the next one (before '/:id').
 router.get('/next-work', getNextWorkHints);
+// The Calendar's day: each artist's works with the road into each — from the office, then work to work (before '/:id').
+router.get('/day-routes', getDayRoutes);
 // An artist's works, one row per work day, in date order — upcoming / completed (before '/:id').
 router.get('/my-works', getMyWorks);
 // The brides who sent their own photos / videos through the upload link, newest first (before '/:id').
