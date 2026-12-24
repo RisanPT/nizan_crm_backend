@@ -36,7 +36,7 @@ export const perHead = ({ people = [], lines = [] }) => {
   const assigned = people.map((p) => ({
     employeeId: String(p.employeeId),
     name: p.name || names.get(String(p.employeeId)) || '',
-    roleType: p.roleType === 'lead' ? 'lead' : 'assistant',
+    roleType: p.roleType === 'lead' ? 'lead' : p.roleType === 'cameraman' ? 'cameraman' : 'assistant', // a cameraman who ate with the team
     assigned: true,
     food: toRupees(spent.get(String(p.employeeId)) || 0),
   }));

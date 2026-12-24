@@ -170,11 +170,17 @@ await check('cost per work counts the approved amount, not the logged one', asyn
 });
 
 await check('Accounts editing the amount back up to what was logged clears the "reduced" mark; below it keeps it', async () => {
+  // an approved bill's amount changes only with a reason (2026-12-24), and the change is kept in its history
   let r = await api('PUT', `/expenses/${A._id}`, accounts.token, { amount: 1450 });
+  assert.equal(r.status, 400, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'approved_bill');
+  r = await api('PUT', `/expenses/${A._id}`, accounts.token, { amount: 1450, reason: 'bill says 1450' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual([r.body.amount, r.body.loggedAmount], [1450, 1517]);
+  const last = r.body.history.at(-1);
+  assert.deepEqual([last.action, last.note, last.changes.find((c) => c.field === 'amount')], ['edited', 'bill says 1450', { field: 'amount', from: '1500', to: '1450' }]);
   assert.equal((await vouchers(A))[0].lines.reduce((a, l) => a + l.debit, 0), 1450, 'the voucher follows the edit');
-  r = await api('PUT', `/expenses/${A._id}`, accounts.token, { amount: 1517 });
+  r = await api('PUT', `/expenses/${A._id}`, accounts.token, { amount: 1517, reason: 'back to the logged amount' });
   assert.equal(r.body.loggedAmount ?? null, null);
   assert.equal(r.body.approvalNote, '');
 });

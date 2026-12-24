@@ -26,7 +26,8 @@ const mayWrite = (req) => {
 
 /// Meals in the order of the day, then the latest rule first.
 const ordered = (rules) =>
-  [...rules].sort((a, b) => MEALS.indexOf(a.meal) - MEALS.indexOf(b.meal) || String(b.effectiveFrom || '').localeCompare(String(a.effectiveFrom || '')));
+  // the meals in the order of the day; anything else (the full day) after them
+  [...rules].sort((a, b) => (MEALS.indexOf(a.meal) + 1 || 99) - (MEALS.indexOf(b.meal) + 1 || 99) || String(b.effectiveFrom || '').localeCompare(String(a.effectiveFrom || '')));
 
 // @route GET /api/food-allowances
 export const listAllowances = async (req, res) => {

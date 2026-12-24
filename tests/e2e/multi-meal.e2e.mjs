@@ -72,24 +72,34 @@ const ashaU = await mkUser('asha', 'artist', asha._id);
 const beenaU = await mkUser('beena', 'artist', beena._id);
 const accounts = await mkUser('accounts', 'accounts');
 
-// 12 Nov 2026 (IST): a far wedding for Asha + Beena; 13 Nov: two works for Asha (morning + evening)
+// D12 (5 days back, IST): a far wedding for Asha + Beena; D13 (the next day): two works for Asha (morning + evening). Recent days:
+// an artist logs bills of the last 7 days only (2026-12-24 — the days were 12 and 13 Nov before).
+const { todayIst, addDays } = await import(new URL('utils/istDate.js', root));
+const D12 = addDays(todayIst(), -5);
+const D13 = addDays(todayIst(), -4);
+const D20 = addDays(todayIst(), -1); // a day with no work
+const D12_LABEL = new Date(`${D12}T12:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
 const ist = (day, hhmm) => new Date(`${day}T${hhmm}:00+05:30`);
 const staff = (e, roleType) => ({ employeeId: e._id, artistName: e.name, roleType });
 const work = (num, day, from, to, extra = {}) =>
   Booking.create({ bookingNumber: num, customerName: `Bride ${num}`, service: 'Bridal', bookingDate: ist(day, '00:00'), serviceStart: ist(day, from), serviceEnd: ist(day, to), totalPrice: 50000, status: 'confirmed', address: 'Venue', ...extra });
-const far = await work('W-FAR', '2026-11-12', '17:00', '21:00', { travelDistanceKm: 287, assignedStaff: [staff(asha, 'lead'), staff(beena, 'assistant')] });
-const am = await work('W-AM', '2026-11-13', '08:00', '11:00', { travelDistanceKm: 40, assignedStaff: [staff(asha, 'lead')] });
-const pm = await work('W-PM', '2026-11-13', '18:00', '21:00', { travelDistanceKm: 0, assignedStaff: [staff(asha, 'lead')] });
+const far = await work('W-FAR', D12, '17:00', '21:00', { travelDistanceKm: 287, assignedStaff: [staff(asha, 'lead'), staff(beena, 'assistant')] });
+const am = await work('W-AM', D13, '08:00', '11:00', { travelDistanceKm: 40, assignedStaff: [staff(asha, 'lead')] });
+const pm = await work('W-PM', D13, '18:00', '21:00', { travelDistanceKm: 0, assignedStaff: [staff(asha, 'lead')] });
 
 for (const [meal, amountPerHead] of [['breakfast', 100], ['lunch', 150], ['dinner', 150]]) await FoodAllowance.create({ meal, amountPerHead });
 
-const food = (token, body) => api('POST', '/expenses', token, { category: 'food', workType: 'bridal', ...body });
+// an artist attaches a bill photo for every amount (2026-12-24)
+// …each bill its own photo: one photo can't be on two bills (2026-12-24)
+let billNo = 0;
+const newBill = () => `https://res.cloudinary.com/e2e/image/upload/meal-${++billNo}.jpg`;
+const food = (token, body) => api('POST', '/expenses', token, { category: 'food', workType: 'bridal', receiptImage: newBill(), ...body });
 const mine = (id) => Expense.findById(id).lean();
 
 // ── saving ──────────────────────────────────────────────────────────────────
 let trip;
 await check('one entry can cover several meals: they are stored in the order of the day, `meal` stays empty', async () => {
-  const r = await food(ashaU.token, { amount: 1000, date: ist('2026-11-12', '22:00'), meals: ['dinner', 'breakfast', 'lunch', 'lunch'] });
+  const r = await food(ashaU.token, { amount: 1000, date: ist(D12, '22:00'), meals: ['dinner', 'breakfast', 'lunch', 'lunch'] });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.deepEqual(r.body.meals, ['breakfast', 'lunch', 'dinner']);
   assert.equal(r.body.meal, '');
@@ -99,7 +109,7 @@ await check('one entry can cover several meals: they are stored in the order of 
 });
 
 await check('the team limit is for the POOL: 2 heads × (100+150+150) = ₹800; ₹1000 is over by ₹200', async () => {
-  const r = await api('GET', '/expenses/meal-preview?at=' + encodeURIComponent(ist('2026-11-12', '22:00').toISOString()) + '&meals=breakfast,lunch,dinner', ashaU.token);
+  const r = await api('GET', '/expenses/meal-preview?at=' + encodeURIComponent(ist(D12, '22:00').toISOString()) + '&meals=breakfast,lunch,dinner', ashaU.token);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body.meals, ['breakfast', 'lunch', 'dinner']);
   assert.equal(r.body.suggestion.mode, 'single');
@@ -110,26 +120,22 @@ await check('the team limit is for the POOL: 2 heads × (100+150+150) = ₹800; 
   assert.deepEqual(r.body.team.meals, ['breakfast', 'lunch', 'dinner']);
 });
 
-await check('saving over the pool limit reports it: limitCheck names the meals', async () => {
-  const r = await food(beenaU.token, { amount: 300, date: ist('2026-11-12', '10:00'), meals: ['breakfast', 'lunch'] });
-  assert.equal(r.status, 201, JSON.stringify(r.body));
-  // pool grows: this entry ties breakfast+lunch to the earlier breakfast+lunch+dinner entry → ₹1000 + ₹300 vs ₹800
-  assert.equal(r.body.limitCheck.status, 'over');
-  assert.deepEqual(r.body.limitCheck.meals, ['breakfast', 'lunch', 'dinner']);
-  assert.equal(r.body.limitCheck.meal, 'breakfast+lunch+dinner');
-  assert.equal(r.body.limitCheck.allowancePerHead, 400);
-  assert.equal(r.body.limitCheck.over, 500);
+await check('each meal once per work (2026-12-24): a second bill for breakfast + lunch there is refused, naming the first', async () => {
+  const r = await food(beenaU.token, { amount: 300, date: ist(D12, '10:00'), meals: ['breakfast', 'lunch'] });
+  assert.equal(r.status, 400, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'meal_billed');
+  assert.equal(r.body.message, `Breakfast and lunch for this work on ${D12_LABEL} are already billed (₹1,000 by Asha). Add to that bill instead.`);
 });
 
 await check('the older way still works: one meal sent as `meal`', async () => {
-  const r = await food(ashaU.token, { amount: 90, date: ist('2026-11-13', '09:00'), meal: 'breakfast' });
+  const r = await food(ashaU.token, { amount: 90, date: ist(D13, '09:00'), meal: 'breakfast' });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.equal(r.body.meal, 'breakfast');
   assert.deepEqual(r.body.meals, ['breakfast']);
 });
 
 await check('a non-food expense keeps no meals', async () => {
-  const r = await api('POST', '/expenses', ashaU.token, { category: 'travel', amount: 50, date: ist('2026-11-12', '12:00'), meals: ['lunch'], meal: 'lunch' });
+  const r = await api('POST', '/expenses', ashaU.token, { category: 'travel', amount: 50, date: ist(D12, '12:00'), meals: ['lunch'], meal: 'lunch', receiptImage: newBill() });
   assert.equal(r.status, 201);
   assert.deepEqual(r.body.meals, []);
   assert.equal(r.body.meal, '');
@@ -151,7 +157,7 @@ await check('ONE work that day: the combined entry is counted under it, with the
 
 let multi;
 await check('SEVERAL works that day: the combined entry goes to the LAST work', async () => {
-  const r = await food(ashaU.token, { amount: 600, date: ist('2026-11-13', '14:00'), meals: ['lunch', 'dinner'] });
+  const r = await food(ashaU.token, { amount: 600, date: ist(D13, '14:00'), meals: ['lunch', 'dinner'] });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   multi = r.body._id;
   const list = (await api('GET', '/expenses?withWorks=1&page=1&limit=100', accounts.token)).body;
@@ -173,7 +179,7 @@ await check('a work that has distance only on an item shows the item\'s (longest
 });
 
 await check('the artist\'s preview for several meals on a two-work day suggests the last work', async () => {
-  const r = await api('GET', '/expenses/meal-preview?at=' + encodeURIComponent(ist('2026-11-13', '14:00').toISOString()) + '&meals=lunch,dinner', ashaU.token);
+  const r = await api('GET', '/expenses/meal-preview?at=' + encodeURIComponent(ist(D13, '14:00').toISOString()) + '&meals=lunch,dinner', ashaU.token);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.suggestion.mode, 'last');
   assert.equal(r.body.suggestion.bookingId, String(pm._id));
@@ -184,7 +190,7 @@ await check('the artist\'s preview for several meals on a two-work day suggests 
 });
 
 await check('the old preview call (`meal=`) still works for one meal', async () => {
-  const r = await api('GET', '/expenses/meal-preview?at=' + encodeURIComponent(ist('2026-11-13', '09:00').toISOString()) + '&meal=breakfast', ashaU.token);
+  const r = await api('GET', '/expenses/meal-preview?at=' + encodeURIComponent(ist(D13, '09:00').toISOString()) + '&meal=breakfast', ashaU.token);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.suggestion.mode, 'time');
   assert.equal(r.body.suggestion.bookingId, String(am._id));
@@ -192,13 +198,14 @@ await check('the old preview call (`meal=`) still works for one meal', async () 
 });
 
 await check('no meal at all is refused', async () => {
-  const r = await api('GET', '/expenses/meal-preview?at=' + encodeURIComponent(ist('2026-11-13', '09:00').toISOString()), ashaU.token);
+  const r = await api('GET', '/expenses/meal-preview?at=' + encodeURIComponent(ist(D13, '09:00').toISOString()), ashaU.token);
   assert.equal(r.status, 400);
 });
 
 // ── editing ─────────────────────────────────────────────────────────────────
 await check('editing: a one-meal entry can become a combined one, and back', async () => {
-  const one = (await food(ashaU.token, { amount: 100, date: ist('2026-11-12', '08:00'), meal: 'breakfast' })).body;
+  // a day with no work (D12's breakfast is already billed under its work — each meal once)
+  const one = (await food(ashaU.token, { amount: 100, date: ist(D20, '08:00'), meal: 'breakfast' })).body;
   let r = await api('PUT', `/expenses/${one._id}`, ashaU.token, { meals: ['breakfast', 'lunch'] });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual([r.body.meals, r.body.meal], [['breakfast', 'lunch'], '']);
@@ -212,7 +219,7 @@ await check('editing: a one-meal entry can become a combined one, and back', asy
 
 // ── Accounts reports ────────────────────────────────────────────────────────
 await check('cost per work: the distance, the lines\' meals and the pool row against the allowance', async () => {
-  const r = await api('GET', '/expenses/work-costs?from=2026-11-12&to=2026-11-13', accounts.token);
+  const r = await api('GET', `/expenses/work-costs?from=${D12}&to=${D13}`, accounts.token);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const row = r.body.items.find((w) => w.bookingId === String(far._id));
   assert.equal(row.travelDistanceKm, 287);
@@ -228,7 +235,7 @@ await check('cost per work: the distance, the lines\' meals and the pool row aga
 });
 
 await check('the artist\'s day timeline carries the distance of each work', async () => {
-  const r = await api('GET', `/expenses/artist-day?employeeId=${asha._id}&day=2026-11-13`, accounts.token);
+  const r = await api('GET', `/expenses/artist-day?employeeId=${asha._id}&day=${D13}`, accounts.token);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body.works.map((w) => w.travelDistanceKm), [40, 65]);
   const last = r.body.works[1];

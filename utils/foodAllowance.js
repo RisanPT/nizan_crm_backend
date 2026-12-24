@@ -39,7 +39,8 @@ export const rangesOverlap = (a, b) => {
  */
 export const validateRule = (input, existing = []) => {
   const meal = String(input.meal ?? '');
-  if (!MEALS.includes(meal)) return { error: 'Choose a meal: breakfast, lunch, snacks or dinner.' };
+  // 'full_day' = the limit per person for a whole day (utils/foodLimits.js)
+  if (!MEALS.includes(meal) && meal !== 'full_day') return { error: 'Choose a meal: breakfast, lunch, snacks or dinner, or the full day.' };
 
   const raw = input.amountPerHead;
   const amount = typeof raw === 'string' ? Number(raw.trim()) : Number(raw);
@@ -60,7 +61,7 @@ export const validateRule = (input, existing = []) => {
   if (active) {
     const clash = existing.find((r) => r.active && r.meal === meal && rangesOverlap(r, clean));
     if (clash) {
-      return { error: `There is already an active ${meal} allowance for those dates (₹${clash.amountPerHead} per head). Change its dates or switch it off first.`, conflict: true };
+      return { error: `There is already an active ${meal === 'full_day' ? 'full-day' : meal} allowance for those dates (₹${clash.amountPerHead} per head). Change its dates or switch it off first.`, conflict: true };
     }
   }
   return { clean };

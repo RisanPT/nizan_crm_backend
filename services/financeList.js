@@ -27,9 +27,10 @@ const KINDS = {
  * @param {object} [o]
  * @param {boolean} [o.excludeStatus]     ignore the status filter (for the status chips' counts)
  * @param {*} [o.scopeEmployeeId]        an artist / driver signed in sees only their own — wins over employeeId
+ * @param {string[]} [o.onlyIds]          only these entries (the Food tab's limit filter); [] matches nothing
  * @returns a Mongo filter. Ids are real ObjectIds because aggregate() does not cast.
  */
-export const buildFinanceFilter = async (p, { excludeStatus = false, scopeEmployeeId = null } = {}) => {
+export const buildFinanceFilter = async (p, { excludeStatus = false, scopeEmployeeId = null, onlyIds = null } = {}) => {
   const { attachment } = KINDS[p.kind];
   const f = {};
   const and = [];
@@ -82,6 +83,7 @@ export const buildFinanceFilter = async (p, { excludeStatus = false, scopeEmploy
   }
 
   if (scopeEmployeeId) f.employeeId = oid(scopeEmployeeId);
+  if (onlyIds) f._id = { $in: onlyIds.map(oid) };
   if (and.length) f.$and = and;
   return f;
 };
@@ -144,12 +146,12 @@ export const summarizeFinance = async (p, opts = {}) => {
  *   otherwise          the plain array
  * An artist / driver signed in only ever gets their own entries.
  */
-export const runFinanceList = async ({ kind, query, user, populate }) => {
+export const runFinanceList = async ({ kind, query, user, populate, onlyIds = null }) => {
   const parsed = parseFinanceQuery(query, kind);
   const { Model } = KINDS[kind];
   const owner = user && (user.role === 'artist' || user.role === 'driver');
   // (a user with no linked employee matches nothing rather than everything)
-  const scope = { scopeEmployeeId: owner ? user.employeeId || NO_ONE : null };
+  const scope = { scopeEmployeeId: owner ? user.employeeId || NO_ONE : null, onlyIds };
   const filter = await buildFinanceFilter(parsed, scope);
   const sort = sortFor(parsed.sort);
 

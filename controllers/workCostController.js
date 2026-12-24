@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import Expense from '../models/Expense.js';
+import Booking from '../models/Booking.js';
 import Employee from '../models/Employee.js';
 import { istStart, istEnd, istDayKey, parseDayParam, todayIst } from '../utils/istDate.js';
 import { placeMeals, mealDayKey, workPeriod, canonicalMeals, mealsOf } from '../utils/mealAllocation.js';
@@ -11,6 +12,12 @@ import { compareFood, poolPerHead } from '../utils/foodAllowance.js';
 import { teamMealStates, teamMealKey } from '../services/teamMealLimit.js';
 import FoodAllowance from '../models/FoodAllowance.js';
 import { artistsOf } from '../utils/workArtists.js';
+import { cameramanKey, cameramenOf } from '../utils/cameramen.js';
+import { listCameramen, cameramenOnShoot } from '../services/cameramen.js';
+import { workTeamIds } from '../utils/workBillRule.js';
+
+// what a work's team on one day needs (the days and staff of each package — utils/galleryWorks.js dayTeamOf)
+const DAY_TEAM_FIELDS = 'selectedDates serviceStart bookingDate service assignedStaff bookingItems.selectedDates bookingItems.service bookingItems.packageName bookingItems.assignedStaff';
 
 // What each WORK cost, with the artists' food placed by the time of the meal
 // (utils/mealAllocation.js): the artist's preview while adding a meal, one artist's
@@ -76,8 +83,16 @@ export const getMealPreview = async (req, res) => {
     // the allowance for the selected meals together (the sum of each); null when one of them has none set
     const perHead = poolPerHead(await FoodAllowance.find({ active: true, meal: { $in: [...meals, 'early_breakfast'] } }).lean(), meals, dayKey, { serviceStart: targetWork?.serviceStart });
     let team = null;
+    let uncounted = [];
     if (countedUnder) {
-      const state = (await teamMealStates([{ workId: countedUnder, meals }], { excludeExpenseId: req.query.excludeId })).get(teamMealKey(countedUnder, meals));
+      // the cameramen picked on the form (member ids) are heads too
+      // …but only one a shoot that day lists counts before Accounts approves the bill (utils/cameramen.js countedCameramenOf)
+      const crewIds = String(req.query.cameramen ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+      const picked = crewIds.length ? (await listCameramen()).filter((c) => crewIds.includes(c.memberId)) : [];
+      const onShoot = await cameramenOnShoot(picked.map((c) => c.memberId), dayKey);
+      const cameramen = picked.filter((c) => onShoot.has(String(c.memberId))).map(cameramanKey);
+      uncounted = picked.filter((c) => !onShoot.has(String(c.memberId))).map((c) => c.name);
+      const state = (await teamMealStates([{ workId: countedUnder, meals, dayKey, cameramen }], { excludeExpenseId: req.query.excludeId })).get(teamMealKey(countedUnder, meals, dayKey));
       if (state) {
         team = {
           workId: state.workId,
@@ -88,6 +103,8 @@ export const getMealPreview = async (req, res) => {
           alreadySpent: state.alreadySpent,
           // the meals the limit is for: the ones selected, plus any the team tied to them on this work
           meals: state.meals,
+          // cameramen picked on the form whom no shoot that day lists: shown, not counted until Accounts approves the bill
+          uncountedCameramen: uncounted,
         };
       }
     }
@@ -131,6 +148,8 @@ const expenseLine = (e, alloc) => ({
   status: e.status,
   counted: e.status !== 'rejected',
   notes: e.notes || '',
+  // the cameramen who ate with the team on this bill (utils/cameramen.js); `counted` = a shoot that day lists him, or the bill is approved
+  cameramen: cameramenOf(e).map((c) => ({ key: cameramanKey(c), name: c.name ?? '', counted: c.onShoot === true || e.status === 'verified' })),
   mode: alloc?.mode ?? '',
   reason: alloc?.reason ?? '',
   flag: alloc?.flag ?? '',
@@ -316,24 +335,73 @@ export const getWorkCosts = async (req, res) => {
       }
     }
 
-    // Per head: the work's food over everyone assigned to it, and what each person spent.
-    for (const row of works.values()) {
+    // Per head, ONE DAY AT A TIME (audit 2026-12-24): a day's food is judged against THAT day's team (utils/workBillRule.js workTeamIds —
+    // the packages of that day, else everyone on the work), plus the cameramen who count on that day's bills. Before, a multi-day booking
+    // counted everyone on it for every day. The row's people = everyone on a team on a day there was food (no food: everyone assigned).
+    const dayDocs = new Map(
+      (works.size ? await Booking.find({ _id: { $in: [...works.keys()].filter((id) => mongoose.isValidObjectId(id)) } }).select(DAY_TEAM_FIELDS).lean() : []).map((b) => [String(b._id), b]),
+    );
+    for (const [workId, row] of works) {
+      const booking = dayDocs.get(String(workId));
+      const everyone = row.people ?? [];
+      const foodLines = row.lines.filter((l) => l.category === 'food');
+      const counted = foodLines.filter((l) => l.counted);
+      const days = [...new Set(foodLines.map((l) => mealDayKey(l.at)))].sort();
+      const teamOn = (day) => (booking ? workTeamIds(booking, day).map(String) : everyone.map((p) => String(p.employeeId)));
+      // the cameramen that count on [lines] (named on a counted food bill, proven or approved), less anyone already on [ids]
+      const crewOf = (lines, ids) => {
+        const seen = new Set(ids);
+        const crew = [];
+        for (const l of lines) {
+          for (const c of l.cameramen ?? []) {
+            if (!c.counted || seen.has(c.key)) continue;
+            seen.add(c.key);
+            crew.push({ employeeId: c.key, name: c.name, roleType: 'cameraman' });
+          }
+        }
+        return crew;
+      };
+
+      let assigned = everyone;
+      if (booking && days.length) {
+        const onAnyDay = new Set(days.flatMap(teamOn));
+        const known = new Set(everyone.map((p) => String(p.employeeId)));
+        assigned = [
+          ...everyone.filter((p) => onAnyDay.has(String(p.employeeId))),
+          ...[...onAnyDay].filter((id) => !known.has(id)).map((id) => ({ employeeId: id, name: '', roleType: 'assistant' })),
+        ];
+      }
       const { heads, foodPerHead, people } = perHead({
-        people: row.people ?? [],
-        lines: row.lines.filter((l) => l.category === 'food').map((l) => ({ employeeId: l.employeeId, name: l.artist, amount: l.amount })),
+        people: [...assigned, ...crewOf(counted, assigned.map((p) => String(p.employeeId)))],
+        lines: foodLines.map((l) => ({ employeeId: l.employeeId, name: l.artist, amount: l.amount })),
       });
       row.heads = heads;
       row.foodPerHead = foodPerHead;
       row.people = people;
-      // …and against the food allowance: each meal's spend against heads × the allowance for it,
-      // by the rule in force on the work's day. Over is flagged, never cut.
-      row.allowance = compareFood({
-        rules,
-        dayKey: row.serviceStart ? istDayKey(row.serviceStart) : '',
-        heads,
-        serviceStart: row.serviceStart,
-        lines: row.lines.filter((l) => l.category === 'food' && l.counted).map((l) => ({ meal: l.meal, meals: l.meals, amount: l.amount })),
-      });
+
+      // …and against the food allowance: each day's meals against that day's heads × the allowance for them, by the rule in force
+      // that day. Over is flagged, never cut.
+      const merged = { meals: [], allowed: 0, actual: 0, over: 0, hasOver: false, noMeal: 0 };
+      const judgeDays = days.length ? days : [row.serviceStart ? istDayKey(row.serviceStart) : ''];
+      for (const day of judgeDays) {
+        const dayLines = counted.filter((l) => !days.length || mealDayKey(l.at) === day);
+        const team = day ? teamOn(day) : everyone.map((p) => String(p.employeeId));
+        const c = compareFood({
+          rules,
+          dayKey: day,
+          heads: team.length + crewOf(dayLines, team).length,
+          // the early-breakfast rate goes by the start time — only known for the day the work starts
+          serviceStart: row.serviceStart && istDayKey(row.serviceStart) === day ? row.serviceStart : null,
+          lines: dayLines.map((l) => ({ meal: l.meal, meals: l.meals, amount: l.amount })),
+        });
+        merged.meals.push(...c.meals.map((m) => ({ ...m, dayKey: day })));
+        merged.allowed = round2(merged.allowed + c.allowed);
+        merged.actual = round2(merged.actual + c.actual);
+        merged.over = round2(merged.over + c.over);
+        merged.noMeal = round2(merged.noMeal + c.noMeal);
+        merged.hasOver = merged.hasOver || c.hasOver;
+      }
+      row.allowance = merged;
       if (row.allowance.hasOver) {
         totals.overAllowanceCount += 1;
         totals.overAllowanceAmount = round2(totals.overAllowanceAmount + row.allowance.over);

@@ -177,7 +177,7 @@ export const attachMealAllocation = async (expenses) => {
   const pairs = [];
   for (const e of expenses) {
     const a = e.category === 'food' ? byExpense.get(String(e._id)) : null;
-    if (a?.shares?.length && a.counted && a.meals.length > 0) pairs.push({ workId: a.shares[0].bookingId, meals: a.meals });
+    if (a?.shares?.length && a.counted && a.meals.length > 0) pairs.push({ workId: a.shares[0].bookingId, meals: a.meals, dayKey: mealDayKey(e.date) });
   }
   let states = new Map();
   try {
@@ -190,7 +190,7 @@ export const attachMealAllocation = async (expenses) => {
     const a = e.category === 'food' ? presentAllocation(byExpense.get(String(e._id)) ?? null, bookings) : null;
     if (a) {
       const raw = byExpense.get(String(e._id));
-      const state = raw?.shares?.length && raw.counted && raw.meals.length > 0 ? states.get(teamMealKey(raw.shares[0].bookingId, raw.meals)) : null;
+      const state = raw?.shares?.length && raw.counted && raw.meals.length > 0 ? states.get(teamMealKey(raw.shares[0].bookingId, raw.meals, mealDayKey(e.date))) : null;
       let limit = null;
       if (state) {
         const c = teamMealCheck({ heads: state.heads, allowancePerHead: state.allowancePerHead, alreadySpent: state.alreadySpent, amount: 0 });
