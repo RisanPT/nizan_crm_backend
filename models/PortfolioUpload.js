@@ -8,7 +8,9 @@ const portfolioUploadSchema = new mongoose.Schema(
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     // raw = an artist's raw video; edited = the Creative Director's finished file; submission = an ARTIST's edited video for the CD to
     // review (utils/portfolioSubmission.js) — saved and shared, but put on a work only when she submits it with its raw clips
-    kind: { type: String, enum: ['raw', 'edited', 'submission', 'story', 'profile'], required: true },
+    // work_edit = a Marketing editor's finished file for an edit job of a work day (models/WorkEdit.js, controllers/workEditController.js)
+    kind: { type: String, enum: ['raw', 'edited', 'submission', 'story', 'profile', 'work_edit'], required: true },
+    workEditId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkEdit', default: null },
     // an artist's story / profile photo is not a work's (controllers/artistStoryController.js)
     bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', required: function needsWork() { return !['story', 'profile'].includes(this.kind); }, default: null },
     storyId: { type: mongoose.Schema.Types.ObjectId, ref: 'ArtistStory', default: null },

@@ -213,13 +213,18 @@ await check("one shoot, one Dropbox folder: its makeup booking's footage and edi
   const work = await Booking.findById(b1._id).select('bookingNumber customerName service workType shootId').lean();
   const own = shootFolderPath('/Team N Works', shoot);
   assert.equal(own, `/Team N Works/Shoots/${D.slice(0, 7)}/${D} · ${s1.code} · Saree editorial`);
-  assert.deepEqual(await workFolderOf(work, D), { path: own, name: own.split('/').pop() });
+  assert.deepEqual(await workFolderOf(work, D), { path: own, name: own.split('/').pop(), title: own.split('/').pop(), artist: '', employeeId: null });
+  assert.equal((await workFolderOf(work, D, { id: '64b000000000000000000001', name: 'Anagha' })).path, own, 'every artist of it: the same shoot folder');
   assert.equal(footageFolderPath('/Team N Works', work, D), own, 'worked out from the booking alone: the same folder');
   await MarketingShoot.updateOne({ _id: s1._id }, { $set: { 'dropbox.path': '/Team N Works/Shoots/x/Old name' } });
   assert.equal((await workFolderOf(work, D)).path, '/Team N Works/Shoots/x/Old name', 'the folder the shoot made, even after a rename');
   await MarketingShoot.updateOne({ _id: s1._id }, { $unset: { 'dropbox.path': 1 } });
-  const client = { bookingNumber: 'BK-1', customerName: 'Amina', service: 'Bridal', workType: 'client' };
-  assert.equal((await workFolderOf(client, D)).path, `/Team N Works/${D.slice(0, 7)}/${D} · BK-1 · Amina · Bridal`, 'a client work keeps its own');
+  // a client work: Month → Artist → Bride (2026-12-23) — the lead's folder is its main one; each artist has her own
+  const lead = { employeeId: '64b000000000000000000001', artistName: 'Anagha', roleType: 'lead' };
+  const asst = { employeeId: '64b000000000000000000002', artistName: 'Bisna', roleType: 'assistant' };
+  const client = { bookingNumber: 'BK-1', customerName: 'Amina', service: 'Bridal', workType: 'client', selectedDates: [D], assignedStaff: [asst, lead] };
+  assert.equal((await workFolderOf(client, D)).path, `/Team N Works/${D.slice(0, 7)}/Anagha/${D} · Amina · BK-1`, 'a client work keeps its own');
+  assert.equal((await workFolderOf(client, D, { id: asst.employeeId, name: 'Bisna K' })).path, `/Team N Works/${D.slice(0, 7)}/Bisna/${D} · Amina · BK-1`, 'her name as the booking has it');
 });
 
 await check('Manage Booking: an unchanged save, artists and notes are fine; the day, time, place, packages, type and cancelling are the shoot’s (409)', async () => {

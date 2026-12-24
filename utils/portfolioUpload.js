@@ -16,7 +16,7 @@ export const MAX_OPEN_UPLOADS = 6;
 export const UPLOAD_TTL_MS = 2 * 24 * 3600e3;
 
 // submission = an ARTIST's edited video for the Creative Director to review (a film the app plays, like an edited one)
-export const UPLOAD_KINDS = ['raw', 'edited', 'submission'];
+export const UPLOAD_KINDS = ['raw', 'edited', 'submission', 'work_edit']; // work_edit = a Marketing editor's file for an edit job (controllers/workEditController.js)
 // a phone's raw clips (kept, not played in the app); a finished film must be one the app can play
 export const RAW_VIDEO_EXTENSIONS = ['mp4', 'mov', 'm4v', '3gp', 'webm', 'mkv'];
 export const PHOTO_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'];

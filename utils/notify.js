@@ -44,6 +44,11 @@ export const NOTIFICATION_TYPES = {
   SHOOT_REMINDER: 'shoot_reminder',
   // an edit due tomorrow / late, and the managers' late-edits digest
   SHOOT_EDIT_DUE: 'shoot_edit_due',
+  // a bride's work split into edit jobs (utils/workEdits.js): the editor's job, the head's review, changes asked, approved
+  WORK_EDIT_ASSIGNED: 'work_edit_assigned',
+  WORK_EDIT_REVIEW: 'work_edit_review',
+  WORK_EDIT_CHANGES: 'work_edit_changes',
+  WORK_EDIT_APPROVED: 'work_edit_approved',
   // a marketing shoot booked as a work ↔ its shoot plan (services/shootWork.js): a draft plan made from a booked work, a plan moved or
   // cancelled with its work (to Marketing's reviewers); a work cancelled with its plan (to the booking team)
   SHOOT_WORK: 'shoot_work',

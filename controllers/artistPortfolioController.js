@@ -33,7 +33,7 @@ import { canEnterCreative } from './contentController.js';
 import { cancelReelTasks, panelReviewsOf } from '../services/reelReview.js';
 import { syncWorkFolder, footageRecordFor } from './workFootageController.js';
 import { dropboxEnabled, DropboxProblem, ensureFolder, listFolder, uploadFile } from '../services/dropbox.js';
-import { workFolderOf } from '../services/shootDropbox.js';
+import { folderOnRecord, recordFolders } from '../services/shootDropbox.js';
 import { notify, NOTIFICATION_TYPES, getUserIdsByRoles } from '../utils/notify.js';
 import { cleanRejection, cleanNote, checkDecision, resubmitRefusal, rejectionView, reasonsText, hideRejectedFilter, isRejectedPost, OPEN_REJECTION_STATES } from '../utils/portfolioRejection.js';
 
@@ -141,7 +141,7 @@ export const getMyRaw = asyncHandler(async (req, res) => {
   const day = String(req.query.day ?? days[days.length - 1] ?? '');
   if (!days.includes(day)) bad(res, 'That day is not one of your days on this work.');
   try {
-    res.json(await rawFilesOf(booking, day));
+    res.json(await rawFilesOf(booking, day, { id: me, name: req.user.name ?? '' }));
   } catch (e) {
     if (e instanceof DropboxProblem) bad(res, e.message, e.status === 429 ? 429 : 502);
     throw e;
@@ -165,12 +165,16 @@ export const uploadMyPhotos = asyncHandler(async (req, res) => {
   const notPhotos = typed.filter((t) => !t.type).map((t) => t.f.originalname || 'a file');
   if (notPhotos.length) bad(res, `Not a photo: ${notPhotos.slice(0, 3).join(', ')}${notPhotos.length > 3 ? '…' : ''}. Only JPEG, PNG, WebP or HEIC photos — nothing was added.`, 415);
   const rec = await footageRecordFor(booking, day);
-  const path = rec.folderPath || (await workFolderOf(booking, day)).path; // a Marketing shoot's makeup: its shoot's folder
   const me_ = await Employee.findById(me).select('name').lean();
   const who = safeName(String(me_?.name ?? req.user.name ?? '').split(/\s+/)[0]);
+  // her own folder of the day (Month → Artist → Bride; a Marketing shoot's makeup: its shoot's folder), kept on the day's record
+  const { path } = await folderOnRecord(rec, booking, day, { id: me, name: me_?.name ?? req.user.name ?? '' });
   try {
     await ensureFolder(path);
-    const already = (await listFolder(path)).filter((e) => (e['.tag'] ?? e.tag) === 'file' && /^Photo /.test(e.name ?? '')).length;
+    if (rec.isNew || rec.isModified('folders')) await rec.save();
+    // the limit is the work DAY's: the photos in every folder of the day (each artist's, and one made before 2026-12-23)
+    let already = 0;
+    for (const f of recordFolders(rec)) already += (await listFolder(f.path)).filter((e) => (e['.tag'] ?? e.tag) === 'file' && /^Photo /.test(e.name ?? '')).length;
     if (already + files.length > MAX_PHOTOS_PER_DAY) bad(res, `A work day takes up to ${MAX_PHOTOS_PER_DAY} photos from the app — ${already} are in already. Put the rest in through "Upload videos".`);
     const stamp = hhmmss();
     let n = 0;

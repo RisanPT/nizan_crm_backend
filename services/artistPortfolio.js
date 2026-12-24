@@ -9,8 +9,8 @@ import PortfolioRejection from '../models/PortfolioRejection.js';
 import { WORK_BOOKING_FIELDS, reviewsOfBookings } from './workQuality.js';
 import { reviewView, workScore, teamOfBooking } from '../utils/workReview.js';
 import { myWorkDays, photosDue, artistSafeReview, myPostView } from '../utils/artistPortfolio.js';
-import { footageState, footageFiles, footageFolderName, sizeLabel } from '../utils/workFootage.js';
-import { workFolderOf } from './shootDropbox.js';
+import { footageState, footageFiles, shootOfMakeupBooking, sizeLabel } from '../utils/workFootage.js';
+import { recordFolders, workFolderNow } from './shootDropbox.js';
 import { reviewOut } from '../utils/workReviewRules.js';
 import { OPEN_REJECTION_STATES, itemRejectionView, rejectionView } from '../utils/portfolioRejection.js';
 import { SUBMISSION_STATES, lookView, sentBackView } from '../utils/portfolioSubmission.js';
@@ -73,16 +73,26 @@ export const bookingsOf = (employeeId, { from, to }) =>
 
 const servicesOf = (b) => [...new Set([b.service, ...(b.bookingItems ?? []).map((i) => i?.service)].map((s) => String(s ?? '').trim()).filter(Boolean))].slice(0, 4);
 
-const rawOf = (booking, day, rec, today) => ({
-  day,
-  folderName: rec?.folderName || footageFolderName(booking, day),
-  state: footageState(rec),
-  photosDue: photosDue({ day, today, rec }),
-  files: (rec?.files ?? []).length,
-  size: sizeLabel(rec?.totalBytes),
-  links: (rec?.links ?? []).length,
-  uploadPage: rec?.fileRequestUrl ?? '',
-});
+/** Her own folder of the day (Month → Artist → Bride, 2026-12-23) and its upload page, when made; [me] = { id, name } or null. */
+const herFolder = (booking, day, rec, me) => {
+  const folder = workFolderNow(booking, day, me);
+  const kept = (rec?.folders ?? []).find((f) => f.path === folder.path) ?? (shootOfMakeupBooking(booking) ? rec?.folders?.[0] : null);
+  return { folderName: folder.name, uploadPage: kept?.fileRequestUrl ?? '' };
+};
+
+const rawOf = (booking, day, rec, today, me = null) => {
+  const { folderName, uploadPage } = herFolder(booking, day, rec, me);
+  return {
+    day,
+    folderName,
+    state: footageState(rec),
+    photosDue: photosDue({ day, today, rec }),
+    files: (rec?.files ?? []).length,
+    size: sizeLabel(rec?.totalBytes),
+    links: (rec?.links ?? []).length,
+    uploadPage,
+  };
+};
 
 /**
  * Her works with a day in [from]..[to] (up to [today]), newest first: each with its days' raw files, the posts credited to her, the
@@ -101,7 +111,7 @@ export const myWorks = async (employeeId, { from, to, today, bookingId = '' }) =
     // her photos / videos kept out of the gallery as Rejected (training): she sees them, marked, with why — nobody else but the heads
     // …and her videos waiting for the Creative Director or sent back to her to re-edit (utils/portfolioSubmission.js): hers only
     PortfolioItem.find({ bookingId: { $in: ids }, artistIds: oid(employeeId), status: { $in: ['rejected', ...SUBMISSION_STATES] } }).sort({ publishedDate: -1 }).limit(500).lean(),
-    WorkFootage.find({ bookingId: { $in: ids } }).select('bookingId day folderName links files totalBytes status fileRequestUrl').lean(),
+    WorkFootage.find({ bookingId: { $in: ids } }).select('bookingId day folderName links files totalBytes status fileRequestUrl folders').lean(),
     reviewsOfBookings(ids.map(String)),
     // the newest first: two heads may each have reviewed her on a work — she sees the latest (2026-12-17)
     ArtistWorkReview.find({ artistId: oid(employeeId), bookingId: { $in: ids }, kind: 'head' }).sort({ updatedAt: -1 }).lean(),
@@ -130,7 +140,7 @@ export const myWorks = async (employeeId, { from, to, today, bookingId = '' }) =
         services: servicesOf(b),
         place: [b.district, b.address].map((x) => String(x ?? '').trim()).find(Boolean) ?? '',
         status: b.status ?? '',
-        days: [...days].reverse().map((d) => rawOf(b, d, footageBy.get(`${bid}|${d}`), today)),
+        days: [...days].reverse().map((d) => rawOf(b, d, footageBy.get(`${bid}|${d}`), today, { id: String(employeeId), name: '' })),
         team: team.map(({ id, name, role }) => ({ id, name, role })),
         // the part(s) she did on it, as far as the booking / her skills say — what her "just my part" video starts on
         myParts: guessParts(team.find((m) => m.id === String(employeeId)), emp?.skills ?? []),
@@ -195,20 +205,21 @@ const limited = async (items, n, fn) => {
  * The raw files of one work day: what is in the work's Dropbox folder — each with a short-lived (4 hour) link made only for the files
  * of THIS work's folder — and the Dropbox links the artists handed in (opened in Dropbox). [booking] with PORTFOLIO_BOOKING_FIELDS.
  */
-export const rawFilesOf = async (booking, day) => {
+export const rawFilesOf = async (booking, day, me = null) => {
   const rec = await WorkFootage.findOne({ bookingId: booking._id, day }).lean();
   const out = {
     day,
-    folderName: rec?.folderName || footageFolderName(booking, day),
+    ...herFolder(booking, day, rec, me),
     dropbox: dropboxEnabled(),
-    uploadPage: rec?.fileRequestUrl ?? '',
     files: [],
     more: 0,
     links: (rec?.links ?? []).map((l) => ({ url: l.url, label: l.label ?? '', addedByName: l.addedByName ?? '', summary: l.summary ?? '', source: l.source ?? 'artist' })),
   };
   if (!out.dropbox) return out;
-  const path = rec?.folderPath || (await workFolderOf(booking, day)).path; // a Marketing shoot's makeup: its shoot's folder
-  const { files } = footageFiles(await listFolder(path));
+  // every folder of the day: the one made before 2026-12-23 and each artist's (none kept yet: the main one — nothing can be in it)
+  const folders = recordFolders(rec);
+  const files = [];
+  for (const f of folders.length ? folders : [workFolderNow(booking, day)]) files.push(...footageFiles(await listFolder(f.path)).files);
   out.more = Math.max(0, files.length - MAX_LINKED_FILES);
   out.files = await limited(files.slice(0, MAX_LINKED_FILES), 6, async (f) => {
     let url = '';

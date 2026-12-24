@@ -14,19 +14,21 @@ import MarketingShoot from '../models/MarketingShoot.js';
 import MarketingTask from '../models/MarketingTask.js';
 import { MarketingTeamMember } from '../models/MarketingEod.js';
 import WorkFootage from '../models/WorkFootage.js';
+import WorkEdit from '../models/WorkEdit.js';
+import { jobsSummary } from '../utils/workEdits.js';
 import { canEnterCreative } from './contentController.js';
 import { canManageCreative } from './marketingEodController.js';
 import { eventDaysOf, isWork, worksBetween } from '../utils/crmCare.js';
 import { isWorkArtist } from '../utils/portfolioAccess.js';
 import { addDays, istEnd, istStart, todayIst } from '../utils/istDate.js';
 import { assetFromShoot, portfolioOfBrand } from '../utils/marketingSocialsInput.js';
-import { footageDue, footageFiles, footageFolderName, footageLinkInfo, footageState, sameFootageLink, sizeLabel } from '../utils/workFootage.js';
+import { footageDue, footageFiles, footageLinkInfo, footageState, sameFootageLink, shootOfMakeupBooking, sizeLabel } from '../utils/workFootage.js';
 import { createFileRequest, dropboxEnabled, dropboxRoot, DropboxProblem, ensureFolder, listFolder, sharedLinkFor } from '../services/dropbox.js';
 import { readSharedFolder } from '../services/sharedFolder.js';
 import { dropboxFolderLink } from '../utils/dropboxFolder.js';
 import { getUserIdsByRoles, notify, NOTIFICATION_TYPES } from '../utils/notify.js';
 import { dropJobTask } from '../services/shootEdits.js';
-import { workFolderOf } from '../services/shootDropbox.js';
+import { folderOnRecord, recordFolders, workFolderNow, workFolderOf } from '../services/shootDropbox.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const bad = (res, message, status = 400) => {
@@ -69,7 +71,8 @@ const dayOf = (req, res, booking) => {
 const shootOfBooking = (booking) => MarketingShoot.findOne({ bookingId: booking._id, status: { $ne: 'cancelled' } }).sort({ shootDate: 1 }).lean(); // never a cancelled one (audit CP-17)
 
 const recordFor = async (booking, day) =>
-  (await WorkFootage.findOne({ bookingId: booking._id, day })) ?? new WorkFootage({ bookingId: booking._id, day, folderName: (await workFolderOf(booking, day)).name });
+  // folderName: the work day's NAME (a Marketing shoot's makeup: its shoot's folder) — what Marketing's assets, notices and tasks call it
+  (await WorkFootage.findOne({ bookingId: booking._id, day })) ?? new WorkFootage({ bookingId: booking._id, day, folderName: (await workFolderOf(booking, day)).title });
 
 const linkView = (l, me) => ({ id: idOf(l), url: l.url, label: l.label ?? '', provider: l.provider, kind: l.kind, source: l.source, addedByName: l.addedByName ?? '', addedAt: l.addedAt ?? null, summary: l.summary ?? '', mine: !!me && idOf(l.addedBy) === idOf(me) });
 
@@ -96,19 +99,28 @@ const checkFolderLink = async (url) => {
  */
 const linksFor = (rec, { user, marketing }) => (rec?.links ?? []).filter((l) => marketing || l.source !== 'dropbox').map((l) => linkView(l, user?._id));
 
-const dayView = (booking, day, rec, { user, needsContent, marketing = false }) => ({
-  day,
-  folderName: rec?.folderName || footageFolderName(booking, day),
-  state: footageState(rec),
-  due: footageDue({ needsContent, day, today: todayIst(), rec }),
-  links: linksFor(rec, { user, marketing }),
-  files: (rec?.files ?? []).map((f) => ({ name: f.name, size: f.size ?? 0, modifiedAt: f.modifiedAt ?? null })),
-  totalBytes: rec?.totalBytes ?? 0,
-  size: sizeLabel(rec?.totalBytes),
-  uploadPage: rec?.fileRequestUrl ?? '',
-  syncedAt: rec?.syncedAt ?? null,
-  editorName: rec?.editorName ?? '',
-});
+/**
+ * One day for this viewer. Month → Artist → Bride (2026-12-23): an artist of the work sees HER folder and her upload page; anyone else
+ * the work's main folder (the lead's) and its page. A day whose folder was made before keeps it for reading, not for new uploads.
+ */
+const dayView = (booking, day, rec, { user, needsContent, marketing = false, onTeam = false }) => {
+  const folder = workFolderNow(booking, day, onTeam && user?.employeeId ? { id: idOf(user.employeeId), name: user.name ?? '' } : null);
+  // a Marketing shoot's makeup booking: one folder, the shoot's (its saved path may differ from the one worked out from the name)
+  const kept = (rec?.folders ?? []).find((f) => f.path === folder.path) ?? (shootOfMakeupBooking(booking) ? rec?.folders?.[0] : null);
+  return {
+    day,
+    folderName: folder.name,
+    state: footageState(rec),
+    due: footageDue({ needsContent, day, today: todayIst(), rec }),
+    links: linksFor(rec, { user, marketing }),
+    files: (rec?.files ?? []).map((f) => ({ name: f.name, size: f.size ?? 0, modifiedAt: f.modifiedAt ?? null, artist: f.artist ?? '' })),
+    totalBytes: rec?.totalBytes ?? 0,
+    size: sizeLabel(rec?.totalBytes),
+    uploadPage: kept?.fileRequestUrl ?? '',
+    syncedAt: rec?.syncedAt ?? null,
+    editorName: rec?.editorName ?? '',
+  };
+};
 
 const bookingView = async (booking, req, { marketing, onTeam }) => {
   const days = eventDaysOf(booking);
@@ -125,7 +137,7 @@ const bookingView = async (booking, req, { marketing, onTeam }) => {
     dropbox: { enabled: dropboxEnabled(), root: marketing ? dropboxRoot() : '' }, // where the company keeps its files: Marketing's
     canAdd: onTeam || marketing,
     isMarketing: marketing,
-    days: days.map((d) => dayView(booking, d, byDay.get(d), { user: req.user, needsContent, marketing })),
+    days: days.map((d) => dayView(booking, d, byDay.get(d), { user: req.user, needsContent, marketing, onTeam })),
   };
 };
 
@@ -169,7 +181,7 @@ const tellMarketing = async (rec, booking, by) => {
     recipients: ids,
     type: NOTIFICATION_TYPES.FOOTAGE_UPLOADED,
     title: 'Footage from a work is in',
-    body: `${by || 'An artist'} added the footage of ${rec.folderName}. It is in Portfolio Management → Footage, ready to edit.`,
+    body: `${by || 'An artist'} added the footage of ${rec.folderName}. It is in Portfolio Management → Footage — split it among the editors there.`,
     bookingId: booking._id,
     link: '/marketing/portfolio?tab=footage',
     excludeUserId: null,
@@ -243,20 +255,20 @@ export const uploadPage = asyncHandler(async (req, res) => {
   if (!dropboxEnabled()) bad(res, 'Dropbox is not connected on this server yet — upload to Dropbox yourself and paste the link.', 409);
   const day = dayOf(req, res, a.booking);
   const rec = await recordFor(a.booking, day);
+  // an artist of the work: her own folder (Month → Artist → Bride); Marketing: the work's main folder (the lead's)
+  const f = await folderOnRecord(rec, a.booking, day, a.onTeam ? { id: idOf(req.user.employeeId), name: req.user.name ?? '' } : null);
   try {
-    if (!rec.fileRequestUrl) {
-      const { path } = await workFolderOf(a.booking, day); // a Marketing shoot's makeup: its shoot's folder
-      await ensureFolder(path);
-      const fr = await createFileRequest(path, `Footage · ${rec.folderName}`);
-      rec.folderPath = path;
-      rec.fileRequestId = fr.id;
-      rec.fileRequestUrl = fr.url;
+    if (!f.entry.fileRequestUrl) {
+      await ensureFolder(f.path);
+      const fr = await createFileRequest(f.path, `Footage · ${f.name}`);
+      f.entry.fileRequestId = fr.id;
+      f.entry.fileRequestUrl = fr.url;
       await rec.save();
     }
   } catch (e) {
     dropboxFailure(res, e);
   }
-  res.json({ url: rec.fileRequestUrl, folderName: rec.folderName, folderPath: rec.folderPath });
+  res.json({ url: f.entry.fileRequestUrl, folderName: f.name, folderPath: f.path });
 });
 
 // @route POST /api/work-footage/booking/:bookingId/check { day } — Dropbox connected: what is in the work's folder now; the first time
@@ -282,26 +294,37 @@ export const checkUpload = asyncHandler(async (req, res) => {
  */
 export const syncWorkFolder = async (booking, day, user) => {
   const rec = await recordFor(booking, day);
-  const path = rec.folderPath || (await workFolderOf(booking, day)).path;
-  const entries = await listFolder(path);
-  const { files, totalBytes } = footageFiles(entries);
+  // every folder of the day: the old one (made before 2026-12-23) and each artist's (Month → Artist → Bride); none kept yet → the main one
+  let folders = recordFolders(rec);
+  if (!folders.length) {
+    const main = await workFolderOf(booking, day);
+    folders = [{ path: main.path, artist: main.artist, main }];
+  }
+  const read = [];
+  for (const f of folders) read.push({ ...f, ...footageFiles(await listFolder(f.path)) });
+  const files = read.flatMap((r) => r.files.map((x) => ({ ...x, artist: r.artist })));
+  const totalBytes = read.reduce((t, r) => t + r.totalBytes, 0);
   // read before the new files are put on it: was nothing in?
   const wasWaiting = footageState(rec) === 'waiting';
-  rec.folderPath = path;
+  for (const r of read) if (r.main && r.files.length) await folderOnRecord(rec, booking, day); // files there: kept from now on
   rec.files = files;
   rec.totalBytes = totalBytes;
   rec.syncedAt = new Date();
   const first = wasWaiting && files.length > 0;
   if (first) freshStart(rec);
-  const shared = rec.links.find((l) => l.source === 'dropbox');
-  if (files.length && !shared) {
-    const url = await sharedLinkFor(path);
-    rec.links.push({ url, label: 'Dropbox folder', provider: 'dropbox', kind: 'folder', source: 'dropbox', addedBy: user?._id ?? null, addedByName: user?.name ?? '' });
-    await rec.save();
-    const link = rec.links[rec.links.length - 1];
-    link.assetId = await assetFor(rec, link, booking, user, { sizeMb: totalBytes / MB });
-  } else if (shared?.assetId) {
-    await MarketingAsset.updateOne({ _id: shared.assetId }, { $set: { sizeMb: Math.round((totalBytes / MB) * 10) / 10 } });
+  // each folder with files is shared once — its link (a raw asset in Marketing's library) is Marketing's
+  for (const r of read) {
+    const shared = rec.links.find((l) => l.source === 'dropbox' && (l.folderPath ? l.folderPath === r.path : r.path === rec.folderPath));
+    if (r.files.length && !shared) {
+      const url = await sharedLinkFor(r.path);
+      const label = r.artist ? `Dropbox folder · ${r.artist}` : 'Dropbox folder';
+      rec.links.push({ url, label, provider: 'dropbox', kind: 'folder', source: 'dropbox', folderPath: r.path, addedBy: user?._id ?? null, addedByName: user?.name ?? '' });
+      await rec.save();
+      const link = rec.links[rec.links.length - 1];
+      link.assetId = await assetFor(rec, link, booking, user, { sizeMb: r.totalBytes / MB });
+    } else if (shared?.assetId) {
+      await MarketingAsset.updateOne({ _id: shared.assetId }, { $set: { sizeMb: Math.round((r.totalBytes / MB) * 10) / 10 } });
+    }
   }
   await rec.save();
   if (first) await tellMarketing(rec, booking, user?.name);
@@ -353,11 +376,15 @@ export const getInbox = asyncHandler(async (req, res) => {
       client: w.booking.customerName ?? '',
       service: w.booking.service ?? '',
       day: w.day,
-      folderName: footageFolderName(w.booking, w.day),
+      folderName: workFolderNow(w.booking, w.day).title,
       artists: [...new Set([...(w.booking.assignedStaff ?? []), ...(w.booking.bookingItems ?? []).flatMap((i) => i.assignedStaff ?? [])].map((s) => s.artistName).filter(Boolean))],
     }));
   const bookings = await Booking.find({ _id: { $in: [...new Set(recs.map((r) => idOf(r.bookingId)))] } }).select('bookingNumber customerName service').lean();
   const bookingOf = new Map(bookings.map((b) => [idOf(b), b]));
+  // each day's edit jobs, counted (none → no "jobs" on the item)
+  const jobRows = recs.length ? await WorkEdit.find({ footageId: { $in: recs.map((r) => r._id) } }).sort({ _id: 1 }).select('footageId status dueDate editorName').lean() : [];
+  const jobsOf = new Map();
+  for (const j of jobRows) jobsOf.set(idOf(j.footageId), [...(jobsOf.get(idOf(j.footageId)) ?? []), j]);
   res.json({
     counts: { new: counts.new ?? 0, in_edit: counts.in_edit ?? 0, edited: counts.edited ?? 0, waiting: waiting.length },
     dropbox: { enabled: dropboxEnabled(), root: dropboxRoot() },
@@ -378,6 +405,7 @@ export const getInbox = asyncHandler(async (req, res) => {
         firstAt: r.firstAt,
         editorName: r.editorName ?? '',
         uploaders: [...new Set((r.links ?? []).map((l) => l.addedByName).filter(Boolean))],
+        ...(jobsOf.has(idOf(r)) ? { jobs: jobsSummary(jobsOf.get(idOf(r)), today) } : {}),
       };
     }),
     waiting,
@@ -392,6 +420,8 @@ export const setFootageStatus = asyncHandler(async (req, res) => {
   if (!rec) bad(res, 'That footage was not found.', 404);
   const status = String(req.body?.status ?? '');
   if (!['new', 'in_edit', 'edited'].includes(status)) bad(res, 'Choose new, in edit or edited.');
+  // split into edit jobs (controllers/workEditController.js): its state follows them
+  if (await WorkEdit.exists({ footageId: rec._id, status: { $ne: 'cancelled' } })) bad(res, 'This work is split into edit jobs — its state follows them. Open its edits to change them.', 409);
   if (status === 'in_edit') {
     const memberId = String(req.body?.editorMemberId ?? '');
     if (!mongoose.isValidObjectId(memberId)) bad(res, 'Choose the editor.');

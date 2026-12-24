@@ -56,6 +56,42 @@ export const footageFolderPath = (root, booking, day) => {
   return `${rootOf(root)}/${String(day).slice(0, 7)}/${footageFolderName(booking, day)}`;
 };
 
+// ── Month → Artist → Bride (2026-12-23, the user) ─────────────────────────────────────────────────────────────────────────────
+// From now on each artist's files of a work go in HER folder of the month, in a folder named after the bride:
+//   "/Team N Works/2026-12/Anagha/2026-12-27 · Amina K · 2610229918"
+// Several artists on a work: each uploads into the bride's folder under her own name. The work's MAIN folder (the bride's own photos,
+// the Creative Director's finished files, a shoot linked to the work) is the LEAD artist's. A bride with several work days in that month
+// has one folder, with a folder per day in it (".../2026-12-28"), so each day's footage stays apart. Folders made before stay where they
+// are (WorkFootage.folderPath) and are still read; a Marketing shoot's makeup booking still uses its shoot's folder.
+
+/** The folder of an artist with no name (nobody assigned yet). */
+export const NO_ARTIST_FOLDER = 'Not assigned';
+
+/** The bride's folder name: "2026-12-27 · Amina K · 2610229918" (her first work day in that month · name · booking). */
+export const brideFolderName = (booking, firstDay) =>
+  cleanName([firstDay, booking?.customerName, booking?.bookingNumber].map((p) => cleanName(p, 60)).filter(Boolean).join(' · '), 120) || 'Work';
+
+/**
+ * Where [artistName]'s files of [day] of [booking] go: "<root>/<YYYY-MM>/<artist>/<bride folder>[/<day>]". [days] = the booking's work
+ * days (a folder per day when it has more than one in that month). A Marketing shoot's makeup booking: its shoot's folder.
+ */
+export const artistFolderPath = (root, booking, day, artistName, days = []) => {
+  const shoot = shootOfMakeupBooking(booking);
+  if (shoot) return ownShootFolderPath(root, day, shoot.code, shoot.title);
+  const d = String(day ?? '');
+  const month = d.slice(0, 7);
+  const inMonth = [...new Set([...(days ?? []).map(String), d].filter((x) => x.slice(0, 7) === month))].sort();
+  const bride = `${rootOf(root)}/${month}/${cleanName(artistName, 60) || NO_ARTIST_FOLDER}/${brideFolderName(booking, inMonth[0])}`;
+  return inMonth.length > 1 ? `${bride}/${d}` : bride;
+};
+
+/** A folder as people read it: its path under [root] ("2026-12/Anagha/2026-12-27 · Amina K · 2610229918"). */
+export const folderLabel = (path, root) => {
+  const p = String(path ?? '');
+  const r = `${rootOf(root)}/`;
+  return p.startsWith(r) ? p.slice(r.length) : p.split('/').filter(Boolean).slice(-3).join('/');
+};
+
 /**
  * What a pasted link is: { ok, url, provider: 'dropbox' | 'drive', kind: 'folder' | 'file' } — or why it is refused. Dropbox (and, for a
  * team that keeps some footage in Google Drive, a Drive link) only: footage is never a link to anywhere else.

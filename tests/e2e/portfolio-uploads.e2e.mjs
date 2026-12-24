@@ -246,7 +246,8 @@ await check('finished: saved in the work day\'s footage folder with her name and
   assert.equal(done.body.kind, 'raw');
   assert.match(done.body.name, new RegExp(`^Video ${yesterday} Nihala \\d{6}\\.mov$`));
   const [path, f] = [...dbx.files.entries()].find(([p]) => p.endsWith(done.body.name));
-  assert.match(path, new RegExp(`^/Team N Works/${yesterday.slice(0, 7)}/${yesterday} · BK-1 · Amina K · Bridal Makeup/`));
+  // Month → Artist → Bride (2026-12-23): HER folder of the bride
+  assert.match(path, new RegExp(`^/Team N Works/${yesterday.slice(0, 7)}/Nihala P T/${yesterday} · Amina K · BK-1/`));
   assert.equal(f.size, CHUNK_BYTES + 1000);
   const rec = await Footage.findOne({ bookingId: B1, day: yesterday }).lean();
   assert.equal(rec.files.length, 1, 'Marketing\'s record of the day has the file');
@@ -279,6 +280,7 @@ await check('a film marked Rejected: in the work\'s "Edited" folder, kept OUT of
   REJ = it.id;
   const doc = await Item.findById(REJ).lean();
   assert.match(doc.dropboxPath, /\/Edited\/Amina reel v1\.mp4$/);
+  assert.ok(doc.dropboxPath.startsWith(`/Team N Works/${yesterday.slice(0, 7)}/Nihala P T/${yesterday} · Amina K · BK-1/Edited/`), `the lead artist's folder: ${doc.dropboxPath}`);
   assert.match(doc.fileUrl, /raw=1/);
   assert.equal(doc.rejection.byName, 'Cyra CD');
   // the artist hears of it only when HR assigns her a training (user, 2026-12-08)

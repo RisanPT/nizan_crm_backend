@@ -7,7 +7,7 @@
 //       02 Edits/   every version of every edit ("Reel 1 v2 · Asha · 2026-12-21.mp4"); a file put here by hand attaches by its name
 //       03 Final/   each approved edit, copied by the server ("Reel 1 · Model lookbook.mp4")
 //   /Team N Works/Talent Docs/Models/<Name>/   signed releases and agreements — private, never shared
-import { footageFolderPath, ownShootFolderPath } from './workFootage.js';
+import { artistFolderPath, ownShootFolderPath } from './workFootage.js';
 
 const BAD = /[\\/:*?"<>|\u0000-\u001f]/g;
 export const SUB = { raw: '01 Raw', edits: '02 Edits', final: '03 Final' };
@@ -28,11 +28,14 @@ const rootOf = (root) => String(root || '/Team N Works').replace(/\/+$/, '');
 /** SH-0042 */
 export const shootCode = (seq) => `SH-${String(Math.max(0, Math.floor(Number(seq) || 0))).padStart(4, '0')}`;
 
-/** The shoot's own folder. [booking] (the work it covers, when linked) puts it inside that work's folder for the shoot day. */
-export const shootFolderPath = (root, shoot, booking = null) => {
+/**
+ * The shoot's own folder. [booking] (the work it covers, when linked) puts it inside that work's MAIN folder for the shoot day — the
+ * lead artist's folder of the bride (Month → Artist → Bride, 2026-12-23): [lead] = her name, [days] = the booking's work days.
+ */
+export const shootFolderPath = (root, shoot, booking = null, { lead = '', days = [] } = {}) => {
   const code = shoot?.code || '';
   const title = clean(shoot?.title, 70) || 'Shoot';
-  if (booking) return `${footageFolderPath(rootOf(root), booking, shoot.shootDate)}/${clean(['Shoot', code, title].filter(Boolean).join(' · '), 110)}`;
+  if (booking) return `${artistFolderPath(rootOf(root), booking, String(shoot.shootDate ?? ''), lead, days)}/${clean(['Shoot', code, title].filter(Boolean).join(' · '), 110)}`;
   return ownShootFolderPath(root, String(shoot?.shootDate ?? ''), code, shoot?.title);
 };
 

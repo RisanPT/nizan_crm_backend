@@ -1,6 +1,6 @@
 // The bride's own photos and videos of her day, sent through a Dropbox upload link (models/ClientMedia.js). Pure — tests/clientMedia.test.js.
 import { folderMediaOf, showableInApp } from './dropboxFolder.js';
-import { footageFolderPath, sizeLabel } from './workFootage.js';
+import { artistFolderPath, sizeLabel } from './workFootage.js';
 
 /** The folder inside the work's own folder (its first day's) that her files go into. */
 export const CLIENT_FOLDER = 'From the client';
@@ -8,8 +8,12 @@ export const CLIENT_FOLDER = 'From the client';
 /** At most this many files are kept in the list (a folder can hold more; the newest are kept). */
 export const MAX_CLIENT_FILES = 500;
 
-/** Her files' folder: "<root>/<YYYY-MM>/<first day · BK-… · bride · service>/From the client" — the footage sync never reads subfolders. */
-export const clientFolderPath = (root, booking, firstDay) => `${footageFolderPath(root, booking, firstDay)}/${CLIENT_FOLDER}`;
+/**
+ * Her files' folder: in the lead artist's folder of the bride (Month → Artist → Bride, 2026-12-23) — the bride's folder itself, never one
+ * of its day subfolders (her photos are of the whole booking): "<root>/<YYYY-MM>/<lead>/<first day · bride · booking>/From the client"
+ * ([lead] = the lead's name). The footage sync never reads subfolders. A link made before keeps its folder (ClientMedia.folderPath).
+ */
+export const clientFolderPath = (root, booking, firstDay, lead = '') => `${artistFolderPath(root, booking, firstDay, lead)}/${CLIENT_FOLDER}`;
 
 /** The upload page's title, as she sees it on Dropbox's page. */
 export const uploadPageTitle = (booking) => {

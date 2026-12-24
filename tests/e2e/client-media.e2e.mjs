@@ -123,14 +123,15 @@ const ceo = await login('Chief', 'ceo', { department: 'Management' });
 const hr = await login('Hiba HR', 'hr', { department: 'HR' });
 const admin = await login('Adil Admin', 'admin', { department: 'Management' });
 
-const staff = (p, role = 'Lead Artist') => ({ employeeId: p.emp._id, name: p.user.name, role });
+const staff = (p, role = 'Lead Artist') => ({ employeeId: p.emp._id, artistName: p.user.name, role }); // as bookings keep it (artistName)
 const raw = async (doc) => (await Booking.collection.insertOne({ status: 'confirmed', bookingItems: [], service: 'Bridal', createdAt: new Date(), ...doc })).insertedId;
 const B1 = await raw({ bookingNumber: 'BK-1', customerName: 'Amina K', selectedDates: ['2026-12-05'], assignedStaff: [staff(nihala)] });
 const B2 = await raw({ bookingNumber: 'BK-2', customerName: 'Fathima Z', selectedDates: ['2026-12-06', '2026-12-07'], assignedStaff: [staff(nihala)] });
 const B3 = await raw({ bookingNumber: 'BK-3', customerName: 'Sana', email: 'sana@e2e.test', selectedDates: ['2026-12-08'], assignedStaff: [] });
 const B4 = await raw({ bookingNumber: 'BK-4', customerName: 'Rida', selectedDates: ['2026-12-09'], assignedStaff: [] });
-const FOLDER1 = '/Team N Works/2026-12/2026-12-05 · BK-1 · Amina K · Bridal/From the client';
-const FOLDER2 = '/Team N Works/2026-12/2026-12-06 · BK-2 · Fathima Z · Bridal/From the client';
+// Month → Artist → Bride (2026-12-23): in the lead artist's folder of the bride — the bride's own folder even for 2 days (no day subfolder)
+const FOLDER1 = '/Team N Works/2026-12/Nihala P T/2026-12-05 · Amina K · BK-1/From the client';
+const FOLDER2 = '/Team N Works/2026-12/Nihala P T/2026-12-06 · Fathima Z · BK-2/From the client';
 const toMarketing = () => Notification.find({ recipient: mkt.user._id, type: 'client_media_received' }).sort({ createdAt: 1 }).lean();
 
 console.log('Dropbox off');

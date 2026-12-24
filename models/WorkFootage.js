@@ -21,6 +21,8 @@ const linkSchema = new mongoose.Schema(
     pictureCount: { type: Number, default: null },
     totalBytes: { type: Number, default: null },
     listedAt: { type: Date, default: null },
+    // source 'dropbox': the folder this link opens (one per artist's folder, Month → Artist → Bride); '' = the day's old folder
+    folderPath: { type: String, default: '' },
   },
   { _id: true },
 );
@@ -30,11 +32,26 @@ const workFootageSchema = new mongoose.Schema(
     bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', required: true },
     day: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ }, // the IST work day
     folderName: { type: String, default: '' },
+    // the day's ONE folder, as made before 2026-12-23 (and its upload page): still read, never written to again
     folderPath: { type: String, default: '' }, // in Dropbox, when the CRM made the folder
     fileRequestId: { type: String, default: '' },
     fileRequestUrl: { type: String, default: '' },
+    // Month → Artist → Bride (2026-12-23): each artist's own folder of this day, and its upload page — kept when first used (an upload,
+    // an upload page), so the day's files are read from every one of them (services/shootDropbox.js folderOnRecord / recordFolders)
+    folders: {
+      type: [
+        {
+          employeeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', default: null },
+          artist: { type: String, default: '' },
+          path: { type: String, required: true },
+          fileRequestId: { type: String, default: '' },
+          fileRequestUrl: { type: String, default: '' },
+        },
+      ],
+      default: [],
+    },
     links: { type: [linkSchema], default: [] },
-    files: { type: [{ name: String, path: String, size: Number, modifiedAt: Date, _id: false }], default: [] },
+    files: { type: [{ name: String, path: String, size: Number, modifiedAt: Date, artist: String, _id: false }], default: [] },
     totalBytes: { type: Number, default: 0 },
     syncedAt: { type: Date, default: null },
     status: { type: String, enum: ['new', 'in_edit', 'edited'], default: 'new' },

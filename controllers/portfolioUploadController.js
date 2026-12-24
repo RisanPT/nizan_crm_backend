@@ -18,7 +18,7 @@ import { isPortfolioArtist, isWorkArtist, mayManageGallery } from '../utils/port
 import { isPortfolioWork, myWorkDays } from '../utils/artistPortfolio.js';
 import { cleanOutcome } from '../utils/portfolioRejection.js';
 import { parseDropboxMedia } from '../utils/portfolioLinks.js';
-import { workFolderOf } from '../services/shootDropbox.js';
+import { folderOnRecord } from '../services/shootDropbox.js';
 import { workDaysOf } from '../utils/galleryWorks.js';
 import { todayIst } from '../utils/istDate.js';
 import {
@@ -31,6 +31,8 @@ import { PORTFOLIO_BOOKING_FIELDS } from '../services/artistPortfolio.js';
 import { footageRecordFor, syncWorkFolder } from './workFootageController.js';
 import { addItemsToWork, creditsFor, itemView, notOwnWork, workDayFor, workFor } from './artistGalleryController.js';
 import { finishStoryUpload } from './artistStoryController.js';
+import { editForUpload, finishWorkEditUpload } from './workEditController.js';
+import { mediaFits, versionFileName, WORK_OUTPUTS } from '../utils/workEdits.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const bad = (res, message, status = 400) => {
@@ -83,7 +85,8 @@ const versionItemFor = async (req, res, booking, me) => {
 
 /**
  * The work day an ARTIST sends a file of ([kind] 'raw' | 'submission'): one of her works, a day of it that has come, a file that kind
- * takes, Dropbox on → { booking, day, file, folder (the day's footage folder, made), who (her first name) }.
+ * takes, Dropbox on → { booking, day, file, folder (HER folder of the day — Month → Artist → Bride, made and kept on the day's record),
+ * who (her first name) }.
  */
 const artistUploadDay = async (req, res, kind, notArtist) => {
   if (!isPortfolioArtist(req.user)) bad(res, notArtist, 403);
@@ -110,14 +113,17 @@ const artistUploadDay = async (req, res, kind, notArtist) => {
   if (!dropboxEnabled()) bad(res, NO_DROPBOX, 409);
   await roomForAnother(res, req.user);
   const rec = await footageRecordFor(booking, day);
-  const folder = rec.folderPath || (await workFolderOf(booking, day)).path; // a Marketing shoot's makeup: its shoot's folder
-  const who = firstName((await Employee.findById(me).select('name').lean())?.name ?? req.user.name);
+  const fullName = (await Employee.findById(me).select('name').lean())?.name ?? req.user.name ?? '';
+  const who = firstName(fullName);
+  // her own folder (a Marketing shoot's makeup: its shoot's folder); a folder made before 2026-12-23 is read, not written to
+  const f = await folderOnRecord(rec, booking, day, { id: me, name: fullName });
   try {
-    await ensureFolder(folder);
+    await ensureFolder(f.path);
   } catch (e) {
     dropboxFailed(res, e);
   }
-  return { booking, day, file: file.value, folder, who };
+  if (rec.isNew || rec.isModified('folders')) await rec.save();
+  return { booking, day, file: file.value, folder: f.path, who };
 };
 
 // @route POST /api/artist-portfolio/works/:bookingId/videos { day, fileName, size } — an artist starts sending a raw video of her work
@@ -157,10 +163,12 @@ export const startEditedUpload = asyncHandler(async (req, res) => {
   if (!file.ok) bad(res, file.message, file.status);
   if (!dropboxEnabled()) bad(res, NO_DROPBOX, 409);
   await roomForAnother(res, req.user);
-  // the work day's folder (the booking's first day for a whole-booking film) → its "Edited" folder
+  // the work day's MAIN folder — the lead artist's (the booking's first day for a whole-booking film) → its "Edited" folder
   const folderDay = on.day || workDaysOf(work)[0] || todayIst();
   const rec = await footageRecordFor(work, folderDay);
-  const folder = `${rec.folderPath || (await workFolderOf(work, folderDay)).path}/Edited`;
+  const main = await folderOnRecord(rec, work, folderDay);
+  if (rec.isNew || rec.isModified('folders')) await rec.save();
+  const folder = `${main.path}/Edited`;
   const up = await openUpload(res, {
     user: req.user,
     kind: 'edited',
@@ -173,6 +181,38 @@ export const startEditedUpload = asyncHandler(async (req, res) => {
       ...outcome.value,
       ...(credits ? { credits: credits.map((c) => ({ employeeId: new mongoose.Types.ObjectId(c.employeeId), part: c.part })) } : {}),
     },
+  });
+  res.status(201).json(uploadView(up));
+});
+
+// @route POST /api/work-footage/edits/:editId/upload { fileName, size, note } — a Marketing editor starts sending the finished file of an
+// edit job (or the head, for them) → { id, chunkBytes, offset: 0, … }. It goes in the work day's folder of the first artist ticked for
+// it — Month → Artist → Bride → "Edited/Reel 1 v2 · Shahala.mp4" — (the lead's when none is ticked); finished, it is the job's new
+// version, waiting for the head (controllers/workEditController.js finishWorkEditUpload).
+export const startWorkEditUpload = asyncHandler(async (req, res) => {
+  const edit = await editForUpload(req, res);
+  const file = cleanUploadFile('work_edit', req.body);
+  if (!file.ok) bad(res, file.message, file.status);
+  if (!mediaFits(edit.output, file.value.mediaType)) bad(res, WORK_OUTPUTS[edit.output]?.media === 'image' ? 'A photo goes here, not a video.' : 'A video goes here, not a photo.', 415);
+  const note = String(req.body?.note ?? '').trim();
+  if (note.length > 500) bad(res, 'Keep the note under 500 characters.');
+  if (!dropboxEnabled()) bad(res, 'Dropbox is not connected on this server yet — put the file in Dropbox yourself and paste its link.', 409);
+  await roomForAnother(res, req.user);
+  const booking = await Booking.findById(edit.bookingId).select(PORTFOLIO_BOOKING_FIELDS).lean();
+  if (!booking) bad(res, 'That work was not found.', 404);
+  const rec = await footageRecordFor(booking, edit.day);
+  const first = (edit.credits ?? [])[0];
+  const f = await folderOnRecord(rec, booking, edit.day, first ? { id: idOf(first.employeeId), name: first.name ?? '' } : null);
+  if (rec.isNew || rec.isModified('folders')) await rec.save();
+  const name = versionFileName({ title: edit.title, version: (edit.versions ?? []).length + 1, editor: firstName(req.user?.name), ext: file.value.ext });
+  const up = await openUpload(res, {
+    user: req.user,
+    kind: 'work_edit',
+    bookingId: booking._id,
+    day: edit.day,
+    file: file.value,
+    path: `${f.path}/Edited/${name}`,
+    extra: { workEditId: edit._id, title: edit.title, note },
   });
   res.status(201).json(uploadView(up));
 });
@@ -249,6 +289,8 @@ const finishClaimed = async (req, res, up, at) => {
   at.savedPath = saved.path;
   // an artist's story / profile photo (controllers/artistStoryController.js)
   if (up.kind === 'story' || up.kind === 'profile') return finishStoryUpload(req, res, up, saved);
+  // a Marketing editor's file for an edit job (controllers/workEditController.js)
+  if (up.kind === 'work_edit') return finishWorkEditUpload(req, res, up, saved);
   if (up.kind === 'raw') {
     const booking = await Booking.findById(up.bookingId).select(PORTFOLIO_BOOKING_FIELDS).lean();
     let synced = true;
