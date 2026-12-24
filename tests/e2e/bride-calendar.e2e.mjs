@@ -311,6 +311,22 @@ await check('calendar export: all types as PDF and Excel, one type, one artist; 
   assert.equal(XLSX.utils.sheet_to_json(XLSX.read(adm.bytes).Sheets.Leave, { header: 1 })[6][3], 'Casual — Wedding at home'); // management sees why
 });
 
+// ── 6. the export dialog's preview: how many rows each type would have (2026-12-24) ────────────────────────────────────────────────
+await check('export count: the same rows as the file, per type; one artist; an artist counts only her own; bad dates refused', async () => {
+  const all = await api('GET', `/calendar-marks/export/count?from=${from}&to=${to}&types=all`, crm.token);
+  assert.equal(all.status, 200);
+  assert.deepEqual(all.body.counts, { works: 1, trials: 1, shoots: 2, leave: 2 });
+  assert.equal(all.body.total, 6);
+  const leave = await api('GET', `/calendar-marks/export/count?from=${from}&to=${to}&types=leave`, crm.token);
+  assert.deepEqual(leave.body.counts, { leave: 2 });
+  const tara1 = await api('GET', `/calendar-marks/export/count?from=${from}&to=${to}&types=all&artist=${tara._id}`, crm.token);
+  assert.equal(tara1.body.counts.works, 0);
+  assert.equal(tara1.body.counts.shoots, 1);
+  const mine = await api('GET', `/calendar-marks/export/count?from=${from}&to=${to}&types=all&artist=all`, other.token);
+  assert.deepEqual([mine.body.counts.works, mine.body.counts.shoots, mine.body.counts.leave], [0, 1, 0]);
+  assert.equal((await api('GET', `/calendar-marks/export/count?from=${to}&to=${from}`, crm.token)).status, 400);
+});
+
 server.close();
 await mongoose.disconnect();
 console.log(`\n${pass} passed, ${failures.length} failed`);

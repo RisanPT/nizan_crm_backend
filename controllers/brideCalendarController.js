@@ -36,6 +36,17 @@ export const getLeaveClashes = route(async (req, res) => {
   res.json(r);
 });
 
+// @route GET /api/calendar-marks/export/count?from=&to=&types=&artist= — how many rows each type would have in the file: the export
+// dialog's preview (2026-12-24). The same rows as the export, so the numbers always match the file (a work on two days = two rows).
+export const countCalendarExport = route(async (req, res) => {
+  const range = rangeOf(req.query);
+  if (range.error) fail(400, range.error);
+  const types = typesOf(req.query.types);
+  const rows = await calendarRows({ ...range, types, artist: String(req.query.artist ?? 'all'), user: req.user });
+  const counts = Object.fromEntries(types.map((t) => [t, (rows[t] ?? []).length]));
+  res.json({ ...range, counts, total: Object.values(counts).reduce((a, b) => a + b, 0) });
+});
+
 // @route GET /api/calendar-marks/export?from=&to=&types=works,trials,shoots,leave|all&artist=&format=pdf|xlsx
 export const exportCalendar = route(async (req, res) => {
   const range = rangeOf(req.query);
