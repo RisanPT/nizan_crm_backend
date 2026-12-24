@@ -3,9 +3,10 @@
 import { LANGUAGES } from './botRouter.js';
 import { isObjectId } from './agentHandovers.js';
 import { UNKNOWN_NAME } from './botLeads.js';
-import { effectiveMode, getPath } from './agentSettings.js';
+import { getPath, leadSalesMode } from './agentSettings.js';
 
-export const DIRECTIONS = ['inbound', 'outbound_draft', 'outbound_approved', 'outbound_rejected', 'staff_note'];
+// outbound_sent (Phase B): a message the agent service really sent; stored only while the market's sendEnabled is on (services/agentSentMessages.js).
+export const DIRECTIONS = ['inbound', 'outbound_draft', 'outbound_approved', 'outbound_rejected', 'staff_note', 'outbound_sent'];
 export const BOT_DIRECTIONS = ['inbound', 'outbound_draft'];
 export const TEXT_MIN = 1;
 export const TEXT_MAX = 4000;
@@ -58,11 +59,12 @@ export const visibleName = (name, { isManager = false, isAssigned = false } = {}
 
 /**
  * What the bot is doing for this lead (derived, never stored); first match wins:
- * stopped (admin stop), manual (the market's mode is manual; no market counts as manual), paused (a handover is assigned), limited (waiting), active.
+ * stopped (admin stop), manual (the market's mode is manual; a lead with no market follows marketlessLeadMode, manual by default), paused (a
+ * handover is assigned), limited (waiting), active.
  */
 export const botStatusOf = ({ settings, market, handoverStatus = null }) => {
   if (getPath(settings, 'stopped.sales') === true) return 'stopped';
-  if (effectiveMode(settings, 'sales', market) === 'manual') return 'manual';
+  if (leadSalesMode(settings, market) === 'manual') return 'manual';
   if (handoverStatus === 'assigned') return 'paused';
   if (handoverStatus === 'waiting') return 'limited';
   return 'active';
@@ -70,11 +72,13 @@ export const botStatusOf = ({ settings, market, handoverStatus = null }) => {
 
 /**
  * Why a bot draft is refused, or null when it may be written. Order: stopped (423), manual mode (409), paused by an assigned handover (409).
+ * Option B: a lead with no market follows marketlessLeadMode (manual by default = 409 as before; hybrid = the draft is allowed, staff approve).
  * Returns { status, code, message } or null.
  */
 export const draftRefusal = ({ settings, market, handoverStatus }) => {
   if (getPath(settings, 'stopped.sales') === true) return { status: 423, code: 'AGENT_STOPPED', message: 'The sales agent is stopped by an administrator. No draft was written.' };
-  if (effectiveMode(settings, 'sales', market) === 'manual') return { status: 409, code: 'AGENT_MODE_MANUAL', message: 'The agent is in manual mode for this market: it writes no drafts.' };
+  // The answer is word for word the one before Option B, so the default (manual) is unchanged for the agent service and the audit.
+  if (leadSalesMode(settings, market) === 'manual') return { status: 409, code: 'AGENT_MODE_MANUAL', message: 'The agent is in manual mode for this market: it writes no drafts.' };
   if (handoverStatus === 'assigned') return { status: 409, code: 'BOT_PAUSED', message: 'A person has taken over this lead: the bot is paused and writes no drafts.' };
   return null;
 };
@@ -95,6 +99,10 @@ export const toMessageView = (m) => ({
   decidedByName: m.decidedByName ?? '',
   rejectReason: m.rejectReason ?? '',
   deliveredAt: m.deliveredAt ?? null,
+  // Phase B: set only on an 'outbound_sent' record.
+  providerMessageId: m.providerMessageId ?? '',
+  draftId: m.draftId ? String(m.draftId) : null,
+  sentAt: m.sentAt ?? null,
 });
 
 export const CONVERSATION_LIMIT_DEFAULT = 50;

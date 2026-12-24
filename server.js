@@ -139,6 +139,9 @@ import agentHandoverRoutes from './routes/agentHandoverRoutes.js';
 import agentConversationRoutes from './routes/agentConversationRoutes.js';
 import agentMessageRoutes from './routes/agentMessageRoutes.js';
 import agentLeadRoutes from './routes/agentLeadRoutes.js';
+import agentQuoteRoutes from './routes/agentQuoteRoutes.js';
+import agentCallRoutes from './routes/agentCallRoutes.js';
+import agentMarketingRoutes from './routes/agentMarketingRoutes.js';
 import ceoRoutes from './routes/ceoRoutes.js';
 import decisionRoutes, { policyRouter as decisionPolicyRoutes } from './routes/decisionRoutes.js';
 import monthlyObjectiveRoutes from './routes/monthlyObjectiveRoutes.js';
@@ -402,6 +405,9 @@ app.use('/api/agent-handovers', agentHandoverRoutes); // AI agents: leads handed
 app.use('/api/agent-conversations', agentConversationRoutes); // AI agents: conversations and staff notes (names masked per role)
 app.use('/api/agent-messages', agentMessageRoutes); // AI agents: approve / edit / reject a draft (status only; nothing is ever sent)
 app.use('/api/agent-leads', agentLeadRoutes); // AI agents: reason for not booking (set, report)
+app.use('/api/agent-quotes', agentQuoteRoutes); // AI agents: the bot's quotes (list, expire; read-only prices from the CRM; Phase B, off by default)
+app.use('/api/agent-calls', agentCallRoutes); // AI agents: the calling agent's call records and do-not-call (no audio, no call placed; off by default)
+app.use('/api/agent-marketing', agentMarketingRoutes); // AI agents: ad briefs, draft review and the demand map (drafts only, no Meta call; off by default)
 app.use('/api/bot', botRoutes); // AI bot API: login, leads/upsert, availability (read only), alerts; own token type, rate limited
 app.use('/api/monthly-objectives', monthlyObjectiveRoutes); // Company Projects → Monthly objectives per department
 app.use('/api/ceo', ceoRoutes);                  // CEO home: decisions inbox + watch list

@@ -195,19 +195,23 @@ export const postHandover = async (req, res) => {
 // @route POST /api/bot/messages — body { leadId, direction: 'inbound' | 'outbound_draft', text, language?, externalId? }.
 // An inbound message is ALWAYS stored (even while stopped). A draft is refused (423 / 409) while stopped, in manual mode, or paused by a person.
 // Nothing is ever sent to a customer. The audit summary never holds the message text.
+// Phase B: direction 'outbound_sent' (+ providerMessageId, draftId?, sentAt?) RECORDS a message the agent service already sent; it is
+// refused with 409 SEND_DISABLED unless the lead's market has sendEnabled on (services/agentSentMessages.js). The CRM still sends nothing.
 export const postMessage = async (req, res) => {
   const r = await postBotMessage(req.body ?? {}, req.botClient);
   const direction = r.direction ?? req.body?.direction;
+  const sent = direction === 'outbound_sent';
   await recordAudit({
     ...botActor(req.botClient),
-    action: direction === 'outbound_draft' ? 'bot.messages.draft' : 'bot.messages.inbound',
+    action: sent ? 'bot.messages.sent' : direction === 'outbound_draft' ? 'bot.messages.draft' : 'bot.messages.inbound',
     targetType: 'message',
     targetId: r.ok ? r.message.id : '',
     summary: r.ok
-      ? `Stored ${direction === 'inbound' ? 'an inbound message' : 'a draft'} for lead ${r.message.leadId}${r.created ? '' : ' (repeat, nothing new)'}`
+      ? `${sent ? 'Recorded a message the agent service sent' : `Stored ${direction === 'inbound' ? 'an inbound message' : 'a draft'}`} for lead ${r.message.leadId}${r.created ? '' : ' (repeat, nothing new)'}${sent && r.details?.stopped ? ' - while the sales agent was stopped' : ''}`
       : `Refused: ${r.errors.join(' ')}`,
     result: r.ok ? 'ok' : 'refused',
     ip: ipOf(req),
+    ...(sent && r.ok ? { details: { providerMessageId: r.message.providerMessageId, draftId: r.message.draftId, sentAt: r.message.sentAt, ...(r.details ?? {}) } } : {}),
   });
   return r.ok ? res.status(r.created ? 201 : 200).json({ message: r.message, created: r.created }) : refuse(res, r);
 };

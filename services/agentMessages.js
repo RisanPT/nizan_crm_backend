@@ -27,12 +27,15 @@ import { reasonView } from '../utils/notBookedReason.js';
 import { istDayKey } from '../utils/istDate.js';
 import { loadAgentSettings } from './agentSettings.js';
 import { daysToEventOf } from './agentHandovers.js';
+import { postSentMessage } from './agentSentMessages.js';
 
 const leadNotFound = { ok: false, status: 404, errors: ['Lead not found.'] };
 const messageNotFound = { ok: false, status: 404, errors: ['Message not found.'] };
 
 /** The bot posts what the customer wrote, or a draft. Returns { ok, message, created, direction } or { ok: false, status, code?, errors, refused? }. */
 export const postBotMessage = async (body, client) => {
+  // Phase B: a message the agent service really sent (only while the market's sendEnabled is on): services/agentSentMessages.js.
+  if (body?.direction === 'outbound_sent') return postSentMessage(body, client);
   const check = validateBotMessage(body);
   if (!check.ok) return { ok: false, status: 400, errors: check.errors };
   const v = check.value;

@@ -6,7 +6,8 @@
 import AgentSettings from '../models/AgentSettings.js';
 import AgentSettingsChange from '../models/AgentSettingsChange.js';
 import User from '../models/User.js';
-import { FUNCTIONS, REASON_MIN, applyChanges, cleanReason, diffChanges, mergeSettings, paymentReadiness, validatePatch } from '../utils/agentSettings.js';
+import { callingHoursProblems } from '../utils/agentCallsMarketingConfig.js';
+import { FUNCTIONS, MARKETS, REASON_MIN, applyChanges, cleanReason, diffChanges, mergeSettings, paymentReadiness, validatePatch } from '../utils/agentSettings.js';
 
 /** The staff a duty may be given to: every active user, name and role (the duty is an assignment, not a login role). */
 export const listAssignableUsers = async () => {
@@ -44,6 +45,8 @@ export const saveAgentSettings = async (patch, user, reason) => {
   if (!diff.length) return { ok: true, changed: 0, settings: current, changes: [] };
 
   const next = applyChanges(current, check.changes);
+  const hours = callingHoursProblems(next, MARKETS); // calls step: each market's calling hours must start before they end
+  if (hours.length) return { ok: false, status: 400, errors: hours };
   await AgentSettings.findOneAndUpdate(
     { key: 'main' },
     { $set: { values: next, updatedByName: user?.name ?? '' } },
