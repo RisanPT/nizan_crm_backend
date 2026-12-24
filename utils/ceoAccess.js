@@ -63,6 +63,7 @@ const DENY = [
   /^\/api\/offboarding\/[^/]+\/settlement(\/|$)/, // base salary and the final settlement
   /^\/api\/recruitment\/offers(\/|$)/, // the salary offered to a candidate
   /^\/api\/finance-head(\/|$)/, // the Finance Head dashboard: department expense totals include salaries (a small department = one person's pay)
+  /^\/api\/hr-head(\/|$)/, // the HR Head dashboard: for HR only (the user's choice, 2026-12-24)
 ];
 
 // Fields taken out of the people list on its way to the CEO.
@@ -150,6 +151,8 @@ export const LEADERSHIP_DENIED_MOUNTS = [
   '/api/agent-bot-clients', '/api/agent-audit', // the AI bots' service logins (admin only); the agents' audit log (admin and manager)
   // the Finance Head dashboard: its department split carries salary totals (a small department's total is one person's pay)
   '/api/finance-head',
+  // the HR Head dashboard: HR's own working view (the user chose HR, the HR head, admin and manager only — 2026-12-24)
+  '/api/hr-head',
 ];
 
 // Readable (the guard still refuses every write except the decisions below, and strips or scrubs pay where a response carries it).

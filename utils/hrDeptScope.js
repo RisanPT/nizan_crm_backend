@@ -34,7 +34,7 @@ const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /// Departments this user heads: Department.head === their employee record,
 /// plus (when flagged isDepartmentHead) the department on their own profile.
-async function headedDepartments(user) {
+export async function headedDepartments(user) {
   const out = new Map(); // id -> { id, key, name }
   if (user?.employeeId) {
     const rows = await Department.find({ head: user.employeeId }).select('key name').lean();

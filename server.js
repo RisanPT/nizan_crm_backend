@@ -59,6 +59,7 @@ import marketingSocialsRoutes from './routes/marketingSocialsRoutes.js';
 import creativeRoutes from './routes/creativeRoutes.js';
 import ceoBooksRoutes from './routes/ceoBooksRoutes.js';
 import financeHeadRoutes from './routes/financeHeadRoutes.js';
+import hrHeadRoutes from './routes/hrHeadRoutes.js';
 import shootCostRoutes from './routes/shootCostRoutes.js';
 import artistPortfolioRoutes from './routes/artistPortfolioRoutes.js';
 import reelReviewRoutes from './routes/reelReviewRoutes.js';
@@ -352,6 +353,7 @@ app.use('/api/work-footage', workFootageRoutes); // footage from works: the arti
 app.use('/api/marketing/socials', marketingSocialsRoutes); // Socials module: overview, calendar, assets, accounts, performance, reports
 app.use('/api/ceo-books', ceoBooksRoutes); // the CEO dashboard (Zoho-style books view) and its setup
 app.use('/api/finance-head', financeHeadRoutes); // the Finance Head dashboard (cards, revenue vs expenses, sales, receivables, departments)
+app.use('/api/hr-head', hrHeadRoutes); // the HR Head dashboard (staff, today, requests, hiring, what needs action)
 app.use('/api/shoot-costs', shootCostRoutes); // marketing shoot costs waiting for the Finance Head, and the decision
 app.use('/api/creative', creativeRoutes); // the Creative Director dashboard (shoots, posts, gallery approvals, creative tasks — read-only)
 app.use('/api/reel-reviews', reelReviewRoutes); // the reel review panel: reels rated blind by people the Creative Director chooses
