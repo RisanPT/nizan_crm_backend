@@ -169,7 +169,7 @@ export const LEADERSHIP_READ_OK_MOUNTS = [
   '/api/client/auth', '/api/collections', '/api/company-reports', '/api/consultations', '/api/content', '/api/countries', '/api/coupons', '/api/creative', '/api/crm', '/api/crm-report', '/api/bride-record', '/api/calendar-marks', '/api/customers',
   '/api/dashboard', '/api/decision-policy', '/api/decisions', '/api/departments', '/api/designations', '/api/districts', '/api/employee-assets', '/api/employees',
   '/api/engagement', '/api/enquiry-counts', '/api/expense-categories', '/api/expenses', '/api/fleet',
-  '/api/fleet/availability', '/api/fleet/gps-km', '/api/food-allowances', '/api/fuel-expenses', '/api/fuel-prices', '/api/geo', '/api/geography', '/api/booking-intel',
+  '/api/fleet/availability', '/api/fleet/gps-km', '/api/food-allowances', '/api/schedule-food', '/api/fuel-expenses', '/api/fuel-prices', '/api/geo', '/api/geography', '/api/booking-intel',
   '/api/goals', '/api/grievances', '/api/help', '/api/hr', '/api/hr-analytics', '/api/inventory', '/api/it-tasks',
   '/api/leads', '/api/leave', '/api/leave-cover', '/api/lms', '/api/mail', '/api/community', '/api/manpower', '/api/marketing', '/api/marketing/campaign-hub', '/api/marketing/coordinations', '/api/marketing/eod', '/api/marketing/lead-report', '/api/marketing/portfolio', '/api/marketing/socials', '/api/marketing/strategies', '/api/marketing/weekly', '/api/marketing/reports', '/api/marketing/media', '/api/marketing/team', '/api/meta', '/api/monthly-objectives',
   '/api/notifications', '/api/offboarding', '/api/okrs', '/api/onboarding', '/api/packages', '/api/performance',

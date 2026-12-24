@@ -18,6 +18,7 @@ import notificationRoutes from './routes/notificationRoutes.js';
 import attendanceRoutes from './routes/attendanceRoutes.js';
 import bookingRoutes from './routes/bookingRoutes.js';
 import foodAllowanceRoutes from './routes/foodAllowanceRoutes.js';
+import scheduleFoodRoutes from './routes/scheduleFoodRoutes.js';
 import packageRoutes from './routes/packageRoutes.js';
 import regionRoutes from './routes/regionRoutes.js';
 import countryRoutes from './routes/countryRoutes.js';
@@ -320,6 +321,7 @@ app.use('/api/collections', collectionRoutes);
 app.use('/api/artist-payouts', artistPayoutRoutes);
 app.use('/api/expenses', expenseRoutes);
 app.use('/api/food-allowances', foodAllowanceRoutes);
+app.use('/api/schedule-food', scheduleFoodRoutes); // Artist Food: food by the CRM's schedule (Accounts)
 app.use('/api/reports', reportRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/projects', projectRoutes);
