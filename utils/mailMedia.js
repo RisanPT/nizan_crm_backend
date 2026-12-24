@@ -8,6 +8,8 @@ import { baseMime, MAIL_IMAGE_MIME } from '../middleware/mailUpload.js';
 // other CRM uploads.
 
 export const MAIL_FOLDER = 'team_n_crm/mail';
+// Files sent in Community groups (same storage rules, their own folder).
+export const COMMUNITY_FOLDER = 'team_n_crm/community';
 
 const streamUpload = (buffer, options) =>
   new Promise((resolve, reject) => {
@@ -22,13 +24,13 @@ const safeName = (name) =>
     .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
     .slice(0, 150);
 
-export const uploadMailFile = async (file) => {
+export const uploadMailFile = async (file, folder = MAIL_FOLDER) => {
   const mime = baseMime(file.mimetype);
   const isImage = MAIL_IMAGE_MIME.test(mime);
   const name = safeName(file.originalname);
   const result = await streamUpload(file.buffer, {
     resource_type: isImage ? 'image' : 'raw',
-    folder: MAIL_FOLDER,
+    folder,
     // raw files keep their extension so they download with the right type
     use_filename: true,
     unique_filename: true,
@@ -71,10 +73,10 @@ export const signedMailDownloadUrl = (url) => {
 /// True for links this module created (our Cloudinary account, mail folder).
 /// Send/draft refuse any other attachment URL, so a mail can't carry a link
 /// dressed up as an attachment.
-export const isOurMailAttachmentUrl = (url) => {
+export const isOurMailAttachmentUrl = (url, folder = MAIL_FOLDER) => {
   const cloud = String(process.env.CLOUDINARY_CLOUD_NAME || '').trim();
   const u = String(url || '');
   if (!/^https:\/\/res\.cloudinary\.com\//.test(u)) return false;
   if (cloud && !u.startsWith(`https://res.cloudinary.com/${cloud}/`)) return false;
-  return u.includes(`/${MAIL_FOLDER}/`);
+  return u.includes(`/${folder}/`);
 };

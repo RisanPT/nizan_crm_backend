@@ -70,12 +70,14 @@ import marketingWeeklyRoutes from './routes/marketingWeeklyRoutes.js';
 import marketingReportsRoutes from './routes/marketingReportsRoutes.js';
 import marketingMediaRoutes from './routes/marketingMediaRoutes.js';
 import { startMarketingReportScheduler } from './services/marketingReportScheduler.js';
+import { startHrMetricsScheduler } from './services/hrMetricSnapshots.js';
 import { seedMarketingMasterData } from './utils/seedMarketingMaster.js';
 import { startMarketingEodReminders } from './services/marketingEodReminders.js';
 import { startPortfolioReminders } from './services/portfolioReminders.js';
 import { startPortfolioAutomation } from './services/portfolioAutomation.js';
 import { startReelReviewSweep } from './services/reelReview.js';
 import { startReviewAutoSend } from './services/reviewAutoSend.js';
+import { startClientJourney } from './services/clientJourney.js';
 import trialRoutes from './routes/trialRoutes.js';
 import consultationRoutes from './routes/consultationRoutes.js';
 import stylistClientRoutes from './routes/stylistClientRoutes.js';
@@ -85,12 +87,15 @@ import departmentRoutes from './routes/departmentRoutes.js';
 import adminExpenseRoutes from './routes/adminExpenseRoutes.js';
 import expenseCategoryRoutes from './routes/expenseCategoryRoutes.js';
 import reviewRoutes from './routes/reviewRoutes.js';
+import workVisitRoutes from './routes/workVisitRoutes.js';
+import clientJourneyRoutes from './routes/clientJourneyRoutes.js';
 import talentPublicRoutes from './routes/talentPublicRoutes.js';
 import bookingFormRoutes from './routes/bookingFormRoutes.js';
 import clientAuthRoutes from './routes/clientAuthRoutes.js';
 import clientRoutes from './routes/clientRoutes.js';
 import chatRoutes from './routes/chatRoutes.js';
 import mailRoutes from './routes/mailRoutes.js';
+import communityRoutes from './routes/communityRoutes.js';
 import staffClientRoutes from './routes/staffClientRoutes.js';
 import crmRoutes from './routes/crmRoutes.js';
 import crmReportRoutes from './routes/crmReportRoutes.js';
@@ -413,11 +418,14 @@ app.use('/api/geo', geoRoutes);                    // Road distance from HQ (Ope
 app.use('/api/company-reports', companyReportRoutes); // Per-department report library
 app.use('/api/talent', talentPublicRoutes);                // Portfolio talent pages: a model's release, "see it first", a bride's finals (token links)
 app.use('/api/reviews', reviewRoutes);                // Post-service client review forms
+app.use('/api/work-visits', workVisitRoutes);         // Day-of work: Start Trip → client code → timer → instant review → code
+app.use('/api/client-journey', clientJourneyRoutes);   // Client journey: booking-details check page (public) + message status (staff)
 app.use('/api/booking-form', bookingFormRoutes);      // Bride's one-time booking confirmation form (public link + staff card)
 app.use('/api/client/auth', clientAuthRoutes);        // Client app: phone-OTP / magic-link login (public)
 app.use('/api/client', clientRoutes);                 // Client app: my-profile / my-bookings (protectClient)
 app.use('/api/chat', chatRoutes);                     // Concierge chat (client + staff)
 app.use('/api/mail', mailRoutes);                     // Internal staff-to-staff mail (Gmail-style, never leaves the CRM)
+app.use('/api/community', communityRoutes);           // Community: private team groups (members only)
 app.use('/api/app-clients', staffClientRoutes);       // Staff: view bridal app clients (brides)
 app.use('/api/meta', metaLeadRoutes);                  // Meta: Lead Ads (who gets leads, missed-lead check) + the ad spend sync (/ads); the webhook is above
 app.use('/api/allocation', allocationRoutes);          // smart booking allocation: suggestions, confirm, the Allocation Board, extras
@@ -465,7 +473,9 @@ const startServer = async () => {
     startPortfolioReminders(); // artists' portfolio: 10:00 IST reminders for work days whose photos and videos are not in Dropbox (off with PORTFOLIO_REMINDERS=off)
     startPortfolioAutomation(); // Portfolio Management on autopilot: shoots move, Dropbox pickups, daily reminders (off with PORTFOLIO_AUTOMATION=off)
     startMarketingReportScheduler(); // scheduled marketing reports (off with MARKETING_REPORT_SCHEDULER=off)
+    startHrMetricsScheduler(); // saved weekly/monthly HR metrics + two-period alerts: OFF unless HR_METRICS_SNAPSHOTS=on
     startReviewAutoSend(); // off unless REVIEW_AUTO_SEND_FROM is set
+    startClientJourney(); // T-30 verification + 48 h greeting; off unless CLIENT_JOURNEY_FROM is set
     startMetaLeadRetries(); // Meta Lead Ads: off unless META_APP_SECRET, META_ACCESS_TOKEN and META_WEBHOOK_VERIFY_TOKEN are set
     startMetaAdsSync(); // Meta ad spend sync: off unless META_APP_SECRET, META_ACCESS_TOKEN and META_AD_ACCOUNTS are set
     startMetaCapi(); // lead results back to Meta: off unless META_CAPI_DATASET_ID is set AND switched on in the app

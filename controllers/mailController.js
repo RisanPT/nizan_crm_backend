@@ -613,7 +613,12 @@ export const downloadAttachment = async (req, res) => {
   const msg = await MailMessage.findById(messageId).select('attachments').lean();
   const att = msg?.attachments?.[index];
   if (!att || !isOurMailAttachmentUrl(att.url)) return res.status(404).json({ message: 'File not found.' });
+  await streamStoredFile(req, res, att, 'Mail');
+};
 
+/// Sends one stored file ({ url, name }) to the browser. The caller has already
+/// checked that the person may open it. Also used by Community groups.
+export const streamStoredFile = async (req, res, att, area) => {
   let upstream;
   try {
     upstream = await fetch(att.url);
@@ -624,15 +629,15 @@ export const downloadAttachment = async (req, res) => {
       if (signed) {
         const retry = await fetch(signed);
         if (retry.ok) upstream = retry;
-        else console.warn(`[Mail] signed attachment download HTTP ${retry.status}: ${att.url}`);
+        else console.warn(`[${area}] signed attachment download HTTP ${retry.status}: ${att.url}`);
       }
     }
   } catch (err) {
-    console.warn('[Mail] attachment fetch failed:', err?.message || err);
+    console.warn(`[${area}] attachment fetch failed:`, err?.message || err);
     return res.status(502).json({ message: 'The file could not be loaded. Please try again.' });
   }
   if (!upstream.ok) {
-    console.warn(`[Mail] attachment fetch HTTP ${upstream.status}: ${att.url}`);
+    console.warn(`[${area}] attachment fetch HTTP ${upstream.status}: ${att.url}`);
     return res.status(502).json({ message: `The file could not be loaded (HTTP ${upstream.status}).` });
   }
   const buf = Buffer.from(await upstream.arrayBuffer());

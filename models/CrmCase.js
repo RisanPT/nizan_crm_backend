@@ -8,7 +8,7 @@ import mongoose from 'mongoose';
 export const CASE_KINDS = ['complaint', 'follow_up', 're_engagement', 'trial_follow_up'];
 export const CASE_STATUSES = ['open', 'in_progress', 'resolved', 'closed'];
 export const CASE_OUTCOMES = ['', 'resolved', 'compensated', 'unresolved', 'won', 'not_interested', 'referral'];
-export const CASE_ORIGINS = ['manual', 'review_auto', 'trial_auto', 're_engagement_list'];
+export const CASE_ORIGINS = ['manual', 'review_auto', 'trial_auto', 're_engagement_list', 'client_journey'];
 export const ACTIVITY_TYPES = ['call', 'whatsapp', 'note', 'status', 'assign'];
 
 const activitySchema = new mongoose.Schema(

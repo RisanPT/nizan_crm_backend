@@ -43,7 +43,7 @@ const uploadAudio = async (file, clientDurationMs) => {
   const url = cloudinary.url(result.public_id, { resource_type: 'video', format: 'mp3', secure: true });
   const fromCloudinary = Math.round(Number(result.duration || 0) * 1000);
   const durationMs = Math.min(MAX_VOICE_MS, Math.max(0, fromCloudinary || clientDurationMs || 0));
-  return { url, type: 'audio', durationMs };
+  return { url, type: 'audio', durationMs, publicId: result.public_id };
 };
 
 /// Uploads every file on the request (in order). At most one voice note per

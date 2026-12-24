@@ -37,6 +37,8 @@ const WRITE_ALLOW = [
   { methods: ['PUT'], re: /^\/api\/ceo-books\/settings$/ },
   // their own internal mail (send, drafts, attachments, read / star / trash) — it only ever touches their own mailbox
   { methods: ['POST', 'PUT', 'PATCH', 'DELETE'], re: /^\/api\/mail\/(send|attachments|settings|drafts(\/[^/]+)?|templates(\/[^/]+)?|threads\/[^/]+)$/ },
+  // the Community groups they are in: write, edit and delete their messages, read marks, mute, leave (not making or running groups)
+  { methods: ['POST', 'PUT', 'PATCH', 'DELETE'], re: /^\/api\/community\/groups\/[^/]+\/(messages(\/[^/]+)?|attachments|read|mute|leave)$/ },
 ];
 
 // Pay, bank details, people's documents and the keys to the system: not even readable. (The user LIST stays readable — the
@@ -167,10 +169,10 @@ export const LEADERSHIP_READ_OK_MOUNTS = [
   '/api/engagement', '/api/enquiry-counts', '/api/expense-categories', '/api/expenses', '/api/fleet',
   '/api/fleet/availability', '/api/fleet/gps-km', '/api/food-allowances', '/api/fuel-expenses', '/api/fuel-prices', '/api/geo', '/api/geography', '/api/booking-intel',
   '/api/goals', '/api/grievances', '/api/help', '/api/hr', '/api/hr-analytics', '/api/inventory', '/api/it-tasks',
-  '/api/leads', '/api/leave', '/api/leave-cover', '/api/lms', '/api/mail', '/api/manpower', '/api/marketing', '/api/marketing/campaign-hub', '/api/marketing/coordinations', '/api/marketing/eod', '/api/marketing/lead-report', '/api/marketing/portfolio', '/api/marketing/socials', '/api/marketing/strategies', '/api/marketing/weekly', '/api/marketing/reports', '/api/marketing/media', '/api/marketing/team', '/api/meta', '/api/monthly-objectives',
+  '/api/leads', '/api/leave', '/api/leave-cover', '/api/lms', '/api/mail', '/api/community', '/api/manpower', '/api/marketing', '/api/marketing/campaign-hub', '/api/marketing/coordinations', '/api/marketing/eod', '/api/marketing/lead-report', '/api/marketing/portfolio', '/api/marketing/socials', '/api/marketing/strategies', '/api/marketing/weekly', '/api/marketing/reports', '/api/marketing/media', '/api/marketing/team', '/api/meta', '/api/monthly-objectives',
   '/api/notifications', '/api/offboarding', '/api/okrs', '/api/onboarding', '/api/packages', '/api/performance',
   '/api/pincodes', '/api/project-docs', '/api/projects', '/api/recruitment', '/api/reel-reviews', '/api/regions', '/api/regularizations',
-  '/api/reimbursements', '/api/reports', '/api/reviews', '/api/sales-reports', '/api/sales-returns', '/api/sales-targets',
+  '/api/reimbursements', '/api/reports', '/api/reviews', '/api/work-visits', '/api/client-journey', '/api/sales-reports', '/api/sales-returns', '/api/sales-targets',
   '/api/shifts', '/api/shoot-costs', '/api/slots', '/api/states', '/api/strategic-vision', '/api/stylist-clients', '/api/subscriptions',
   '/api/talent', // the public talent pages (a release to sign, "see it first", a bride's finals) — token links, no login
   '/api/tax-filings', '/api/tickets', '/api/time-blocks', '/api/timebox', '/api/timesheets', '/api/travel',

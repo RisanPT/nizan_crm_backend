@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 export const OFFBOARDING_STATUSES = ['in_progress', 'completed'];
-export const OFFBOARDING_REASONS = ['resignation', 'termination', 'retirement', 'end_of_contract', 'other'];
+export const OFFBOARDING_REASONS = ['resignation', 'termination', 'retirement', 'end_of_contract', 'absconding', 'other'];
 
 export const DEFAULT_CLEARANCE_ITEMS = [
   'Return assets / kit',

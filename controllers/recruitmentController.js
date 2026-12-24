@@ -2,9 +2,12 @@ import asyncHandler from 'express-async-handler';
 import JobPost from '../models/JobPost.js';
 import Candidate from '../models/Candidate.js';
 import Offer from '../models/Offer.js';
+import OfferLetterTemplate from '../models/OfferLetterTemplate.js';
+import { cleanLetterSections } from '../utils/offerLetterSections.js';
 import Employee from '../models/Employee.js';
 import Onboarding from '../models/Onboarding.js';
 import { onboardingSeed } from '../utils/onboardingTemplates.js';
+import { applyWalkIn } from '../utils/hrStamps.js';
 import { applyRoundDecision, cleanRounds, roundsOf, DEFAULT_INTERVIEW_ROUNDS } from '../utils/interviewRounds.js';
 
 // Interview rounds from the app → cleaned list, or a 400 (2026-12-03).
@@ -558,6 +561,18 @@ const updateCandidate = asyncHandler(async (req, res) => {
 // candidate's job post (the last round → Offer), hold keeps them, reject ends it.
 // Works for one or many; candidates not in Interview or outside a department
 // head's scope are skipped and counted.
+// @route POST /api/recruitment/candidates/:id/walk-in   body { action: schedule|attended|no_show|clear, date? }
+const setWalkIn = asyncHandler(async (req, res) => {
+  guard(req, res);
+  const cand = await Candidate.findById(req.params.id);
+  if (!cand) { res.status(404); throw new Error('Candidate not found'); }
+  await assertJobPostInScope(req, res, cand.jobPostId);
+  const r = applyWalkIn(cand, String(req.body?.action || ''), { date: req.body?.date });
+  if (!r.ok) { res.status(400); throw new Error(r.error); }
+  await cand.save();
+  res.json(cand);
+});
+
 const roundDecision = asyncHandler(async (req, res) => {
   guard(req, res);
   const raw = Array.isArray(req.body?.ids) ? req.body.ids : [];
@@ -708,7 +723,8 @@ const getOffers = asyncHandler(async (req, res) => {
   if (req.query.candidateId) filter.candidateId = req.query.candidateId;
   if (req.query.status && req.query.status !== 'all') filter.status = req.query.status;
   Object.assign(filter, await deptNameFilter(req, HR_KEYS)); // dept heads: own department only
-  const rows = await Offer.find(filter).sort({ createdAt: -1 }).limit(300).lean();
+  // The letter layout is loaded per offer (getOfferLetter), not with the list.
+  const rows = await Offer.find(filter).select('-letterSections').sort({ createdAt: -1 }).limit(300).lean();
   res.json(rows);
 });
 
@@ -733,6 +749,8 @@ const createOffer = asyncHandler(async (req, res) => {
   // A department head may only raise offers for their own department.
   await assertDeptInScope(req, res, department);
 
+  const letterTemplate = await OfferLetterTemplate.findOne({ key: 'offer' }).lean();
+
   const offer = await Offer.create({
     candidateId: cand._id,
     candidateName: cand.name,
@@ -749,6 +767,7 @@ const createOffer = asyncHandler(async (req, res) => {
     probationMonths: cleanProbationMonths(req.body.probationMonths),
     salaryAfterProbation: Math.max(Number(req.body.salaryAfterProbation) || 0, 0),
     responsibilities: cleanResponsibilities(req.body.responsibilities),
+    letterSections: letterTemplate?.sections || [],
     joiningDate: req.body.joiningDate ? new Date(req.body.joiningDate) : null,
     status: req.body.status || 'draft',
     letterUrl: String(req.body.letterUrl || '').trim(),
@@ -792,6 +811,69 @@ const updateOffer = asyncHandler(async (req, res) => {
   if (b.notes !== undefined) offer.notes = String(b.notes).trim();
   await offer.save();
   res.json(offer);
+});
+
+// ── Offer letter layout (2026-12-23) ─────────────────────────────────────────
+const letterSectionsFromBody = (req, res) => {
+  try {
+    return cleanLetterSections(req.body?.sections);
+  } catch (e) {
+    res.status(400);
+    throw e;
+  }
+};
+
+const templateJson = (t) => ({
+  sections: t?.sections || [],
+  updatedAt: t?.updatedAt || null,
+  updatedByName: t?.updatedByName || '',
+});
+
+// @route GET /api/recruitment/offer-letter-template
+// Empty sections = the app's standard layout.
+const getOfferLetterTemplate = asyncHandler(async (req, res) => {
+  guard(req, res);
+  res.json(templateJson(await OfferLetterTemplate.findOne({ key: 'offer' }).lean()));
+});
+
+// @route PUT /api/recruitment/offer-letter-template
+// Used by offers created from now on; existing offers keep their own copy.
+const saveOfferLetterTemplate = asyncHandler(async (req, res) => {
+  guard(req, res);
+  await assertHrWide(req, res);
+  const sections = letterSectionsFromBody(req, res);
+  const t = await OfferLetterTemplate.findOneAndUpdate(
+    { key: 'offer' },
+    { $set: { sections, updatedBy: req.user?._id || null, updatedByName: req.user?.name || '' } },
+    { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
+  ).lean();
+  res.json(templateJson(t));
+});
+
+// @route GET /api/recruitment/offers/:id/letter
+const getOfferLetter = asyncHandler(async (req, res) => {
+  guard(req, res);
+  const offer = await Offer.findById(req.params.id).select('department letterSections letterCustomized').lean();
+  if (!offer) { res.status(404); throw new Error('Offer not found'); }
+  await assertDeptInScope(req, res, offer.department);
+  res.json({ sections: offer.letterSections || [], customized: offer.letterCustomized === true });
+});
+
+// @route PUT /api/recruitment/offers/:id/letter
+// Changes this candidate's letter only; the template is untouched.
+const saveOfferLetter = asyncHandler(async (req, res) => {
+  guard(req, res);
+  const offer = await Offer.findById(req.params.id);
+  if (!offer) { res.status(404); throw new Error('Offer not found'); }
+  await assertDeptInScope(req, res, offer.department);
+  if (['accepted', 'declined'].includes(offer.status)) {
+    res.status(409);
+    throw new Error('A decided offer can no longer be edited');
+  }
+  offer.letterSections = letterSectionsFromBody(req, res);
+  offer.letterCustomized = true;
+  await offer.save();
+  res.json({ sections: offer.letterSections, customized: true });
 });
 
 // @route POST /api/recruitment/offers/:id/accept
@@ -853,6 +935,20 @@ const declineOffer = asyncHandler(async (req, res) => {
     cand.stage = 'rejected';
     await cand.save();
   }
+  res.json(offer);
+});
+
+// @route POST /api/recruitment/offers/:id/no-show   body { undo?: true }
+// An accepted offer whose candidate never turned up. Only stamps the offer (for the offer drop-off metric);
+// it does not touch the employee record.
+const markOfferNoShow = asyncHandler(async (req, res) => {
+  guard(req, res);
+  const offer = await Offer.findById(req.params.id);
+  if (!offer) { res.status(404); throw new Error('Offer not found'); }
+  await assertDeptInScope(req, res, offer.department);
+  if (offer.status !== 'accepted') { res.status(409); throw new Error('Only an accepted offer can be marked as not joined'); }
+  offer.noShowAt = req.body?.undo ? null : (offer.noShowAt || new Date());
+  await offer.save();
   res.json(offer);
 });
 
@@ -1079,6 +1175,7 @@ const updateHiringPlan = asyncHandler(async (req, res) => {
   // skip HR's decision). Editing a decided plan sends it back to draft.
   if (['approved', 'rejected'].includes(plan.status) && !(await isHrWide(req, HR_KEYS))) {
     plan.status = 'draft';
+    plan.decidedAt = undefined;
     plan.approvedAt = undefined;
     plan.approvedBy = undefined;
   }
@@ -1106,6 +1203,7 @@ const raiseHiringPlan = asyncHandler(async (req, res) => {
   if (!plan) { res.status(404); throw new Error('Hiring plan not found'); }
   await assertDeptInScope(req, res, plan.department);
   plan.status = 'raised';
+  plan.decidedAt = undefined;
   plan.raisedAt = new Date();
   await plan.save();
   if (plan.leadership?.state === 'awaiting') await supersedeFor('hiring_plan', plan, { user: req.user, reason: 'The plan was raised again, so HR vets it again', force: true });
@@ -1154,6 +1252,7 @@ const approveHiringPlan = asyncHandler(async (req, res) => {
   }
   plan.status = 'approved';
   plan.approvedAt = new Date();
+  plan.decidedAt = plan.approvedAt;
   plan.approvedBy = req.user?._id || null;
   await plan.save();
   res.json(plan);
@@ -1166,6 +1265,7 @@ const rejectHiringPlan = asyncHandler(async (req, res) => {
   await assertHrDecides(req, res);
   if (plan.status !== 'raised') { res.status(409); throw new Error('Only a raised plan can be rejected'); }
   plan.status = 'rejected';
+  plan.decidedAt = new Date();
   plan.rejectionReason = String(req.body.reason || 'Rejected during review').trim();
   await plan.save();
   if (plan.leadership?.state === 'awaiting') await withdrawFor('hiring_plan', plan._id, { user: req.user, reason: 'HR rejected the plan' });
@@ -1443,9 +1543,15 @@ export {
   getOffers,
   createOffer,
   updateOffer,
+  getOfferLetterTemplate,
+  saveOfferLetterTemplate,
+  getOfferLetter,
+  saveOfferLetter,
   deleteOffer,
   acceptOffer,
   declineOffer,
+  markOfferNoShow,
+  setWalkIn,
   getJobRoles,
   createJobRole,
   updateJobRole,
