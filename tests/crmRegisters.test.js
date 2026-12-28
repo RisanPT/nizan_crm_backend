@@ -6,6 +6,7 @@ import {
   cleanCells,
   dupKeyOf,
   mergeRows,
+  rowDay,
   outsourceRows,
   photoRows,
   reviewRows,
@@ -242,6 +243,57 @@ test('every count is split: from the ERP and added by hand; a hand row the ERP a
   assert.equal(f.byHand.total, 4, 'the duplicate is not one of the rows added by hand that count');
   assert.deepEqual(f.byHand.people, ['Anu', 'Sneha']);
   assert.deepEqual(f.byHand.registers.map((r) => [r.key, r.count]), [['support', 2], ['reviews', 1], ['verification', 1]]);
+});
+
+test("a Nizan work added by hand (never in this ERP): one row is one count, completed or booked; Team N's works come from Bookings", () => {
+  const add = (cells) => cleanCells('bookings', cells);
+  const done = add({ bride: 'No name 1 · week of 23 Nov 2026', owner: 'nizan', workDate: '2026-11-25', workStatus: 'anything' });
+  assert.deepEqual(done.cells, { workDate: '2026-11-25', bride: 'No name 1 · week of 23 Nov 2026', owner: 'Nizan', bookedOn: '', startMsgOn: '', workStatus: 'Completed' });
+  const booked = add({ bride: 'No name 2 · week of 23 Nov 2026', owner: 'Nizan', bookedOn: '2026-11-26' });
+  assert.equal(booked.cells.workStatus, 'Booked');
+  assert.match(add({ bride: 'X', owner: 'Team N', workDate: '2026-11-25' }).error, /Only a Nizan work/);
+  assert.match(add({ bride: 'X' }).error, /Bookings come from the ERP/);
+  assert.match(add({ owner: 'Nizan', workDate: '2026-11-25' }).error, /Bride is needed/);
+  assert.match(add({ bride: 'X', owner: 'Nizan' }).error, /the day it was booked/);
+  assert.match(add({ bride: 'X', owner: 'Nizan', workDate: '2026-11-25', bookedOn: '2026-11-24' }).error, /One row is one count/);
+  assert.match(add({ bride: 'X', owner: 'Nizan', workDate: '2026-11-25', startMsgOn: '2026-11-24' }).error, /One row is one count/);
+  // changing one: the same rules, on the whole row
+  assert.match(cleanCells('bookings', { owner: 'Team N' }, { existing: done.cells }).error, /Only a Nizan work/);
+  assert.equal(cleanCells('bookings', { workDate: '2026-11-24' }, { existing: done.cells }).cells.workDate, '2026-11-24');
+  // the day it belongs to
+  assert.equal(rowDay('bookings', done.cells), '2026-11-25');
+  assert.equal(rowDay('bookings', booked.cells), '2026-11-26');
+  // counted: each in its own box, beside the ERP's
+  const week = resolvePeriod({ period: 'week', week: '2026-11-23' }, TODAY);
+  const auto = [{ refId: 'b1', cells: { workDate: '2026-11-24', bride: 'Meera', owner: 'Nizan', bookedOn: '2026-11-02', startMsgOn: '', workStatus: 'Completed' } }];
+  const typed = [done.cells, booked.cells].map((cells, i) => ({ _id: `h${i}`, cells, createdByName: 'Asha', reason: 'Nizan work, not in this ERP' }));
+  const f = reportFigures({ rows: { bookings: mergeRows('bookings', auto, [], typed) }, period: week, today: TODAY });
+  assert.deepEqual(f.works.completed, { nizan: 2, team: 0, total: 2 });
+  assert.deepEqual(f.works.booked, { nizan: 1, team: 0, total: 1 });
+  assert.deepEqual(f.works.startingMessages, { nizan: 0, team: 0, total: 0 });
+  assert.deepEqual([f.sources.completedNizan, f.sources.bookedNizan, f.sources.completedTotal], [{ erp: 1, hand: 1 }, { erp: 0, hand: 1 }, { erp: 1, hand: 1 }]);
+  assert.deepEqual(f.byHand.registers.map((r) => [r.key, r.count, r.people]), [['bookings', 2, ['Asha']]]);
+});
+
+test('starting messages typed as a number: one row is one message, Nizan or Team N, and it counts nowhere else', () => {
+  const add = (cells) => cleanCells('bookings', cells);
+  const nizan = add({ bride: 'No name 1 · week of 23 Nov 2026', owner: 'Nizan', startMsgOn: '2026-11-25' });
+  assert.deepEqual(nizan.cells, { workDate: '', bookedOn: '', startMsgOn: '2026-11-25', bride: 'No name 1 · week of 23 Nov 2026', owner: 'Nizan', workStatus: 'Message sent' });
+  const team = add({ bride: 'No name 2 · week of 23 Nov 2026', owner: 'team n', startMsgOn: '2026-11-26' });
+  assert.equal(team.cells.owner, 'Team N');
+  assert.match(add({ bride: 'X', startMsgOn: '2026-11-25' }).error, /Nizan or Team N/);
+  assert.match(add({ owner: 'Team N', startMsgOn: '2026-11-25' }).error, /Bride is needed/);
+  // a Team N work cannot come in beside a message
+  assert.match(add({ bride: 'X', owner: 'Team N', startMsgOn: '2026-11-25', workDate: '2026-11-25' }).error, /Bookings come from the ERP/);
+  assert.match(cleanCells('bookings', { bookedOn: '2026-11-25' }, { existing: team.cells }).error, /Bookings come from the ERP/);
+  assert.equal(rowDay('bookings', team.cells), '2026-11-26');
+  const week = resolvePeriod({ period: 'week', week: '2026-11-23' }, TODAY);
+  const auto = [{ refId: 'b1', cells: { workDate: '2026-12-24', bride: 'Meera', owner: 'Team N', bookedOn: '2026-11-02', startMsgOn: '2026-11-24', workStatus: 'Booked' } }];
+  const typed = [nizan.cells, team.cells].map((cells, i) => ({ _id: `h${i}`, cells, createdByName: 'Asha', reason: 'Starting messages, typed as a number' }));
+  const f = reportFigures({ rows: { bookings: mergeRows('bookings', auto, [], typed) }, period: week, today: TODAY });
+  assert.deepEqual(f.works.startingMessages, { nizan: 1, team: 2, total: 3 });
+  assert.deepEqual([f.works.completed.total, f.works.booked.total], [0, 0]);
+  assert.deepEqual([f.sources.sentNizan, f.sources.sentTeam, f.sources.sentTotal], [{ erp: 0, hand: 1 }, { erp: 1, hand: 1 }, { erp: 1, hand: 2 }]);
 });
 
 test('mergeRows: a hand row the ERP also has (same person, same day) is marked; a hand support row takes the ERP\'s client key', () => {

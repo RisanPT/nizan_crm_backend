@@ -8,8 +8,8 @@ import { BRIDE_TEAM_FIELDS, loadBrideTeams } from './brideRecord.js';
 import { teamLine } from '../utils/brideTeam.js';
 import { dayTeamOf, workDaysOf } from '../utils/galleryWorks.js';
 import { artistDays, istTime } from '../utils/myWorks.js';
-import { addDays, istEnd, istStart } from '../utils/istDate.js';
-import { cleanFoodRules, foodForJobs, foodPlan, mealRate, summarise, workRows, SCHEDULE_MEALS } from '../utils/scheduleFood.js';
+import { addDays, istEnd, istStart, todayIst } from '../utils/istDate.js';
+import { cleanFoodRules, foodForJobs, foodPlan, forecastFood, mealRate, summarise, workRows, SCHEDULE_MEALS } from '../utils/scheduleFood.js';
 
 /** Bookings that are not works at all (as the calendar: cancelled, lost, or still a request). Postponed works stay — not paid. */
 const NOT_WORK = new Set(['cancelled', 'canceled', 'rejected', 'lost', 'draft', 'pending']);
@@ -163,8 +163,11 @@ const requestJson = (q) => ({
 });
 export { requestJson };
 
-/** Everything the Artist Food screen shows for [from]..[to]. */
-export const scheduleFood = async (from, to) => {
+/**
+ * Everything the Forecast screen (was "Artist Food") shows for [from]..[to]. The food of works with no team yet is in its own fields
+ * (works[].forecast, days[].forecast, totals.forecast, planForecast), never in what a person is due — an older app simply ignores it.
+ */
+export const scheduleFood = async (from, to, { today = todayIst() } = {}) => {
   const [bookings, rules, allowances, requests] = await Promise.all([
     loadWorks(from, to),
     loadFoodRules(),
@@ -176,22 +179,30 @@ export const scheduleFood = async (from, to) => {
   const { jobs: priced, missingRates } = foodForJobs(jobs, { rules, allowances });
   const reqs = requests.map(requestJson);
   const sum = summarise(priced, reqs.filter((q) => q.status === 'approved'));
+  const forecast = forecastFood(workRows(works, priced), { rules, allowances, today });
   // every day of the range, a quiet one as a row of zeros (the Excel's By Date)
   const byDay = new Map(sum.days.map((d) => [d.day, d]));
-  const days = daysBetween(from, to).map((day) => byDay.get(day) ?? { day, heads: { breakfast: 0, lunch: 0, snacks: 0, dinner: 0 }, food: 0, requests: 0, total: 0 });
+  const noHeads = { breakfast: 0, lunch: 0, snacks: 0, dinner: 0 };
+  const days = daysBetween(from, to).map((day) => ({
+    ...(byDay.get(day) ?? { day, heads: noHeads, food: 0, requests: 0, total: 0 }),
+    forecast: forecast.days.get(day) ?? { heads: noHeads, food: 0 },
+  }));
+  const unpriced = new Map([...missingRates, ...forecast.missingRates].map((r) => [`${r.day}|${SCHEDULE_MEALS.indexOf(r.meal)}`, r]));
   const rates = Object.fromEntries(SCHEDULE_MEALS.map((m) => [m, mealRate(allowances, m, to)]));
   return {
     from,
     to,
     rules,
     rates,
-    missingRates,
-    works: workRows(works, priced),
+    missingRates: [...unpriced.keys()].sort().map((k) => unpriced.get(k)),
+    today,
+    works: forecast.works,
     jobs: priced,
     plan: foodPlan(priced, rules),
+    planForecast: forecast.plan,
     people: sum.people,
     days,
-    totals: { ...sum.totals, requestsWaiting: reqs.filter((q) => q.status === 'pending').length },
+    totals: { ...sum.totals, requestsWaiting: reqs.filter((q) => q.status === 'pending').length, forecast: forecast.totals },
     requests: reqs,
   };
 };

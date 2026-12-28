@@ -138,7 +138,8 @@ export const addRow = route(async (req, res) => {
   mustWrite(req);
   const key = req.params.key;
   const r = register(key);
-  if (r.typed !== true) fail(400, key === 'bookings' ? 'Bookings come from the ERP — add the booking in Bookings.' : 'Leave comes from HR — apply for it in Leave.');
+  // (bookings takes Nizan's own works and starting messages typed as a number — utils/crmRegisters.js handBooking)
+  if (r.typed !== true && key !== 'bookings') fail(400, 'Leave comes from HR — apply for it in Leave.');
   const input = { ...(req.body?.cells ?? {}) };
   if (key === 'staff') input.decision = isManagement(req.crmViewer) ? input.decision || 'Pending' : 'Pending';
   const out = cleanCells(key, input, { management: isManagement(req.crmViewer) || key === 'staff' });

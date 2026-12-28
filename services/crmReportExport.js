@@ -185,10 +185,10 @@ export const drawCrmReport = (doc, { figures: f, period, meta }) => {
   doc.save().rect(x2 + 14, top + 31, 7, 7).fill(NIZAN).rect(x2 + 58, top + 31, 7, 7).fill(TEAM).restore();
   label(doc, 'Nizan', x2 + 24, top + 30, 30, { size: 7.5 });
   label(doc, 'Team', x2 + 68, top + 30, 30, { size: 7.5 });
-  [['Works completed', f.works.completed], ['Works booked', f.works.booked], ['Starting messages sent', f.works.startingMessages]].forEach(([t, s], i) => {
+  [['Works completed', f.works.completed, 'completedTotal'], ['Works booked', f.works.booked, 'bookedTotal'], ['Starting messages sent', f.works.startingMessages, 'sentTotal']].forEach(([t, s, k], i) => {
     const y = top + 50 + i * 47;
     label(doc, t, x2 + 14, y, colW / 2, { bold: true, size: 8 });
-    label(doc, `Total ${s.total}`, x2 + colW / 2, y, colW / 2 - 14, { bold: true, size: 8, align: 'right' });
+    label(doc, `Total ${s.total}${byHand(k)}`, x2 + colW / 2, y, colW / 2 - 14, { bold: true, size: 8, align: 'right' });
     split(doc, x2 + 14, y + 12, colW - 28, 14, s.nizan, s.team);
     label(doc, `Nizan ${s.nizan}`, x2 + 14, y + 30, colW / 2, { size: 7, color: MUTED });
     label(doc, `Team ${s.team}`, x2 + colW / 2, y + 30, colW / 2 - 14, { size: 7, color: MUTED, align: 'right' });

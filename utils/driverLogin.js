@@ -1,4 +1,5 @@
-// Temporary logins for drivers (outsourced drivers, a vendor's driver for a season…).
+// Temporary logins for drivers (outsourced drivers, a vendor's driver for a season…) — and, since 2026-12-28, for artists
+// (utils/temporaryArtist.js), who sign in the same way: the same reserved address, end day and limit.
 //
 // A login can carry an end date (User.accessExpiresAt): up to the end of that IST day it
 // works as usual, after it sign-in and every request are refused. No end date = permanent,
@@ -55,6 +56,9 @@ export const loginExpired = (user, now = new Date()) =>
 
 /// The message a driver sees when it has.
 export const EXPIRED_MESSAGE = 'This temporary login has ended. Ask the fleet manager to renew it.';
+/// …and the one a temporary artist sees (utils/temporaryArtist.js; the office gives hers).
+export const expiredMessageFor = (user) =>
+  String(user?.role ?? '').trim().toLowerCase() === 'artist' ? 'This temporary login has ended. Ask the office to renew it.' : EXPIRED_MESSAGE;
 
 /**
  * May "grant a driver login" use this existing account? Only a driver account that is not

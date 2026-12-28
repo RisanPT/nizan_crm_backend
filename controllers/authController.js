@@ -10,7 +10,7 @@ import { syncUserToEmployee } from '../utils/syncUserEmployee.js';
 import { invalidateSalesRules } from '../utils/salesRules.js';
 import { transporter, sendMail } from '../utils/mailer.js';
 import {
-  loginEmailFor, loginIdOf, expiryFromDay, loginExpired, canReuseDriverAccount, phoneDigits, EXPIRED_MESSAGE,
+  loginEmailFor, loginIdOf, expiryFromDay, loginExpired, canReuseDriverAccount, phoneDigits, expiredMessageFor,
 } from '../utils/driverLogin.js';
 import { canManageUsers, authorizeUserChange, mayGiveRole, mayMarkDepartmentHead, mayMarkCreativeDirector, roleGrantRefusal, isAdminOnlyRole } from '../utils/userAccess.js';
 import { canManageEmployee } from '../utils/hrDeptScope.js';
@@ -68,6 +68,8 @@ const toAuthResponse = async (user) => ({
     marketingManager: await marketingManagerFlag(user),
     // on the reel review panel, or with reviews of theirs: the app shows "Reels to review" (services/reelReview.js)
     reelReviewer: await isReelReviewer(user),
+    // a temporary login's end (null = permanent): the app shows a temporary artist only her own works (utils/temporaryArtist.js)
+    accessExpiresAt: user.accessExpiresAt ?? null,
     countInSalesTotals: user.countInSalesTotals !== false,
     managedBy: user.managedBy?.toString() ?? null,
     employeeId: user.employeeId?.toString() ?? null,
@@ -101,7 +103,7 @@ export const login = async (req, res) => {
   }
   // Only said once the password was right, so it doesn't reveal which logins exist.
   if (loginExpired(user)) {
-    return res.status(401).json({ message: EXPIRED_MESSAGE, code: 'LOGIN_EXPIRED' });
+    return res.status(401).json({ message: expiredMessageFor(user), code: 'LOGIN_EXPIRED' });
   }
 
   await ensureDefaultRoles();
@@ -124,6 +126,7 @@ export const getMe = async (req, res) => {
       creativeDirector: req.user.creativeDirector ?? false,
       marketingManager: await marketingManagerFlag(req.user),
       reelReviewer: await isReelReviewer(req.user),
+      accessExpiresAt: req.user.accessExpiresAt ?? null,
       managedBy: req.user.managedBy?.toString() ?? null,
       employeeId: req.user.employeeId?.toString() ?? null,
       departmentId: req.user.departmentId?.toString() ?? null,

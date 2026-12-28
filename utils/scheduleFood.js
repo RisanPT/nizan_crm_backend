@@ -20,6 +20,10 @@
 // with no rate set is earned but paid ₹0 and listed in `missingRates`, so Finance sees what to set.
 // Anything outside these rules is a REQUEST (models/FoodRequest.js); only approved requests are added.
 //
+// THE FORECAST (2026-12-28, the user: "when not assigned works need show the forecast with minimum 2 persons"): a work from today on
+// that nobody is assigned to yet is counted with the food of FORECAST_PEOPLE people, by these same rules and rates (forecastFood). It
+// is always kept apart from the food people are due: it is in no one's total, and it is gone as soon as the team is assigned.
+//
 // Pure — tests/scheduleFood.test.js reproduces the user's Excel to the rupee.
 
 import { ruleFor } from './foodAllowance.js';
@@ -280,4 +284,62 @@ export const workRows = (works, jobs) => {
       return { ...w, people: s.people, staffing, foodCost: s.foodCost };
     })
     .sort((a, b) => a.day.localeCompare(b.day) || (minutesOf(a.start) ?? 9999) - (minutesOf(b.start) ?? 9999) || String(a.bookingNumber ?? '').localeCompare(String(b.bookingNumber ?? '')));
+};
+
+/** How many people a work with no team yet is counted with (the user, 2026-12-28). */
+export const FORECAST_PEOPLE = 2;
+
+const FORECAST_NOTE = { ok: '', postponed: 'Postponed: no food', time_missing: 'Time missing: food not known', wrong_time: 'Wrong time: food not known' };
+
+/**
+ * The food of the works nobody is assigned to yet, from [today] on. [rows] = workRows(); a work with only the bride's trial artist has
+ * no team either. A day already over keeps no forecast: nobody will be paid for it unless the CRM puts the team on the work.
+ * → { works: the same rows, each with forecast: null | { people, note, noteText, back, meals: {…₹}, heads: {…}, total },
+ *     plan:  foodPlan() rows with forecast: true and nobody's name,
+ *     days:  Map day → { heads: {…}, food },
+ *     totals: { works, noTime, people, breakfast, lunch, snacks, dinner, heads: {…}, total },
+ *     missingRates }
+ */
+export const forecastFood = (rows, { rules = DEFAULT_FOOD_RULES, allowances = [], today, people = FORECAST_PEOPLE } = {}) => {
+  const none = () => ({ breakfast: 0, lunch: 0, snacks: 0, dinner: 0 });
+  const isOpen = (w) => w.staffing !== 'assigned' && String(w.day) >= String(today);
+  const crew = (rows ?? []).filter(isOpen).flatMap((w) =>
+    Array.from({ length: people }, (_, i) => ({ ...w, personKey: `forecast:${w.bookingId}:${i + 1}`, person: `Person ${i + 1}`, trialOnly: false })),
+  );
+  const { jobs, missingRates } = foodForJobs(crew, { rules, allowances });
+
+  const byWork = new Map();
+  const days = new Map();
+  const totals = { works: 0, noTime: 0, people: 0, ...none(), heads: none(), total: 0 };
+  for (const j of jobs) {
+    const key = `${j.bookingId}|${j.day}`;
+    const f = byWork.get(key) ?? { people: 0, note: j.note, noteText: FORECAST_NOTE[j.note] ?? '', back: j.back, meals: none(), heads: none(), total: 0 };
+    if (j.note === 'ok') f.people += 1;
+    const d = days.get(j.day) ?? { heads: none(), food: 0 };
+    for (const m of SCHEDULE_MEALS) {
+      f.meals[m] += j.meals[m];
+      totals[m] += j.meals[m];
+      if (!j.earned[m]) continue;
+      f.heads[m] += 1;
+      d.heads[m] += 1;
+      totals.heads[m] += 1;
+    }
+    f.total += j.total;
+    d.food += j.total;
+    totals.total += j.total;
+    byWork.set(key, f);
+    days.set(j.day, d);
+  }
+  for (const f of byWork.values()) {
+    if (f.note === 'ok') totals.works += 1;
+    if (f.note === 'time_missing' || f.note === 'wrong_time') totals.noTime += 1;
+    totals.people += f.people;
+  }
+  return {
+    works: (rows ?? []).map((w) => ({ ...w, forecast: (isOpen(w) && byWork.get(`${w.bookingId}|${w.day}`)) || null })),
+    plan: foodPlan(jobs, rules).map((r) => ({ ...r, people: [], forecast: true })),
+    days,
+    totals,
+    missingRates,
+  };
 };

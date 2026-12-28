@@ -2,7 +2,8 @@
 //   node --test tests/workVisitReport.test.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildWorkTimeReport, reportRow, LONG_WORK_MS } from '../utils/workVisitReport.js';
+import WorkVisit from '../models/WorkVisit.js';
+import { REPORT_HIDDEN_FIELDS, buildWorkTimeReport, reportRow, LONG_WORK_MS } from '../utils/workVisitReport.js';
 
 const A = 'a1';
 const B = 'b2';
@@ -100,4 +101,13 @@ test('empty and odd input', () => {
   assert.ok(LONG_WORK_MS === 16 * 3600e3);
   // a visit with no packages is grouped as "Work"
   assert.equal(reportRow({ day: '2026-12-01', packages: [] }, '').packages, 'Work');
+});
+
+// 2026-12-28: every Work Time page answered 500, "Path collision at arrivalGate.otp remaining portion otp"
+test('the report\'s query is one MongoDB accepts, and the client codes stay out of it', () => {
+  const q = WorkVisit.find({}).select(REPORT_HIDDEN_FIELDS);
+  q._applyPaths(); // adds the model's own hidden fields, as it does just before the query is sent
+  const hidden = Object.keys(q.projection());
+  for (const a of hidden) for (const b of hidden) assert.ok(a === b || !b.startsWith(`${a}.`), `${a} and ${b} cannot both be left out`);
+  for (const f of ['arrivalGate.otp', 'completionGate.otp', 'reviewToken']) assert.ok(hidden.includes(f), `${f} is hidden`);
 });

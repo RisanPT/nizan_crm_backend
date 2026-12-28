@@ -233,6 +233,39 @@ await check('next month can be planned: its assigned works, their food, time and
   assert.equal(r.body.totals.total, 500);
 });
 
+await check('the forecast: works from today on with no team count 2 people; it is in no one\'s total and goes when the team is assigned', async () => {
+  const { todayIst, addDays } = await import(new URL('utils/istDate.js', root));
+  const today = todayIst();
+  const [d1, d2, last] = [addDays(today, 40), addDays(today, 41), addDays(today, 42)];
+  const open1 = await work(d1, '05:00', '13:30'); // breakfast + lunch: 2 × ₹500
+  await work(d1, '16:00', '21:00', { assignedStaff: [staff(asha, 'lead', 'Makeup')] }); // snack + dinner: ₹380 due
+  await work(d2, '09:00', '12:00', { bookingItems: [{ service: 'Bridal', selectedDates: [d2], timeNotFixed: true }] }); // no time
+  await work(d2, '05:00', '13:30', { status: 'postponed' });
+  const read = async () => (await api('GET', `/?from=${d1}&to=${last}`, accounts.token)).body;
+  let r = await read();
+  const w = r.works.find((x) => x.bookingNumber === open1.bookingNumber);
+  assert.deepEqual([w.staffing, w.foodCost, w.forecast.people, w.forecast.total], ['not_assigned', 0, 2, 1000]);
+  assert.equal(r.works.filter((x) => x.forecast).length, 3, 'the assigned work has none');
+  assert.equal(r.works.find((x) => x.day === d2 && x.status !== 'postponed').forecast.noteText, 'Time missing: food not known');
+  assert.deepEqual([r.totals.total, r.totals.forecast.total, r.totals.forecast.works, r.totals.forecast.noTime, r.totals.forecast.people], [380, 1000, 1, 1, 2]);
+  assert.deepEqual(r.people.map((p) => p.person), ['Asha'], 'nobody made up in By person');
+  assert.equal(r.days.find((x) => x.day === d1).total, 380);
+  assert.deepEqual(r.days.find((x) => x.day === d1).forecast, { heads: { breakfast: 2, lunch: 2, snacks: 0, dinner: 0 }, food: 1000 });
+  assert.deepEqual(r.days.find((x) => x.day === last).forecast, { heads: { breakfast: 0, lunch: 0, snacks: 0, dinner: 0 }, food: 0 });
+  assert.deepEqual(r.planForecast.map((x) => [x.meal, x.heads, x.amount]), [['breakfast', 2, 500], ['lunch', 2, 500]]);
+  assert.equal(r.plan.every((x) => x.people.length > 0), true, 'the plan an older app reads has assigned people only');
+  // the CRM puts the team on it: her food is due, the forecast is gone
+  await Booking.updateOne({ _id: open1._id }, { $set: { assignedStaff: [staff(beena, 'lead', 'Hair')] } });
+  r = await read();
+  assert.deepEqual([r.totals.total, r.totals.forecast.total], [380 + 500, 0]);
+  // a day already over: no forecast
+  const past = addDays(today, -40);
+  await work(past, '05:00', '13:30');
+  const p = (await api('GET', `/?from=${past}&to=${past}`, accounts.token)).body;
+  assert.equal(p.works[0].forecast, null);
+  assert.equal(p.totals.forecast.total, 0);
+});
+
 await check('per person, per day and totals add up; quiet days are rows of zeros', async () => {
   const d = await load();
   const asha2 = d.people.find((p) => p.person === 'Asha');

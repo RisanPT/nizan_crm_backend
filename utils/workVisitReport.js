@@ -8,6 +8,14 @@
 // • Not closed: a past work day that was started but never closed.
 import { durationsOf, stageOf, BYPASS_REASONS, PAYMENT_MODES } from './workVisit.js';
 
+/**
+ * What the report leaves out of each visit: the client codes, the review token, the sends, where the review came from.
+ * Name the code itself (`arrivalGate.otp`), never the whole gate: the model already hides the code (select: false), and MongoDB refuses a
+ * query that leaves out both a field and something inside it ("Path collision at arrivalGate.otp").
+ */
+export const REPORT_HIDDEN_FIELDS =
+  '-arrivalGate.otp -completionGate.otp -reviewToken -arrivalSends -reviewSends -review.ip -review.userAgent';
+
 export const LONG_WORK_MS = 16 * 3600 * 1000;
 const MIN_GROUP = 3;
 

@@ -128,7 +128,7 @@ await check('an artist is turned away; HR reads the staff requests only; the CRM
 
 // ── registers ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 console.log('Registers');
-await check('bookings fill in by themselves (a request nobody confirmed is not one); a booking cannot be typed by hand', async () => {
+await check('bookings fill in by themselves (a request nobody confirmed is not one); a booking of Team N cannot be typed by hand', async () => {
   const r = await api('GET', `/registers/bookings?${week}`, asha.token);
   ok(r, 'bookings');
   const names = r.body.rows.map((x) => x.cells.bride).sort();
@@ -217,13 +217,78 @@ await check('a row added by hand keeps who added it and why; the ERP\'s own row 
   assert.equal(d.figures.clients.total, 2);
   assert.deepEqual(d.figures.sources.clientsTotal, { erp: 1, hand: 1 });
   assert.deepEqual(d.figures.sources.formsSent, { erp: 0, hand: 1 }, 'the form typed in the verification register');
-  assert.deepEqual(d.figures.sources.completedTotal, { erp: 2, hand: 0 }, 'bookings come only from the ERP');
+  assert.deepEqual(d.figures.sources.completedTotal, { erp: 2, hand: 0 }, 'no Nizan work is typed yet');
   assert.deepEqual(d.figures.byHand.registers.map((r) => [r.key, r.count, r.people]), [['support', 1, ['Asha']], ['verification', 1, ['Asha']]]);
   assert.deepEqual([d.check.level, d.check.line], ['draft', 'Draft — not handed in or checked yet']);
 });
 
 // ── the weekly form ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 console.log('Weekly form');
+await check("Nizan's works, typed as a number: counted as completed and booked on the form, the report and both files; Team N's are refused; removed again", async () => {
+  const before = (await api('GET', `/week?week=${mon}`, asha.token)).body.effective;
+  const bookings = await Booking.countDocuments();
+  const post = (cells, token = asha.token) => api('POST', '/registers/bookings', token, { cells, reason: 'Nizan work, not in this ERP' });
+  const rows = [];
+  for (const cells of [
+    { bride: 'No name 1', owner: 'Nizan', workDate: dA },
+    { bride: 'No name 2', owner: 'Nizan', workDate: dA },
+    { bride: 'No name 3', owner: 'Nizan', bookedOn: dB },
+  ]) {
+    const r = await post(cells);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    rows.push(r.body.row);
+  }
+  assert.deepEqual(rows.map((r) => [r.day, r.cells.workStatus, r.addedBy]), [[dA, 'Completed', 'Asha'], [dA, 'Completed', 'Asha'], [dB, 'Booked', 'Asha']]);
+  assert.equal((await post({ bride: 'X', owner: 'Team N', workDate: dA })).status, 400);
+  assert.equal((await post({ bride: 'X', owner: 'Nizan' })).status, 400);
+  assert.equal((await post({ bride: 'X', owner: 'Nizan', workDate: dA }, artist.token)).status, 403);
+  assert.equal((await api('PUT', `/registers/bookings/rows/${rows[0].id}`, asha.token, { cells: { owner: 'Team N' } })).status, 400);
+  const v = (await api('GET', `/week?week=${mon}`, asha.token)).body;
+  assert.equal(v.effective.completedNizan, before.completedNizan + 2);
+  assert.equal(v.effective.bookedNizan, before.bookedNizan + 1);
+  assert.deepEqual([v.effective.completedTeam, v.effective.bookedTeam, v.effective.sentNizan], [before.completedTeam, before.bookedTeam, before.sentNizan]);
+  assert.deepEqual([v.sources.completedNizan.hand, v.sources.bookedNizan.hand, v.sources.completedTeam.hand], [2, 1, 0]);
+  const d = (await api('GET', `/dashboard?${week}`, head.token)).body;
+  assert.equal(d.figures.works.completed.nizan, before.completedNizan + 2);
+  // the rows are in the register with who typed them; nothing was written to a booking
+  const hand = (await api('GET', `/registers/bookings?${week}&source=hand`, asha.token)).body;
+  assert.deepEqual([hand.total, hand.canAdd], [3, false]);
+  assert.equal(await Booking.countDocuments(), bookings);
+  for (const f of [`/export?${week}&format=pdf`, `/week/export?week=${mon}&format=pdf`]) assert.equal((await download(f, asha.token)).bytes.subarray(0, 4).toString(), '%PDF', f);
+  const { default: XLSX } = await import('xlsx');
+  const sheet = XLSX.utils.sheet_to_json(XLSX.read((await download(`/week/export?week=${mon}&format=xlsx`, asha.token)).bytes).Sheets['Weekly form'], { header: 1 });
+  assert.deepEqual(sheet.find((r) => r[1] === 'Completed: Nizan').slice(2, 5), [before.completedNizan + 2, before.completedNizan, 2]);
+  for (const r of rows) ok(await api('DELETE', `/registers/bookings/rows/${r.id}`, asha.token), 'removed');
+  assert.deepEqual((await api('GET', `/week?week=${mon}`, asha.token)).body.effective, before);
+});
+
+await check('starting messages, typed as a number: Nizan and Team N counted on the form, the report and both files; no booking is touched; removed again', async () => {
+  const before = (await api('GET', `/week?week=${mon}`, asha.token)).body.effective;
+  const bookings = JSON.stringify(await Booking.find().sort({ _id: 1 }).lean());
+  const post = (cells, token = asha.token) => api('POST', '/registers/bookings', token, { cells, reason: 'Starting messages, typed as a number' });
+  const rows = [];
+  for (const [i, owner] of ['Nizan', 'Team N', 'Team N'].entries()) {
+    const r = await post({ bride: `No name ${i + 1}`, owner, startMsgOn: dA });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.deepEqual([r.body.row.day, r.body.row.cells.workStatus, r.body.row.addedBy], [dA, 'Message sent', 'Asha']);
+    rows.push(r.body.row);
+  }
+  assert.equal((await post({ bride: 'X', startMsgOn: dA })).status, 400);
+  assert.equal((await post({ bride: 'X', owner: 'Team N', startMsgOn: dA, workDate: dA })).status, 400);
+  assert.equal((await post({ bride: 'X', owner: 'Team N', startMsgOn: dA }, artist.token)).status, 403);
+  const v = (await api('GET', `/week?week=${mon}`, asha.token)).body;
+  assert.deepEqual(v.effective, { ...before, sentNizan: before.sentNizan + 1, sentTeam: before.sentTeam + 2, sentTotal: before.sentTotal + 3 }, 'only the messages changed');
+  assert.deepEqual([v.sources.sentNizan.hand, v.sources.sentTeam.hand], [1, 2]);
+  assert.equal((await api('GET', `/dashboard?${week}`, head.token)).body.figures.works.startingMessages.total, before.sentTotal + 3);
+  assert.equal(JSON.stringify(await Booking.find().sort({ _id: 1 }).lean()), bookings);
+  for (const f of [`/export?${week}&format=pdf`, `/week/export?week=${mon}&format=pdf`]) assert.equal((await download(f, asha.token)).bytes.subarray(0, 4).toString(), '%PDF', f);
+  const { default: XLSX } = await import('xlsx');
+  const sheet = XLSX.utils.sheet_to_json(XLSX.read((await download(`/week/export?week=${mon}&format=xlsx`, asha.token)).bytes).Sheets['Weekly form'], { header: 1 });
+  assert.deepEqual(sheet.find((r) => r[1] === 'Sent: Team').slice(2, 5), [before.sentTeam + 2, before.sentTeam, 2]);
+  for (const r of rows) ok(await api('DELETE', `/registers/bookings/rows/${r.id}`, asha.token), 'removed');
+  assert.deepEqual((await api('GET', `/week?week=${mon}`, asha.token)).body.effective, before);
+});
+
 await check('the build rules stop the hand-in until the reasons are there', async () => {
   const v = (await api('GET', `/week?week=${mon}`, asha.token)).body;
   assert.equal(v.status, 'draft');

@@ -10,7 +10,9 @@
 //   trials        Trial register            AUTO from Trials; the CRM adds complaint / action / resolved
 //   verification  Verification forms       typed (the ERP sends no form)
 //   reviews       Review updates            AUTO from submitted review forms; the CRM can set negative / team member / action
-//   bookings      Bookings & starting msgs  AUTO from Bookings (no typed rows); the CRM sets the company and when the starting message went
+//   bookings      Bookings & starting msgs  AUTO from Bookings; the CRM sets the company and when the starting message went. By hand only
+//                                           Nizan's works (never in this ERP) and starting messages typed as a number (handBooking,
+//                                           the user 2026-12-28)
 //   photos        Bride photo collection    AUTO: every work done; the CRM sets requested / received / pending reason
 //   outsource     Outsource assignments     AUTO from the works' associate (outside) artists; whole or partial, the part given
 //   shoots        Shoot register            AUTO from the Shoot Planner + typed
@@ -101,11 +103,13 @@ export const REGISTERS = {
   bookings: {
     title: 'Bookings, completions and starting messages',
     dayKey: 'workDate',
+    // a row added by hand has one day: a Nizan work's work date or the day it was booked, or the day a starting message was sent
+    handDayKeys: ['bookedOn', 'startMsgOn'],
     typed: false,
     autoOnly: true,
     columns: [
       col('workDate', 'Work date', 'date'),
-      col('bride', 'Bride'),
+      col('bride', 'Bride', 'text', { max: 120 }),
       col('owner', 'Owner (Nizan / Team)', 'select', { options: ['Nizan', 'Team N'], crm: true }),
       col('bookedOn', 'Booked on', 'date'),
       col('startMsgOn', 'Starting message sent', 'date', { crm: true }),
@@ -268,7 +272,26 @@ export const cleanCells = (key, input, { auto = false, management = false, exist
   const merged = { ...existing, ...cells };
   const rule = rowRule(key, merged);
   if (rule) return { error: rule };
+  if (key === 'bookings' && !auto) return handBooking(merged);
   return { cells };
+};
+
+/**
+ * A row added by hand to the bookings register is one count, never a booking:
+ *   · a work of Nizan's own (never in this ERP): completed (its work date) or booked (the day it was booked);
+ *   · a starting message typed as a number, Nizan's or Team N's (the day it was sent).
+ * Team N's works come from Bookings. → { cells } | { error }
+ */
+const handBooking = ({ bride, owner, workDate, bookedOn, startMsgOn }) => {
+  const days = { workDate: str(workDate), bookedOn: str(bookedOn), startMsgOn: str(startMsgOn) };
+  const given = Object.keys(days).filter((k) => days[k]);
+  const message = given.length === 1 && given[0] === 'startMsgOn';
+  if (message && !owner) return { error: 'Whose starting message: Nizan or Team N?' };
+  if (!message && owner !== 'Nizan') return { error: 'Bookings come from the ERP — add the booking in Bookings. Only a Nizan work can be added here.' };
+  if (!str(bride)) return { error: 'Bride is needed.' };
+  if (!given.length) return { error: 'Give the day the work was completed, or the day it was booked.' };
+  if (given.length > 1) return { error: 'One row is one count: give the day it was completed, the day it was booked or the day the message was sent, not more than one.' };
+  return { cells: { ...days, bride: str(bride), owner, workStatus: message ? 'Message sent' : days.workDate ? 'Completed' : 'Booked' } };
 };
 
 /// The rules a single row must keep whenever it is saved (the ones that need a whole week are in utils/crmReportFigures.js).
@@ -283,7 +306,10 @@ const rowRule = (key, cells) => {
 };
 
 /// The day a row belongs to (its register's date column), for the period and for the week's lock.
-export const rowDay = (key, cells) => str(cells?.[REGISTERS[key]?.dayKey]).slice(0, 10);
+export const rowDay = (key, cells) => {
+  const r = REGISTERS[key];
+  return ([r?.dayKey, ...(r?.handDayKeys ?? [])].map((k) => str(cells?.[k])).find(Boolean) ?? '').slice(0, 10);
+};
 
 // ── AUTO rows from the records ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 // Each builder → [{ refId, cells, link? }]. The CRM's typed columns are laid over them later (mergeRows).

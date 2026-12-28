@@ -13,6 +13,7 @@ import {
   renderSetPasswordPage,
   submitSetPassword,
 } from '../controllers/authController.js';
+import { getArtistLogin, grantArtistLogin, setArtistLogin } from '../controllers/artistLoginController.js';
 import { protect } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
@@ -23,6 +24,9 @@ router.get('/users', protect, getUsers);
 router.post('/users', protect, createUser);
 router.post('/users/driver-login', protect, grantDriverLogin);
 router.put('/users/driver-login/:employeeId', protect, setDriverLoginAccess);
+// a temporary artist's login: only her own works (utils/temporaryArtist.js); before '/users/:id'
+router.post('/users/artist-login', protect, grantArtistLogin);
+router.route('/users/artist-login/:employeeId').get(protect, getArtistLogin).put(protect, setArtistLogin);
 router.put('/users/:id', protect, updateUser);
 router.delete('/users/:id', protect, deleteUser);
 

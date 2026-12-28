@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   foodForJobs, summarise, workRows, jobNote, mealsEarned, minutesOf, validateFoodRules, cleanFoodRules, DEFAULT_FOOD_RULES, mealTime, foodPlan,
+  forecastFood, FORECAST_PEOPLE,
 } from '../utils/scheduleFood.js';
 
 // The Excel's Rules sheet: Breakfast 250, Lunch 250, Snack 100, Dinner 280 a head.
@@ -261,4 +262,79 @@ test('the food plan leaves out unpaid rows and keeps a meal with no rate (₹0, 
   const plan = foodPlan(priced, DEFAULT_FOOD_RULES);
   assert.equal(plan.length, 1);
   assert.deepEqual({ meal: plan[0].meal, time: plan[0].time, amount: plan[0].amount, people: plan[0].people }, { meal: 'breakfast', time: '09:00', amount: 0, people: ['A'] });
+});
+
+// ── the forecast: works nobody is assigned to yet, counted with 2 people (the user, 2026-12-28) ─────────────
+const open = (over = {}) => ({ bookingId: 'w1', bookingNumber: '1', client: 'Bride', day: '2027-01-10', start: '05:00', end: '13:30', status: 'confirmed', staffing: 'not_assigned', people: 0, foodCost: 0, ...over });
+const forecast = (rows, over = {}) => forecastFood(rows, { allowances: RATES, today: '2027-01-05', ...over });
+
+test('a work with no team is counted with the food of 2 people, by the same meal rules', () => {
+  assert.equal(FORECAST_PEOPLE, 2);
+  const { works, totals, days } = forecast([open()]);
+  // out from 05:00 (breakfast), back 13:30 (lunch): 250 + 250 a head
+  assert.deepEqual(works[0].forecast.meals, { breakfast: 500, lunch: 500, snacks: 0, dinner: 0 });
+  assert.deepEqual(works[0].forecast.heads, { breakfast: 2, lunch: 2, snacks: 0, dinner: 0 });
+  assert.equal(works[0].forecast.people, 2);
+  assert.equal(works[0].forecast.total, 1000);
+  assert.equal(works[0].foodCost, 0, 'what people are due is not touched');
+  assert.deepEqual({ works: totals.works, people: totals.people, total: totals.total }, { works: 1, people: 2, total: 1000 });
+  assert.equal(days.get('2027-01-10').food, 1000);
+});
+
+test('every work has its own 2 people: two works on one day are both counted in full', () => {
+  const { totals, days } = forecast([open(), open({ bookingId: 'w2', bookingNumber: '2' })]);
+  assert.equal(totals.total, 2000);
+  assert.equal(totals.people, 4);
+  assert.equal(days.get('2027-01-10').heads.breakfast, 4);
+});
+
+test('no forecast for an assigned work, a day already over, a postponed work or a work with no time', () => {
+  const rows = [
+    open({ bookingId: 'a', staffing: 'assigned', people: 1, foodCost: 250 }),
+    open({ bookingId: 'b', day: '2027-01-04' }),
+    open({ bookingId: 'c', status: 'postponed' }),
+    open({ bookingId: 'd', end: '' }),
+    open({ bookingId: 'e', start: '10:00', end: '09:00' }),
+    open({ bookingId: 'f', day: '2027-01-05' }), // today counts
+    open({ bookingId: 'g', staffing: 'trial_only', people: 1 }), // only the trial artist: nobody is on the work
+  ];
+  const { works, totals } = forecast(rows);
+  const of = Object.fromEntries(works.map((w) => [w.bookingId, w.forecast]));
+  assert.equal(of.a, null);
+  assert.equal(of.b, null);
+  assert.deepEqual([of.c.total, of.c.people, of.c.noteText], [0, 0, 'Postponed: no food']);
+  assert.deepEqual([of.d.total, of.d.people, of.d.noteText], [0, 0, 'Time missing: food not known']);
+  assert.deepEqual([of.e.total, of.e.noteText], [0, 'Wrong time: food not known']);
+  assert.equal(of.f.total, 1000);
+  assert.equal(of.g.total, 1000);
+  assert.deepEqual({ works: totals.works, noTime: totals.noTime, people: totals.people, total: totals.total }, { works: 2, noTime: 2, people: 4, total: 2000 });
+});
+
+test("the forecast uses that day's rate and says which rate is missing", () => {
+  const none = forecast([open()], { allowances: RATES.filter((r) => r.meal !== 'lunch') });
+  assert.equal(none.works[0].forecast.total, 500);
+  assert.deepEqual(none.missingRates, [{ meal: 'lunch', day: '2027-01-10' }]);
+});
+
+test('the forecast in the food plan: 2 heads, no names, marked; totals agree everywhere', () => {
+  const rows = [open(), open({ bookingId: 'w2', bookingNumber: '2', day: '2027-01-11', start: '16:00', end: '21:00' })];
+  const { plan, totals, days, works } = forecast(rows);
+  assert.deepEqual(plan.map((r) => [r.day, r.meal, r.time, r.heads, r.amount, r.forecast, r.people.length]), [
+    ['2027-01-10', 'breakfast', '13:30', 2, 500, true, 0],
+    ['2027-01-10', 'lunch', '13:30', 2, 500, true, 0],
+    ['2027-01-11', 'snacks', '16:00', 2, 200, true, 0],
+    ['2027-01-11', 'dinner', '21:00', 2, 560, true, 0],
+  ]);
+  const sum = (list, f) => list.reduce((s, x) => s + f(x), 0);
+  assert.equal(totals.total, 1760);
+  assert.equal(sum(plan, (r) => r.amount), 1760);
+  assert.equal(sum([...days.values()], (d) => d.food), 1760);
+  assert.equal(sum(works, (w) => w.forecast.total), 1760);
+});
+
+test("the user's Excel has every work assigned: no forecast at all, whatever today is", () => {
+  const { jobs } = foodForJobs(asJobs(), { allowances: RATES });
+  const works = [...new Map(asJobs().map((j) => [`${j.bookingId}|${j.day}`, { bookingId: j.bookingId, bookingNumber: j.bookingId, day: j.day, start: j.start, end: j.end, status: 'confirmed' }])).values()];
+  const rows = workRows(works, jobs).filter((w) => w.staffing === 'assigned');
+  assert.equal(forecast(rows, { today: '2026-01-01' }).totals.total, 0);
 });

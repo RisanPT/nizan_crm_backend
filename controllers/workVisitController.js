@@ -27,13 +27,15 @@ import {
 } from '../utils/workVisit.js';
 import { sendArrivalEmail, sendReviewEmail, sendWhatsApp, alertManagers } from '../services/workVisit.js';
 import { sendLiveUpdate } from '../services/clientJourney.js';
+import { completeAfterVisit } from '../services/visitCompletion.js';
+import { isTemporaryArtist } from '../utils/temporaryArtist.js';
 import { fmtTime } from '../utils/clientJourney.js';
 
 // the client's live WhatsApp updates (Phase 3): sent in the background, never holding up the artist
 const nowHhmm = () => new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(11, 16);
 const live = (kind, booking, visit) => void sendLiveUpdate(kind, { booking, visit, time: fmtTime(nowHhmm()) });
 import { instantReviewPage, instantReviewGone } from '../utils/instantReviewPage.js';
-import { buildWorkTimeReport } from '../utils/workVisitReport.js';
+import { REPORT_HIDDEN_FIELDS, buildWorkTimeReport } from '../utils/workVisitReport.js';
 import { isArtistHead } from '../utils/allocationAccess.js';
 import { addDays } from '../utils/istDate.js';
 
@@ -85,6 +87,19 @@ const loadOwnVisit = async (req, res, select = '') => {
 };
 
 const answer = async (res, req, booking, day, extra = {}) => res.json({ ...(await dayState(booking, day, req)), ...extra });
+
+/** The work day just closed. The app itself saves the booking as completed — except for a temporary artist, whose app has no prices to
+ *  send back and may not save bookings: for her the server does it (services/visitCompletion.js). → the notice to show. */
+const closedNotice = async (req, booking, day, notice) => {
+  if (!isTemporaryArtist(req.user)) return notice;
+  try {
+    await completeAfterVisit({ bookingId: booking._id, day, user: req.user });
+    return notice;
+  } catch (e) {
+    console.error('[work visit] the booking could not be completed after the work was closed:', e?.message ?? e);
+    return `${notice} The booking could not be marked completed: please tell the office.`;
+  }
+};
 
 // @route GET /api/work-visits/booking/:bookingId?day=YYYY-MM-DD
 export const getDay = async (req, res) => {
@@ -257,7 +272,10 @@ export const bypass = async (req, res) => {
       body: `${visit.leadName} skipped the client ${what} code on #${visit.bookingNumber} (${visit.day}). Reason: ${label}${parsed.note ? ` — ${parsed.note}` : ''}.`,
     });
     return answer(res, req, booking, visit.day, {
-      notice: what === 'arrival' ? 'Bypassed — the manager has been told. Your work timer has started.' : 'Bypassed — the manager has been told. Work closed.',
+      notice:
+        what === 'arrival'
+          ? 'Bypassed — the manager has been told. Your work timer has started.'
+          : await closedNotice(req, booking, visit.day, 'Bypassed — the manager has been told. Work closed.'),
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -276,7 +294,7 @@ export const completeWork = async (req, res) => {
     const now = new Date();
     if (visit.noCodes) {
       await WorkVisit.updateOne({ _id: visit._id, completeRequestedAt: null }, { $set: { completeRequestedAt: now, closedAt: now, paymentMode } });
-      return answer(res, req, booking, visit.day, { notice: 'Work completed.' });
+      return answer(res, req, booking, visit.day, { notice: await closedNotice(req, booking, visit.day, 'Work completed.') });
     }
     const token = newToken();
     const otp = newOtp();
@@ -347,7 +365,7 @@ export const closeWork = async (req, res) => {
     if (!check.ok) return res.status(400).json({ message: check.error, ...(await dayState(booking, visit.day, req)) });
     const closed = await WorkVisit.updateOne({ _id: visit._id, closedAt: null }, { $set: { closedAt: new Date() } });
     if (closed.modifiedCount) live('work_completed', booking, visit);
-    return answer(res, req, booking, visit.day, { notice: 'Work closed. Thank you!' });
+    return answer(res, req, booking, visit.day, { notice: await closedNotice(req, booking, visit.day, 'Work closed. Thank you!') });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -427,7 +445,7 @@ export const getWorkTimeReport = async (req, res) => {
 
     // all leads of the period (the team averages need everyone), never the codes or the token
     const visits = await WorkVisit.find({ day: { $gte: from, $lte: to } })
-      .select('-arrivalGate -completionGate -reviewToken -arrivalSends -reviewSends -review.ip -review.userAgent')
+      .select(REPORT_HIDDEN_FIELDS)
       .sort({ day: -1 })
       .limit(REPORT_CAP)
       .lean();
