@@ -15,11 +15,14 @@ import ShootEdit from '../models/ShootEdit.js';
 import PortfolioItem from '../models/PortfolioItem.js';
 import Booking from '../models/Booking.js';
 import Employee from '../models/Employee.js';
+import WorkFootage from '../models/WorkFootage.js';
+import ClientMedia from '../models/ClientMedia.js';
 import Counter from '../models/Counter.js';
 import { MarketingTeamMember } from '../models/MarketingEod.js';
 import * as D from './dropbox.js';
 import * as F from '../utils/shootFolder.js';
-import { artistFolderPath, brideFolderName, folderLabel, shootOfMakeupBooking } from '../utils/workFootage.js';
+import { artistFolderPath, folderLabel, shootOfMakeupBooking, workDayName } from '../utils/workFootage.js';
+import { escapeRegex } from '../utils/escapeRegex.js';
 import { dayTeamOf, workDaysOf } from '../utils/galleryWorks.js';
 import { nextStatus } from '../utils/shootEdits.js';
 import { loadPortfolioSettings } from './portfolioSettings.js';
@@ -56,7 +59,8 @@ export const prepareShootFolder = async (shootOrId, { force = false } = {}) => {
     const work = shoot.bookingId ? await Booking.findById(shoot.bookingId).select(BOOKING_FIELDS).lean() : null;
     // its own makeup booking is not a work it sits in — that booking's folder IS this one (workFolderOf)
     const booking = work && !shootOfMakeupBooking(work) ? work : null;
-    const base = shoot.dropbox?.path || F.shootFolderPath(D.dropboxRoot(), shoot, booking, booking ? { lead: leadOf(booking, shoot.shootDate)?.name ?? '', days: workDaysOf(booking) } : {});
+    const main = booking && !shoot.dropbox?.path ? await workFolderOf(booking, String(shoot.shootDate ?? '')) : null;
+    const base = shoot.dropbox?.path || F.shootFolderPath(D.dropboxRoot(), shoot, booking, main ? { lead: main.owner, days: workDaysOf(booking), nth: main.nth } : {});
     for (const part of ['raw', 'edits', 'final']) await D.ensureFolder(F.subPath(base, part));
     const fr = shoot.dropbox?.rawRequestUrl ? { url: shoot.dropbox.rawRequestUrl, id: shoot.dropbox.rawRequestId } : await D.createFileRequest(F.subPath(base, 'raw'), `Raw · ${shoot.code} · ${shoot.title}`);
     const set = { 'dropbox.path': base, 'dropbox.rawRequestUrl': fr.url, 'dropbox.rawRequestId': fr.id ?? '', 'dropbox.preparedAt': new Date(), 'dropbox.problem': '' };
@@ -74,24 +78,47 @@ export const leadOf = (booking, day) => {
   return m ? { id: m.id || '', name: String(m.name ?? '').trim() } : null;
 };
 
-/**
- * Whose folder, and where (utils/workFootage.js artistFolderPath — Month → Artist → Bride, 2026-12-23): [who] = { id, name } an artist of
- * the work (her own folder; the name the booking has for her), or null = the work's MAIN folder (the day's lead). Worked out from the
- * booking alone (a Marketing shoot's makeup booking: the folder named after its shoot). → { path, name (where it is, under the root —
- * what an artist looks for), title (the work day's name, whoever's folder: "2026-12-27 · Amina K · BK-1"), artist, employeeId }
- */
-export const workFolderNow = (booking, day, who = null) => {
-  const team = dayTeamOf(booking ?? {}, day);
-  const member = who?.id ? team.find((m) => m.id && m.id === String(who.id)) : null;
-  const person = who ? { id: String(who.id ?? ''), name: String(member?.name || who.name || '').trim() } : leadOf(booking ?? {}, day);
-  const path = artistFolderPath(D.dropboxRoot(), booking ?? {}, day, person?.name ?? '', workDaysOf(booking ?? {}));
-  return { path, name: folderLabel(path, D.dropboxRoot()), title: brideFolderName(booking ?? {}, day), artist: person?.name ?? '', employeeId: person?.id || null };
+/** The artist whose folder it is: [who] = { id, name } (the name the booking has for her), or null = the day's lead. → { id, name } or null */
+const personOf = (booking, day, who) => {
+  if (!who) return leadOf(booking ?? {}, day);
+  const member = who.id ? dayTeamOf(booking ?? {}, day).find((m) => m.id && m.id === String(who.id)) : null;
+  return { id: String(who.id ?? ''), name: String(member?.name || who.name || '').trim() };
+};
+
+const folderFor = (booking, day, person, { owner = person?.name ?? '', nth = 1 } = {}) => {
+  const path = artistFolderPath(D.dropboxRoot(), booking ?? {}, day, owner, workDaysOf(booking ?? {}), { nth });
+  return { path, name: folderLabel(path, D.dropboxRoot()), title: workDayName(booking ?? {}, day), artist: person?.name ?? '', employeeId: person?.id || null, owner, nth };
 };
 
 /**
- * A work day's Dropbox folder → { path, name, artist, employeeId } (see workFolderNow). A Marketing shoot's makeup booking has no folder
- * of its own: its artists' footage and edits go in its SHOOT's folder — the one the shoot saved (so a renamed shoot is still one folder),
- * else the one it will make. [booking] with WORK_FOLDER_FIELDS.
+ * Whose folder, and where (utils/workFootage.js artistFolderPath — Artist → Month → Bride), worked out from the booking alone, to SHOW
+ * before anything is in it; files go where workFolderOf / folderOnRecord say. [who] = { id, name } an artist of the work (her own folder),
+ * or null = the work's MAIN folder (the day's lead). A Marketing shoot's makeup booking: the folder named after its shoot.
+ * → { path, name (where it is, under the root — what an artist looks for), title (the work day's name, whoever's folder:
+ *     "2026-12-27 · Amina K · BK-1"), artist (as the booking names her: portfolio credits go by it), employeeId, owner (the name on
+ *     the artist's folder), nth (2 = the second bride of that name, artist and day) }
+ */
+export const workFolderNow = (booking, day, who = null) => folderFor(booking, day, personOf(booking, day, who));
+
+/** Is the bride's folder [path] another booking's (a bride of the same name, artist and day)? Dropbox does not tell "Amina" from "amina". */
+const isAnotherWorks = async (path, bookingId) => {
+  if (!bookingId) return false;
+  const inside = new RegExp(`^${escapeRegex(path)}(/|$)`, 'i');
+  const others = { bookingId: { $nin: [bookingId, null] } };
+  const found = await Promise.all([
+    WorkFootage.exists({ ...others, 'folders.path': inside }),
+    ClientMedia.exists({ ...others, folderPath: inside }),
+    PortfolioItem.exists({ ...others, dropboxPath: inside }), // the Creative Director's files, on a work without footage
+    MarketingShoot.exists({ ...others, 'dropbox.path': inside }),
+  ]);
+  return found.some(Boolean);
+};
+
+/**
+ * A work day's Dropbox folder, for files → what workFolderNow gives, with: the artist's folder named as the STAFF LIST has her (one
+ * folder per artist, however an older booking spells her), and "(2)" on the bride's folder when that name is another bride's already.
+ * A Marketing shoot's makeup booking has no folder of its own: its artists' footage and edits go in its SHOOT's folder — the one the
+ * shoot saved (so a renamed shoot is still one folder), else the one it will make. [booking] with WORK_FOLDER_FIELDS.
  */
 export const workFolderOf = async (booking, day, who = null) => {
   if (shootOfMakeupBooking(booking)) {
@@ -102,7 +129,23 @@ export const workFolderOf = async (booking, day, who = null) => {
       return { path, name, title: name, artist: '', employeeId: null };
     }
   }
-  return workFolderNow(booking, day, who);
+  const person = personOf(booking, day, who);
+  const staff = mongoose.isValidObjectId(person?.id) ? await Employee.findById(person.id).select('name').lean() : null;
+  const owner = String(staff?.name ?? '').trim() || (person?.name ?? '');
+  const whole = (nth) => artistFolderPath(D.dropboxRoot(), booking ?? {}, day, owner, workDaysOf(booking ?? {}), { whole: true, nth });
+  let nth = 1;
+  while (nth < 50 && (await isAnotherWorks(whole(nth), booking?._id))) nth += 1;
+  return folderFor(booking, day, person, { owner, nth });
+};
+
+/**
+ * The folder of [f]'s artist already on the day's record [rec], if she has one: once used, it stays hers for that day — a work begun
+ * before the folders were renamed (2026-12-28), or whose bride was renamed since, is never split over two folders. A Marketing shoot's
+ * makeup booking has one folder, the shoot's. → an entry of rec.folders, or null
+ */
+export const keptFolder = (rec, f, booking) => {
+  const all = rec?.folders ?? [];
+  return all.find((x) => x.path === f.path) ?? (f.employeeId ? all.find((x) => idOf(x.employeeId) === String(f.employeeId)) : null) ?? (shootOfMakeupBooking(booking) ? all[0] : null) ?? null;
 };
 
 /** Every folder a work day's files can be in: the one made before 2026-12-23 (rec.folderPath) and each artist's. → [{ path, artist }] */
@@ -122,6 +165,9 @@ export const recordFolders = (rec) => {
  * day's files are read from it from then on. → { path, name, artist, employeeId, entry }
  */
 export const folderOnRecord = async (rec, booking, day, who = null) => {
+  const kept = keptFolder(rec, workFolderNow(booking, day, who), booking);
+  // a shoot's makeup booking: the shoot's saved folder decides (it may have been made, or changed, since)
+  if (kept && !shootOfMakeupBooking(booking)) return { ...workFolderNow(booking, day, who), path: kept.path, name: folderLabel(kept.path, D.dropboxRoot()), artist: kept.artist, entry: kept };
   const f = await workFolderOf(booking, day, who);
   let entry = (rec.folders ?? []).find((x) => x.path === f.path);
   if (!entry) {
@@ -315,12 +361,14 @@ export const unshareEditors = async (shoot) => {
 // ── the gallery's videos: a company copy of each pasted link ─────────────────────────────────────────────────────────────────
 const GATHERABLE = { origin: 'link', dropboxPath: { $in: ['', null] }, status: { $nin: ['removed'] } };
 
-/** Where a gallery item's company copy goes: the folder of its artist ([artist] = { id, name }; else the work's lead) for its work day →
- *  Edited/<its file name>. */
-export const gatherPathOf = (item, booking, artist = null) => {
+/** Where a gallery item's company copy goes: the folder of its artist ([artist] = { id, name }; else the work's lead) for its work day —
+ *  the one the day already uses, when it has one → Edited/<its file name>. */
+export const gatherPathOf = async (item, booking, artist = null) => {
   const day = item.workDay || '';
   const name = (item.fileName || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').trim() || `Video ${idOf(item).slice(-6)}.${item.mediaType === 'image' ? 'jpg' : 'mp4'}`;
-  return `${workFolderNow(booking ?? {}, day || 'undated', artist).path}/Edited/${name}`;
+  const rec = booking?._id && day ? await WorkFootage.findOne({ bookingId: booking._id, day }).select('folders').lean() : null;
+  const kept = rec ? keptFolder(rec, workFolderNow(booking, day, artist), booking) : null;
+  return `${kept?.path ?? (await workFolderOf(booking ?? {}, day, artist)).path}/Edited/${name}`;
 };
 
 /** The dry run: how many gallery items are pasted links without a company copy, and their state. */
@@ -360,7 +408,7 @@ export const gatherStep = async ({ batch = 20 } = {}) => {
   const names = new Map((artistIds.length ? await Employee.find({ _id: { $in: artistIds } }).select('name').lean() : []).map((e) => [idOf(e), e.name ?? '']));
   for (const it of items) {
     const first = idOf(it.artistIds?.[0]);
-    const path = gatherPathOf(it, byId.get(idOf(it.bookingId)), first ? { id: first, name: names.get(first) ?? '' } : null);
+    const path = await gatherPathOf(it, byId.get(idOf(it.bookingId)), first ? { id: first, name: names.get(first) ?? '' } : null);
     try {
       const r = await D.saveUrl(path, F.directDownloadUrl(it.link));
       if (r.done) {

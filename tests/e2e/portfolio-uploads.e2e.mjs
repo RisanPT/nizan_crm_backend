@@ -240,14 +240,15 @@ await check('in pieces: each where the last ended (else 409 with where), only by
   assert.deepEqual([last.status, last.body.offset], [200, size]);
 });
 
+const { monthFolderName: mon, dayFolderName: dmy } = await import(new URL('../../utils/workFootage.js', import.meta.url));
 await check('finished: saved in the work day\'s footage folder with her name and the day; the day\'s record sees it; once only', async () => {
   const done = await call('POST', `/uploads/${RAW}/finish`, nihala);
   assert.equal(done.status, 201, JSON.stringify(done.body));
   assert.equal(done.body.kind, 'raw');
   assert.match(done.body.name, new RegExp(`^Video ${yesterday} Nihala \\d{6}\\.mov$`));
   const [path, f] = [...dbx.files.entries()].find(([p]) => p.endsWith(done.body.name));
-  // Month → Artist → Bride (2026-12-23): HER folder of the bride
-  assert.match(path, new RegExp(`^/Team N Works/${yesterday.slice(0, 7)}/Nihala P T/${yesterday} · Amina K · BK-1/`));
+  // Artist → Month → Bride (2026-12-28): HER folder of the bride
+  assert.match(path, new RegExp(`^/Team N Works/Nihala P T/${mon(yesterday)}/Amina K ${dmy(yesterday)}/`));
   assert.equal(f.size, CHUNK_BYTES + 1000);
   const rec = await Footage.findOne({ bookingId: B1, day: yesterday }).lean();
   assert.equal(rec.files.length, 1, 'Marketing\'s record of the day has the file');
@@ -280,7 +281,7 @@ await check('a film marked Rejected: in the work\'s "Edited" folder, kept OUT of
   REJ = it.id;
   const doc = await Item.findById(REJ).lean();
   assert.match(doc.dropboxPath, /\/Edited\/Amina reel v1\.mp4$/);
-  assert.ok(doc.dropboxPath.startsWith(`/Team N Works/${yesterday.slice(0, 7)}/Nihala P T/${yesterday} · Amina K · BK-1/Edited/`), `the lead artist's folder: ${doc.dropboxPath}`);
+  assert.ok(doc.dropboxPath.startsWith(`/Team N Works/Nihala P T/${mon(yesterday)}/Amina K ${dmy(yesterday)}/Edited/`), `the lead artist's folder: ${doc.dropboxPath}`);
   assert.match(doc.fileUrl, /raw=1/);
   assert.equal(doc.rejection.byName, 'Cyra CD');
   // the artist hears of it only when HR assigns her a training (user, 2026-12-08)

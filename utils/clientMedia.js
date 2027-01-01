@@ -9,11 +9,11 @@ export const CLIENT_FOLDER = 'From the client';
 export const MAX_CLIENT_FILES = 500;
 
 /**
- * Her files' folder: in the lead artist's folder of the bride (Month → Artist → Bride, 2026-12-23) — the bride's folder itself, never one
- * of its day subfolders (her photos are of the whole booking): "<root>/<YYYY-MM>/<lead>/<first day · bride · booking>/From the client"
- * ([lead] = the lead's name). The footage sync never reads subfolders. A link made before keeps its folder (ClientMedia.folderPath).
+ * Her files' folder: in the lead artist's folder of the bride (Artist → Month → Bride) — the bride's folder itself, never one
+ * of its day subfolders (her photos are of the whole booking): "<root>/<lead>/<December 2027>/<bride 10 Dec 27>/From the client"
+ * ([lead] = the lead's name; [nth]: utils/workFootage.js brideFolderName). The footage sync never reads subfolders. A link made before keeps its folder (ClientMedia.folderPath).
  */
-export const clientFolderPath = (root, booking, firstDay, lead = '') => `${artistFolderPath(root, booking, firstDay, lead)}/${CLIENT_FOLDER}`;
+export const clientFolderPath = (root, booking, firstDay, lead = '', { nth = 1 } = {}) => `${artistFolderPath(root, booking, firstDay, lead, [], { nth })}/${CLIENT_FOLDER}`;
 
 /** The upload page's title, as she sees it on Dropbox's page. */
 export const uploadPageTitle = (booking) => {

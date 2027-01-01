@@ -1,5 +1,5 @@
 // A bride's raw footage (one work day — models/WorkFootage.js) split into EDIT JOBS (user, 2026-12-23): the artists upload the raw
-// files (Dropbox: Month → Artist → Bride); the MARKETING HEAD (a Marketing Admin / Manager, or admin) is told and splits the work by
+// files (Dropbox: Artist → Month → Bride); the MARKETING HEAD (a Marketing Admin / Manager, or admin) is told and splits the work by
 // OUTPUT — "Reel 1" → editor A, "Photo 1…3" → editor B — each with a due day and a note; the editor downloads the raw files, edits,
 // and uploads the finished file (or pastes its Dropbox link); the head approves it — into the gallery under the bride's work and the
 // artists ticked, i.e. their portfolios — or sends it back with reasons. "Show in artist portfolio" off: a company-only file (Marketing's
@@ -71,7 +71,7 @@ export const planJobs = (rows, existing = [], { members = [], today = '' } = {})
 };
 
 /**
- * Who is ticked for the portfolio by default: the day's artists whose raw files are in (each artist's folder — Month → Artist → Bride
+ * Who is ticked for the portfolio by default: the day's artists whose raw files are in (each artist's folder — Artist → Month → Bride
  * — or a link she handed in); none known → the whole day's team. [team] = the day's team ({ id, name }, no drivers); [footage] = the
  * day's record ({ folders: [{ employeeId }], files: [{ artist }], links: [{ addedByName }] }). → employee ids.
  */
@@ -81,7 +81,7 @@ export const defaultCreditIds = (team = [], footage = {}) => {
 };
 
 /**
- * The day's artists whose raw files are in: a folder of hers with files in it (files carry the artist's name — Month → Artist → Bride),
+ * The day's artists whose raw files are in: a folder of hers with files in it (files carry the artist's name — Artist → Month → Bride),
  * or a link she handed in. An empty folder (her upload page opened, nothing sent) does not count. → employee ids, the team's order.
  */
 export const rawArtistIds = (team = [], footage = {}) => {

@@ -4,7 +4,7 @@
 //   mkdir -p /tmp/lead-e2e && mongod --port 27099 --bind_ip 127.0.0.1 --dbpath /tmp/lead-e2e --fork --logpath /tmp/lead-e2e/log
 //   node tests/e2e/work-edits.e2e.mjs
 //
-// The artists' raw files are in (Dropbox: Month → Artist → Bride). The MARKETING HEAD (Marketing Admin / Manager) splits the work by
+// The artists' raw files are in (Dropbox: Artist → Month → Bride). The MARKETING HEAD (Marketing Admin / Manager) splits the work by
 // output — Reel 1, Reel 2 → one editor, Photo 1 → another — each a task on the editor's Team Dashboard. The editor downloads the raw
 // files, sends the edited file (a Dropbox link, or uploaded from the app into the artist's folder → Edited/), the head sends it back
 // or approves it: into the gallery under the bride's work and the artists ticked (their portfolios) — or, "Show in artist portfolio"
@@ -199,7 +199,7 @@ const b2 = await Booking.create({
   bookingNumber: 'BK-2002', customerName: 'Nothing Yet', service: 'Bridal Makeup', bookingDate: at(yesterday), serviceStart: at(yesterday), serviceEnd: at(yesterday, 18), status: 'confirmed', totalPrice: 20000, selectedDates: [yesterday],
   assignedStaff: [{ employeeId: anu.emp._id, artistName: 'Anu', roleType: 'lead' }],
 });
-// Irfana's raw clips are in her folder (Month → Artist → Bride); Anu opened her upload page but sent nothing
+// Irfana's raw clips are in her folder (Artist → Month → Bride); Anu opened her upload page but sent nothing
 const her = workFolderNow(b1.toObject(), yesterday, { id: irfana.id, name: 'Irfana' });
 const anuFolder = workFolderNow(b1.toObject(), yesterday, { id: anu.id, name: 'Anu' });
 dbx.folders.add(her.path);

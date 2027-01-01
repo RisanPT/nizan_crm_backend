@@ -371,6 +371,43 @@ export const removeFolderMember = async (sharedFolderId, email) => {
   return !r.error || /not_a_member|member_error|no_such/.test(String(r.error_summary ?? ''));
 };
 
+// ── moving folders (services/dropboxRename.js — the one-time renaming of the works' folders) ────────────────────────────────────────
+
+/** Moves (renames) [from] to [to] → { path } where it is now, or { conflict: true } (something is there; nothing moved), or { missing: true }. */
+export const movePath = async (from, to) => {
+  const r = await dropboxRpc('files/move_v2', { from_path: from, to_path: to, autorename: false, allow_ownership_transfer: false });
+  if (!r.error) return { path: String(r.metadata?.path_display ?? to) };
+  const why = String(r.error_summary ?? '');
+  if (/^to\/conflict/.test(why)) return { conflict: true };
+  if (/^from_lookup\/not_found/.test(why)) return { missing: true };
+  if (/too_many_write_operations/.test(why)) throw new DropboxProblem('Dropbox asks to slow down. Try again in a minute.', { status: 429, code: 'rate' });
+  throw new DropboxProblem(`Dropbox could not move "${from}" (${why || 'unknown'}).`, { code: 'move' });
+};
+
+/** Is there a file or folder at [path]? */
+export const pathExists = async (path) => {
+  const r = await dropboxRpc('files/get_metadata', { path });
+  if (r.error && !/not_found/.test(String(r.error_summary ?? ''))) throw new DropboxProblem(`Dropbox could not look at "${path}" (${r.error_summary}).`, { code: 'metadata' });
+  return !r.error;
+};
+
+/** The upload page (file request) [id] puts its files in [path] from now on → where Dropbox says they go. */
+export const moveFileRequest = async (id, path) => {
+  const r = await dropboxRpc('file_requests/update', { id, destination: path });
+  if (r.error) throw new DropboxProblem(`Dropbox could not point the upload page at its folder (${r.error_summary || 'unknown'}).`, { code: 'request' });
+  return String(r.destination ?? '');
+};
+
+/** Does the shared link [url] open? */
+export const sharedLinkOpens = async (url) => !(await dropboxRpc('sharing/get_shared_link_metadata', { url })).error;
+
+/** Deletes the folder [path] only when NOTHING is in it, not even an empty folder (one may be waiting for its files) → true when it is gone. */
+export const deleteEmptyFolder = async (path) => {
+  const r = await dropboxRpc('files/list_folder', { path, recursive: false, limit: 1 });
+  if (r.error || r.has_more || (r.entries ?? []).length) return false;
+  return !(await dropboxRpc('files/delete_v2', { path })).error;
+};
+
 /** The company Dropbox's space → { usedBytes, allocatedBytes } (allocatedBytes 0 = Dropbox did not say). */
 export const spaceUsage = async () => {
   const r = await dropboxRpc('users/get_space_usage', null);

@@ -22,13 +22,13 @@ import { eventDaysOf, isWork, worksBetween } from '../utils/crmCare.js';
 import { isWorkArtist } from '../utils/portfolioAccess.js';
 import { addDays, istEnd, istStart, todayIst } from '../utils/istDate.js';
 import { assetFromShoot, portfolioOfBrand } from '../utils/marketingSocialsInput.js';
-import { footageDue, footageFiles, footageLinkInfo, footageState, sameFootageLink, shootOfMakeupBooking, sizeLabel } from '../utils/workFootage.js';
+import { folderLabel, footageDue, footageFiles, footageLinkInfo, footageState, sameFootageLink, sizeLabel } from '../utils/workFootage.js';
 import { createFileRequest, dropboxEnabled, dropboxRoot, DropboxProblem, ensureFolder, listFolder, sharedLinkFor } from '../services/dropbox.js';
 import { readSharedFolder } from '../services/sharedFolder.js';
 import { dropboxFolderLink } from '../utils/dropboxFolder.js';
 import { getUserIdsByRoles, notify, NOTIFICATION_TYPES } from '../utils/notify.js';
 import { dropJobTask } from '../services/shootEdits.js';
-import { folderOnRecord, recordFolders, workFolderNow, workFolderOf } from '../services/shootDropbox.js';
+import { folderOnRecord, keptFolder, recordFolders, workFolderNow, workFolderOf } from '../services/shootDropbox.js';
 
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
 const bad = (res, message, status = 400) => {
@@ -100,16 +100,15 @@ const checkFolderLink = async (url) => {
 const linksFor = (rec, { user, marketing }) => (rec?.links ?? []).filter((l) => marketing || l.source !== 'dropbox').map((l) => linkView(l, user?._id));
 
 /**
- * One day for this viewer. Month → Artist → Bride (2026-12-23): an artist of the work sees HER folder and her upload page; anyone else
+ * One day for this viewer. Artist → Month → Bride: an artist of the work sees HER folder and her upload page; anyone else
  * the work's main folder (the lead's) and its page. A day whose folder was made before keeps it for reading, not for new uploads.
  */
 const dayView = (booking, day, rec, { user, needsContent, marketing = false, onTeam = false }) => {
   const folder = workFolderNow(booking, day, onTeam && user?.employeeId ? { id: idOf(user.employeeId), name: user.name ?? '' } : null);
-  // a Marketing shoot's makeup booking: one folder, the shoot's (its saved path may differ from the one worked out from the name)
-  const kept = (rec?.folders ?? []).find((f) => f.path === folder.path) ?? (shootOfMakeupBooking(booking) ? rec?.folders?.[0] : null);
+  const kept = keptFolder(rec, folder, booking);
   return {
     day,
-    folderName: folder.name,
+    folderName: kept ? folderLabel(kept.path, dropboxRoot()) : folder.name,
     state: footageState(rec),
     due: footageDue({ needsContent, day, today: todayIst(), rec }),
     links: linksFor(rec, { user, marketing }),
@@ -255,7 +254,7 @@ export const uploadPage = asyncHandler(async (req, res) => {
   if (!dropboxEnabled()) bad(res, 'Dropbox is not connected on this server yet — upload to Dropbox yourself and paste the link.', 409);
   const day = dayOf(req, res, a.booking);
   const rec = await recordFor(a.booking, day);
-  // an artist of the work: her own folder (Month → Artist → Bride); Marketing: the work's main folder (the lead's)
+  // an artist of the work: her own folder (Artist → Month → Bride); Marketing: the work's main folder (the lead's)
   const f = await folderOnRecord(rec, a.booking, day, a.onTeam ? { id: idOf(req.user.employeeId), name: req.user.name ?? '' } : null);
   try {
     if (!f.entry.fileRequestUrl) {
@@ -294,7 +293,7 @@ export const checkUpload = asyncHandler(async (req, res) => {
  */
 export const syncWorkFolder = async (booking, day, user) => {
   const rec = await recordFor(booking, day);
-  // every folder of the day: the old one (made before 2026-12-23) and each artist's (Month → Artist → Bride); none kept yet → the main one
+  // every folder of the day: the old one (made before 2026-12-23) and each artist's (Artist → Month → Bride); none kept yet → the main one
   let folders = recordFolders(rec);
   if (!folders.length) {
     const main = await workFolderOf(booking, day);

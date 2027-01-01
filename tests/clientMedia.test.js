@@ -7,10 +7,11 @@ const booking = { bookingNumber: 'BK-7', customerName: 'Amina K', service: 'Brid
 
 test('her folder sits inside the work folder (its first day), as "From the client"', () => {
   assert.equal(CLIENT_FOLDER, 'From the client');
-  // Month → Artist → Bride (2026-12-23): in the lead artist's folder of the bride
-  assert.equal(clientFolderPath('/Team N Works', booking, '2026-12-05', 'Anagha'), '/Team N Works/2026-12/Anagha/2026-12-05 · Amina K · BK-7/From the client');
-  assert.equal(clientFolderPath('/Team N Works/', booking, '2026-12-05', 'Anagha'), '/Team N Works/2026-12/Anagha/2026-12-05 · Amina K · BK-7/From the client', 'no double slash');
-  assert.equal(clientFolderPath('/Team N Works', booking, '2026-12-05'), '/Team N Works/2026-12/Not assigned/2026-12-05 · Amina K · BK-7/From the client', 'nobody assigned yet');
+  // Artist → Month → Bride (2026-12-28): in the lead artist's folder of the bride
+  assert.equal(clientFolderPath('/Team N Works', booking, '2026-12-05', 'Anagha'), '/Team N Works/Anagha/December 2026/Amina K 5 Dec 26/From the client');
+  assert.equal(clientFolderPath('/Team N Works/', booking, '2026-12-05', 'Anagha'), '/Team N Works/Anagha/December 2026/Amina K 5 Dec 26/From the client', 'no double slash');
+  assert.equal(clientFolderPath('/Team N Works', booking, '2026-12-05'), '/Team N Works/Not assigned/December 2026/Amina K 5 Dec 26/From the client', 'nobody assigned yet');
+  assert.equal(clientFolderPath('/Team N Works', booking, '2026-12-05', 'Anagha', { nth: 2 }), '/Team N Works/Anagha/December 2026/Amina K 5 Dec 26 (2)/From the client', 'another Amina K that day');
 });
 
 test('the upload page title names her, and is never longer than Dropbox takes', () => {

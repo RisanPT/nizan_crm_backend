@@ -19,7 +19,7 @@ import { createFileRequest, dropboxEnabled, dropboxRoot, DropboxProblem, ensureF
 import { consentForBookings } from '../services/postConsent.js';
 import { PORTFOLIO_BOOKING_FIELDS } from '../services/artistPortfolio.js';
 import { workDaysOf } from '../utils/galleryWorks.js';
-import { leadOf } from '../services/shootDropbox.js';
+import { workFolderOf } from '../services/shootDropbox.js';
 import { istDayKey, todayIst } from '../utils/istDate.js';
 import { clientFolderPath, countKinds, fileView, filesOf, newSince, receivedNotice, uploadPageTitle } from '../utils/clientMedia.js';
 import { getUserIdsByRoles, notify, NOTIFICATION_TYPES } from '../utils/notify.js';
@@ -59,7 +59,8 @@ export const ensureClientMediaLink = async (booking, user) => {
   ).lean();
   if (doc.url) return doc;
   const first = firstDayOf(booking);
-  const path = clientFolderPath(dropboxRoot(), booking, first, leadOf(booking, first)?.name ?? '');
+  const main = await workFolderOf(booking, first);
+  const path = clientFolderPath(dropboxRoot(), booking, first, main.owner, { nth: main.nth });
   await ensureFolder(path);
   const fr = await createFileRequest(path, uploadPageTitle(booking));
   // two at the same moment: the first one's link stays (the other request only sits unused in Dropbox)

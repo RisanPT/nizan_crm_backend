@@ -21,7 +21,7 @@ const linkSchema = new mongoose.Schema(
     pictureCount: { type: Number, default: null },
     totalBytes: { type: Number, default: null },
     listedAt: { type: Date, default: null },
-    // source 'dropbox': the folder this link opens (one per artist's folder, Month → Artist → Bride); '' = the day's old folder
+    // source 'dropbox': the folder this link opens (one per artist's folder, Artist → Month → Bride); '' = the day's old folder
     folderPath: { type: String, default: '' },
   },
   { _id: true },
@@ -36,7 +36,7 @@ const workFootageSchema = new mongoose.Schema(
     folderPath: { type: String, default: '' }, // in Dropbox, when the CRM made the folder
     fileRequestId: { type: String, default: '' },
     fileRequestUrl: { type: String, default: '' },
-    // Month → Artist → Bride (2026-12-23): each artist's own folder of this day, and its upload page — kept when first used (an upload,
+    // Artist → Month → Bride: each artist's own folder of this day, and its upload page — kept when first used (an upload,
     // an upload page), so the day's files are read from every one of them (services/shootDropbox.js folderOnRecord / recordFolders)
     folders: {
       type: [

@@ -231,9 +231,10 @@ await check('a model shoot gets SH-0002 and its folder under Shoots/ with Raw / 
   S.base = base;
 });
 
+const { monthFolderName: mon, dayFolderName: dmy } = await import(new URL('../../utils/workFootage.js', import.meta.url));
 await check('a shoot for a booking lives inside the bride\'s work folder', async () => {
   const at = new Date(`${addDays(today, 2)}T06:30:00Z`);
-  // Month → Artist → Bride (2026-12-23): the shoot sits in the LEAD artist's folder of the bride (the assistant's own folder is apart)
+  // Artist → Month → Bride (2026-12-23): the shoot sits in the LEAD artist's folder of the bride (the assistant's own folder is apart)
   const lead = await Employee.create({ name: 'Anagha', department: 'Artist' });
   const asst = await Employee.create({ name: 'Bisna', department: 'Artist' });
   const staff = [{ employeeId: asst._id, artistName: 'Bisna', roleType: 'assistant' }, { employeeId: lead._id, artistName: 'Anagha', roleType: 'lead' }];
@@ -242,7 +243,7 @@ await check('a shoot for a booking lives inside the bride\'s work folder', async
   const r = await pf('POST', '/shoots', boss, { title: 'Hindu bride', shootDate: addDays(today, 2), bookingId: S.booking, planned: { reels: 1 } });
   assert.equal(r.status, 201, r.text);
   const s = await shootDoc(r.body.id);
-  assert.equal(s.dropbox.path, `/Team N Works/${addDays(today, 2).slice(0, 7)}/Anagha/${addDays(today, 2)} · Amina K · BK-7001/Shoot · SH-0003 · Hindu bride`);
+  assert.equal(s.dropbox.path, `/Team N Works/Anagha/${mon(addDays(today, 2))}/Amina K ${dmy(addDays(today, 2))}/Shoot · SH-0003 · Hindu bride`);
 });
 
 await check('the editor with a Dropbox email joins the shoot folder (once); editors without one do not', async () => {
@@ -404,7 +405,7 @@ await check('gallery videos (pasted links): dry run counts; only a manager start
   assert.equal(go.status, 200, go.text);
   assert.equal(go.body.gather.on, true);
   assert.equal(go.body.gather.startedByName, 'Boss');
-  const folder = '/Team N Works/2026-11/Anu/2026-11-02 · Fathima · BK-7002/Edited'; // Video 1 is Anu's
+  const folder = '/Team N Works/Anu/November 2026/Fathima 2 Nov 26/Edited'; // Video 1 is Anu's
   const one = await PortfolioItem.findOne({ fileName: 'Video 1.mp4' }).lean();
   assert.equal(one.gather.state, 'done');
   assert.equal(one.dropboxPath, `${folder}/Video 1.mp4`);
@@ -423,7 +424,7 @@ await check('the gather goes on by itself (the slow copy finishes); failed ones 
   await runPortfolioAutomation({ now: new Date() });
   const two = await PortfolioItem.findOne({ fileName: 'Video 2.mp4' }).lean();
   assert.equal(two.gather.state, 'done');
-  assert.equal(two.dropboxPath, '/Team N Works/2026-11/Lubna/2026-11-02 · Fathima · BK-7002/Edited/Video 2.mp4', 'no artist on it: the lead\'s folder');
+  assert.equal(two.dropboxPath, '/Team N Works/Lubna/November 2026/Fathima 2 Nov 26/Edited/Video 2.mp4', 'no artist on it: the lead\'s folder');
   const counts = (await pf('GET', '/automation', boss)).body.gather;
   assert.deepEqual({ toCopy: counts.toCopy, copying: counts.copying, copied: counts.copied, failed: counts.failed }, { toCopy: 0, copying: 0, copied: 2, failed: 1 });
   const retry = await pf('POST', '/automation/gather', boss, { retry: true });

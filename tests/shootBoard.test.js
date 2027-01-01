@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { moodboardKind, cleanMoodboardItems, addToMoodboard, removeFromMoodboard, relabelMoodboard, cleanLogistics, shiftMilestones, MAX_MOODBOARD } from '../utils/shootBoard.js';
+import * as W from '../utils/workFootage.js';
 import { footageFolderName, footageFolderPath, footageLinkInfo, sameFootageLink, footageState, footageDue, sizeLabel, footageFiles } from '../utils/workFootage.js';
 
 test('moodboard: a picture shows, a video plays outside, anything else is a link', () => {
@@ -141,4 +142,24 @@ test('an uploaded PDF\'s name reads right: UTF-8 the form reader took for Latin-
   // where Cloudinary files it: plain characters only (the shown name is kept apart)
   assert.equal(storageName('Marketing Department Flow · Team N Makeovers.pdf'), 'Marketing_Department_Flow_Team_N_Makeovers');
   assert.equal(storageName('ദിയ.pdf'), 'document');
+});
+
+test('Dropbox folders: Artist → Month → Bride with her day ("Anagha/December 2027/Amina K 10 Dec 27")', () => {
+  const b = { bookingNumber: '2610229918', customerName: 'Amina K' };
+  const at = (day, days = [], opts) => W.artistFolderPath('/Team N Works/', b, day, 'Anagha', days, opts);
+  assert.equal(at('2027-12-10'), '/Team N Works/Anagha/December 2027/Amina K 10 Dec 27');
+  assert.equal(at('2027-01-05'), '/Team N Works/Anagha/January 2027/Amina K 5 Jan 27', 'no zero before the day');
+  // two days in the month: one folder of hers, a folder per day in it; a day of another month: its own month
+  assert.equal(at('2027-12-11', ['2027-12-10', '2027-12-11']), '/Team N Works/Anagha/December 2027/Amina K 10 Dec 27/11 Dec 27');
+  assert.equal(at('2027-12-11', ['2027-12-10', '2027-12-11'], { whole: true }), '/Team N Works/Anagha/December 2027/Amina K 10 Dec 27');
+  assert.equal(at('2028-01-02', ['2027-12-31', '2028-01-02']), '/Team N Works/Anagha/January 2028/Amina K 2 Jan 28');
+  assert.equal(at('2027-12-10', [], { nth: 2 }), '/Team N Works/Anagha/December 2027/Amina K 10 Dec 27 (2)');
+  // nobody assigned, no name, no day; what Dropbox refuses in a name
+  assert.equal(W.artistFolderPath('', b, '2027-12-10', ''), '/Team N Works/Not assigned/December 2027/Amina K 10 Dec 27');
+  assert.equal(W.artistFolderPath('', { bookingNumber: 'BK-1' }, '2027-12-10', 'Anu'), '/Team N Works/Anu/December 2027/BK-1 10 Dec 27');
+  assert.equal(W.artistFolderPath('', b, '', 'Anu'), '/Team N Works/Anu/No date/Amina K');
+  assert.equal(W.artistFolderPath('', { customerName: 'A/B: "C".' }, '2027-12-10', 'Anu.'), '/Team N Works/Anu/December 2027/A-B- -C- 10 Dec 27');
+  assert.equal(W.folderLabel(at('2027-12-10'), '/Team N Works'), 'Anagha/December 2027/Amina K 10 Dec 27');
+  assert.equal(W.workDayName(b, '2027-12-10'), '2027-12-10 · Amina K · 2610229918', 'what Marketing calls the day: as before');
+  assert.deepEqual(['2027-13-01', '', null, 'undated'].map(W.monthFolderName), ['', '', '', '']);
 });

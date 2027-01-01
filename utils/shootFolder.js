@@ -30,12 +30,13 @@ export const shootCode = (seq) => `SH-${String(Math.max(0, Math.floor(Number(seq
 
 /**
  * The shoot's own folder. [booking] (the work it covers, when linked) puts it inside that work's MAIN folder for the shoot day — the
- * lead artist's folder of the bride (Month → Artist → Bride, 2026-12-23): [lead] = her name, [days] = the booking's work days.
+ * lead artist's folder of the bride (Artist → Month → Bride): [lead] = her name, [days] = the booking's work
+ * days, [nth] = which bride of that name, artist and day (utils/workFootage.js brideFolderName).
  */
-export const shootFolderPath = (root, shoot, booking = null, { lead = '', days = [] } = {}) => {
+export const shootFolderPath = (root, shoot, booking = null, { lead = '', days = [], nth = 1 } = {}) => {
   const code = shoot?.code || '';
   const title = clean(shoot?.title, 70) || 'Shoot';
-  if (booking) return `${artistFolderPath(rootOf(root), booking, String(shoot.shootDate ?? ''), lead, days)}/${clean(['Shoot', code, title].filter(Boolean).join(' · '), 110)}`;
+  if (booking) return `${artistFolderPath(rootOf(root), booking, String(shoot.shootDate ?? ''), lead, days, { nth })}/${clean(['Shoot', code, title].filter(Boolean).join(' · '), 110)}`;
   return ownShootFolderPath(root, String(shoot?.shootDate ?? ''), code, shoot?.title);
 };
 

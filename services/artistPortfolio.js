@@ -9,8 +9,8 @@ import PortfolioRejection from '../models/PortfolioRejection.js';
 import { WORK_BOOKING_FIELDS, reviewsOfBookings } from './workQuality.js';
 import { reviewView, workScore, teamOfBooking } from '../utils/workReview.js';
 import { myWorkDays, photosDue, artistSafeReview, myPostView } from '../utils/artistPortfolio.js';
-import { footageState, footageFiles, shootOfMakeupBooking, sizeLabel } from '../utils/workFootage.js';
-import { recordFolders, workFolderNow } from './shootDropbox.js';
+import { folderLabel, footageState, footageFiles, sizeLabel } from '../utils/workFootage.js';
+import { keptFolder, recordFolders, workFolderNow, workFolderOf } from './shootDropbox.js';
 import { reviewOut } from '../utils/workReviewRules.js';
 import { OPEN_REJECTION_STATES, itemRejectionView, rejectionView } from '../utils/portfolioRejection.js';
 import { SUBMISSION_STATES, lookView, sentBackView } from '../utils/portfolioSubmission.js';
@@ -18,7 +18,7 @@ import { guessParts } from '../utils/workParts.js';
 import PortfolioItem from '../models/PortfolioItem.js';
 import { eventDaysOf } from '../utils/crmCare.js';
 import { istStart, istEnd } from '../utils/istDate.js';
-import { dropboxEnabled, listFolder, temporaryLink } from './dropbox.js';
+import { dropboxEnabled, dropboxRoot, listFolder, temporaryLink } from './dropbox.js';
 import { countPortfolioPosts, findPortfolioPosts } from './portfolioPosts.js';
 import { isOwnProfilePhoto } from '../utils/storyRules.js';
 
@@ -73,11 +73,11 @@ export const bookingsOf = (employeeId, { from, to }) =>
 
 const servicesOf = (b) => [...new Set([b.service, ...(b.bookingItems ?? []).map((i) => i?.service)].map((s) => String(s ?? '').trim()).filter(Boolean))].slice(0, 4);
 
-/** Her own folder of the day (Month → Artist → Bride, 2026-12-23) and its upload page, when made; [me] = { id, name } or null. */
+/** Her own folder of the day (Artist → Month → Bride) and its upload page, when made; [me] = { id, name } or null. */
 const herFolder = (booking, day, rec, me) => {
   const folder = workFolderNow(booking, day, me);
-  const kept = (rec?.folders ?? []).find((f) => f.path === folder.path) ?? (shootOfMakeupBooking(booking) ? rec?.folders?.[0] : null);
-  return { folderName: folder.name, uploadPage: kept?.fileRequestUrl ?? '' };
+  const kept = keptFolder(rec, folder, booking);
+  return { folderName: kept ? folderLabel(kept.path, dropboxRoot()) : folder.name, uploadPage: kept?.fileRequestUrl ?? '' };
 };
 
 const rawOf = (booking, day, rec, today, me = null) => {
@@ -219,7 +219,7 @@ export const rawFilesOf = async (booking, day, me = null) => {
   // every folder of the day: the one made before 2026-12-23 and each artist's (none kept yet: the main one — nothing can be in it)
   const folders = recordFolders(rec);
   const files = [];
-  for (const f of folders.length ? folders : [workFolderNow(booking, day)]) files.push(...footageFiles(await listFolder(f.path)).files);
+  for (const f of folders.length ? folders : [await workFolderOf(booking, day)]) files.push(...footageFiles(await listFolder(f.path)).files);
   out.more = Math.max(0, files.length - MAX_LINKED_FILES);
   out.files = await limited(files.slice(0, MAX_LINKED_FILES), 6, async (f) => {
     let url = '';

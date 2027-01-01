@@ -129,9 +129,9 @@ const B1 = await raw({ bookingNumber: 'BK-1', customerName: 'Amina K', selectedD
 const B2 = await raw({ bookingNumber: 'BK-2', customerName: 'Fathima Z', selectedDates: ['2026-12-06', '2026-12-07'], assignedStaff: [staff(nihala)] });
 const B3 = await raw({ bookingNumber: 'BK-3', customerName: 'Sana', email: 'sana@e2e.test', selectedDates: ['2026-12-08'], assignedStaff: [] });
 const B4 = await raw({ bookingNumber: 'BK-4', customerName: 'Rida', selectedDates: ['2026-12-09'], assignedStaff: [] });
-// Month → Artist → Bride (2026-12-23): in the lead artist's folder of the bride — the bride's own folder even for 2 days (no day subfolder)
-const FOLDER1 = '/Team N Works/2026-12/Nihala P T/2026-12-05 · Amina K · BK-1/From the client';
-const FOLDER2 = '/Team N Works/2026-12/Nihala P T/2026-12-06 · Fathima Z · BK-2/From the client';
+// Artist → Month → Bride (2026-12-28): in the lead artist's folder of the bride — the bride's own folder even for 2 days (no day subfolder)
+const FOLDER1 = '/Team N Works/Nihala P T/December 2026/Amina K 5 Dec 26/From the client';
+const FOLDER2 = '/Team N Works/Nihala P T/December 2026/Fathima Z 6 Dec 26/From the client';
 const toMarketing = () => Notification.find({ recipient: mkt.user._id, type: 'client_media_received' }).sort({ createdAt: 1 }).lean();
 
 console.log('Dropbox off');
@@ -362,6 +362,14 @@ await check('no link on the page when Dropbox is off; a link made then if the bo
   assert.equal(slow.status, 200);
   assert.doesNotMatch(slow.html, /Share your photos/);
   assert.equal((await page('nope')).status, 404);
+});
+
+await check('another bride of the same name, lead artist and day: her photos go in a folder of her own, with her booking number', async () => {
+  const twin = await raw({ bookingNumber: 'BK-21', customerName: 'amina k', selectedDates: ['2026-12-05'], assignedStaff: [staff(nihala)] });
+  const r = await call('POST', `/bookings/${twin}/client-media`, sales, {});
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal((await ClientMedia.findOne({ bookingId: twin }).lean()).folderPath, '/Team N Works/Nihala P T/December 2026/amina k 5 Dec 26 (2)/From the client');
+  assert.equal((await ClientMedia.findOne({ bookingId: B1 }).lean()).folderPath, FOLDER1);
 });
 
 noCloudinary();

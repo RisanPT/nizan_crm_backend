@@ -56,36 +56,64 @@ export const footageFolderPath = (root, booking, day) => {
   return `${rootOf(root)}/${String(day).slice(0, 7)}/${footageFolderName(booking, day)}`;
 };
 
-// ── Month → Artist → Bride (2026-12-23, the user) ─────────────────────────────────────────────────────────────────────────────
-// From now on each artist's files of a work go in HER folder of the month, in a folder named after the bride:
-//   "/Team N Works/2026-12/Anagha/2026-12-27 · Amina K · 2610229918"
+// ── Artist → Month → Bride (2026-12-28, the user; Month → Artist → Bride from 2026-12-23) ────────────────────────────────────────
+// Each artist has ONE folder; in it a folder per month, and in that a folder per bride, named after her and her day:
+//   "/Team N Works/Anagha/December 2027/Amina K 10 Dec 27"
 // Several artists on a work: each uploads into the bride's folder under her own name. The work's MAIN folder (the bride's own photos,
 // the Creative Director's finished files, a shoot linked to the work) is the LEAD artist's. A bride with several work days in that month
-// has one folder, with a folder per day in it (".../2026-12-28"), so each day's footage stays apart. Folders made before stay where they
-// are (WorkFootage.folderPath) and are still read; a Marketing shoot's makeup booking still uses its shoot's folder.
+// has one folder (her first day's), with a folder per day in it (".../11 Dec 27"), so each day's footage stays apart. Two brides of one
+// name, artist and day would share a folder: the second one's is "… (2)" (services/shootDropbox.js workFolderOf).
+// Folders made before stay where they are and are still used by the works that have them (WorkFootage.folders / folderPath); a Marketing
+// shoot's makeup booking still uses its shoot's folder.
 
-/** The folder of an artist with no name (nobody assigned yet). */
+/** The folder of an artist with no name (nobody assigned yet), and of a work with no day. */
 export const NO_ARTIST_FOLDER = 'Not assigned';
+const NO_MONTH_FOLDER = 'No date';
 
-/** The bride's folder name: "2026-12-27 · Amina K · 2610229918" (her first work day in that month · name · booking). */
-export const brideFolderName = (booking, firstDay) =>
-  cleanName([firstDay, booking?.customerName, booking?.bookingNumber].map((p) => cleanName(p, 60)).filter(Boolean).join(' · '), 120) || 'Work';
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** "2027-12-10" → "December 2027" (in full: "Dec 27" reads as the 27th of December); '' when [day] is not a day. */
+export const monthFolderName = (day) => {
+  const m = /^(\d{4})-(0[1-9]|1[0-2])(?!\d)/.exec(String(day ?? ''));
+  return m ? `${MONTHS[Number(m[2]) - 1]} ${m[1]}` : '';
+};
+
+/** "2027-12-10" → "10 Dec 27"; '' when [day] is not a day. */
+export const dayFolderName = (day) => {
+  const d = /^\d{2}(\d{2})-(0[1-9]|1[0-2])-(\d{2})$/.exec(String(day ?? ''));
+  return d ? `${Number(d[3])} ${MONTHS[Number(d[2]) - 1].slice(0, 3)} ${d[1]}` : '';
+};
+
+/** A work day's NAME in the CRM (Marketing's assets, notices and tasks), not a folder: "2026-12-27 · Amina K · 2610229918". */
+export const workDayName = (booking, day) =>
+  cleanName([day, booking?.customerName, booking?.bookingNumber].map((p) => cleanName(p, 60)).filter(Boolean).join(' · '), 120) || 'Work';
+
+/** The bride's folder name: her name and her (first) work day in that month, nothing else — "Amina K 10 Dec 27". [nth] = 2: another
+ *  bride of the same name, artist and day has that one already → "Amina K 10 Dec 27 (2)". */
+export const brideFolderName = (booking, firstDay, { nth = 1 } = {}) => {
+  const bride = cleanName(booking?.customerName, 60) || cleanName(booking?.bookingNumber, 40) || 'Work';
+  return [bride, dayFolderName(firstDay), nth > 1 ? `(${nth})` : ''].filter(Boolean).join(' ');
+};
+
+/** The work days ([days] and [day]) in [day]'s month, first first. */
+const daysInMonth = (day, days) => [...new Set([...(days ?? []).map(String), day].filter((x) => x.slice(0, 7) === day.slice(0, 7)))].sort();
 
 /**
- * Where [artistName]'s files of [day] of [booking] go: "<root>/<YYYY-MM>/<artist>/<bride folder>[/<day>]". [days] = the booking's work
- * days (a folder per day when it has more than one in that month). A Marketing shoot's makeup booking: its shoot's folder.
+ * Where [artistName]'s files of [day] of [booking] go: "<root>/<artist>/<December 2027>/<bride folder>[/<day>]". [days] = the booking's work
+ * days (a folder per day when it has more than one in that month); [whole] = the bride's folder itself, never a day's. [nth]: see
+ * brideFolderName. A Marketing shoot's makeup booking: its shoot's folder.
  */
-export const artistFolderPath = (root, booking, day, artistName, days = []) => {
+export const artistFolderPath = (root, booking, day, artistName, days = [], { nth = 1, whole = false } = {}) => {
   const shoot = shootOfMakeupBooking(booking);
   if (shoot) return ownShootFolderPath(root, day, shoot.code, shoot.title);
   const d = String(day ?? '');
-  const month = d.slice(0, 7);
-  const inMonth = [...new Set([...(days ?? []).map(String), d].filter((x) => x.slice(0, 7) === month))].sort();
-  const bride = `${rootOf(root)}/${month}/${cleanName(artistName, 60) || NO_ARTIST_FOLDER}/${brideFolderName(booking, inMonth[0])}`;
-  return inMonth.length > 1 ? `${bride}/${d}` : bride;
+  const inMonth = daysInMonth(d, days);
+  const month = `${rootOf(root)}/${cleanName(artistName, 60) || NO_ARTIST_FOLDER}/${monthFolderName(d) || NO_MONTH_FOLDER}`;
+  const bride = `${month}/${brideFolderName(booking, inMonth[0], { nth })}`;
+  return inMonth.length > 1 && !whole ? `${bride}/${dayFolderName(d)}` : bride;
 };
 
-/** A folder as people read it: its path under [root] ("2026-12/Anagha/2026-12-27 · Amina K · 2610229918"). */
+/** A folder as people read it: its path under [root] ("Anagha/December 2027/Amina K 10 Dec 27"). */
 export const folderLabel = (path, root) => {
   const p = String(path ?? '');
   const r = `${rootOf(root)}/`;

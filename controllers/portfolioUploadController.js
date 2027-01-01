@@ -85,7 +85,7 @@ const versionItemFor = async (req, res, booking, me) => {
 
 /**
  * The work day an ARTIST sends a file of ([kind] 'raw' | 'submission'): one of her works, a day of it that has come, a file that kind
- * takes, Dropbox on → { booking, day, file, folder (HER folder of the day — Month → Artist → Bride, made and kept on the day's record),
+ * takes, Dropbox on → { booking, day, file, folder (HER folder of the day — Artist → Month → Bride, made and kept on the day's record),
  * who (her first name) }.
  */
 const artistUploadDay = async (req, res, kind, notArtist) => {
@@ -187,7 +187,7 @@ export const startEditedUpload = asyncHandler(async (req, res) => {
 
 // @route POST /api/work-footage/edits/:editId/upload { fileName, size, note } — a Marketing editor starts sending the finished file of an
 // edit job (or the head, for them) → { id, chunkBytes, offset: 0, … }. It goes in the work day's folder of the first artist ticked for
-// it — Month → Artist → Bride → "Edited/Reel 1 v2 · Shahala.mp4" — (the lead's when none is ticked); finished, it is the job's new
+// it — Artist → Month → Bride → "Edited/Reel 1 v2 · Shahala.mp4" — (the lead's when none is ticked); finished, it is the job's new
 // version, waiting for the head (controllers/workEditController.js finishWorkEditUpload).
 export const startWorkEditUpload = asyncHandler(async (req, res) => {
   const edit = await editForUpload(req, res);

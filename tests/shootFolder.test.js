@@ -7,16 +7,16 @@ test('shoot numbers and folders: own shoots under Shoots/, booking shoots inside
   assert.equal(F.shootCode(12345), 'SH-12345');
   const own = F.shootFolderPath('/Team N Works/', { code: 'SH-0042', title: 'Model lookbook: Dec/Jan', shootDate: '2026-12-20' });
   assert.equal(own, '/Team N Works/Shoots/2026-12/2026-12-20 · SH-0042 · Model lookbook- Dec-Jan');
-  // a shoot linked to a booking: in the LEAD artist's folder of the bride (Month → Artist → Bride, 2026-12-23)
+  // a shoot linked to a booking: in the LEAD artist's folder of the bride (Artist → Month → Bride)
   const shoot = { code: 'SH-0043', title: 'Hindu bride', shootDate: '2026-12-21' };
   const booking = { bookingNumber: 'BK-1234', customerName: 'Amina', service: 'Bridal Makeup' };
   const booked = F.shootFolderPath('/Team N Works', shoot, booking, { lead: 'Anagha', days: ['2026-12-21'] });
-  assert.equal(booked, '/Team N Works/2026-12/Anagha/2026-12-21 · Amina · BK-1234/Shoot · SH-0043 · Hindu bride');
+  assert.equal(booked, '/Team N Works/Anagha/December 2026/Amina 21 Dec 26/Shoot · SH-0043 · Hindu bride');
   // nobody assigned yet; a 2-day bride: the shoot day's own subfolder
-  assert.equal(F.shootFolderPath('/Team N Works', shoot, booking), '/Team N Works/2026-12/Not assigned/2026-12-21 · Amina · BK-1234/Shoot · SH-0043 · Hindu bride');
+  assert.equal(F.shootFolderPath('/Team N Works', shoot, booking), '/Team N Works/Not assigned/December 2026/Amina 21 Dec 26/Shoot · SH-0043 · Hindu bride');
   assert.equal(
     F.shootFolderPath('/Team N Works', shoot, booking, { lead: 'Anagha', days: ['2026-12-20', '2026-12-21'] }),
-    '/Team N Works/2026-12/Anagha/2026-12-20 · Amina · BK-1234/2026-12-21/Shoot · SH-0043 · Hindu bride',
+    '/Team N Works/Anagha/December 2026/Amina 20 Dec 26/21 Dec 26/Shoot · SH-0043 · Hindu bride',
   );
   assert.equal(F.subPath(own, 'raw'), `${own}/01 Raw`);
   assert.equal(F.subPath(own, 'final'), `${own}/03 Final`);

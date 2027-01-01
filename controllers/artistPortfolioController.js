@@ -167,7 +167,7 @@ export const uploadMyPhotos = asyncHandler(async (req, res) => {
   const rec = await footageRecordFor(booking, day);
   const me_ = await Employee.findById(me).select('name').lean();
   const who = safeName(String(me_?.name ?? req.user.name ?? '').split(/\s+/)[0]);
-  // her own folder of the day (Month → Artist → Bride; a Marketing shoot's makeup: its shoot's folder), kept on the day's record
+  // her own folder of the day (Artist → Month → Bride; a Marketing shoot's makeup: its shoot's folder), kept on the day's record
   const { path } = await folderOnRecord(rec, booking, day, { id: me, name: me_?.name ?? req.user.name ?? '' });
   try {
     await ensureFolder(path);
