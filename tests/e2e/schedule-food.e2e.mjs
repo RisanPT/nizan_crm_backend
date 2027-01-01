@@ -316,6 +316,72 @@ await check('a request outside the rules counts only once approved', async () =>
   assert.equal(other.status, 400, '"other" needs an amount');
 });
 
+// ── the split-up: who leads, why, and an amount changed by hand ─────────────────────────────────────────────────────────────────
+const SPLIT = '2026-11-20';
+const split = await work(SPLIT, '04:30', '08:30', { assignedStaff: [staff(asha, 'lead', 'Makeup'), staff(beena, 'assistant', 'Hair'), staff(chitra, 'assistant', 'Hair')] });
+const splitDay = async (token = accounts.token) => (await api('GET', `?from=${SPLIT}&to=${SPLIT}`, token)).body;
+const id = (e) => String(e._id);
+const amountBody = (over = {}) => ({ bookingId: id(split), day: SPLIT, meal: 'breakfast', personKeys: [id(beena)], amount: 100, reason: 'the client gave food', ...over });
+
+await check('the lead of the work, and the amount of the rules for each meal', async () => {
+  const r = await splitDay();
+  assert.deepEqual(r.jobs.map((j) => [j.person, j.lead, j.ruleAmounts]), [['Asha', true, { breakfast: 250 }], ['Beena', false, { breakfast: 250 }], ['Chitra', false, { breakfast: 250 }]]);
+  assert.deepEqual([r.works[0].foodCost, r.works[0].check, r.totals.total], [750, [], 750]);
+});
+
+await check('Accounts types another amount with a reason: the work, the person and the totals follow; who and when is kept', async () => {
+  const put = await api('PUT', '/amount', accounts.token, amountBody());
+  assert.deepEqual([put.status, put.body.changed], [200, 1]);
+  const r = await splitDay();
+  const j = r.jobs.find((x) => x.person === 'Beena');
+  assert.deepEqual([j.total, j.ruleAmounts.breakfast, j.changed.breakfast.reason, j.changed.breakfast.byName], [100, 250, 'the client gave food', 'accounts']);
+  assert.deepEqual([r.works[0].foodCost, r.totals.breakfast, r.people.find((p) => p.person === 'Beena').total, r.plan[0].amount], [600, 600, 100, 600]);
+  assert.equal(await mongoose.connection.collection('foodamountchanges').countDocuments(), 1);
+});
+
+await check('the same for several people at once; then back to the rules, with the log kept', async () => {
+  const keys = [id(asha), id(beena), id(chitra)];
+  assert.equal((await api('PUT', '/amount', accounts.token, amountBody({ personKeys: keys, amount: 150, reason: 'light food' }))).body.changed, 3);
+  assert.equal((await splitDay()).works[0].foodCost, 450);
+  assert.equal((await api('PUT', '/amount', accounts.token, amountBody({ personKeys: keys, amount: null, reason: '' }))).body.changed, 3);
+  const r = await splitDay();
+  assert.deepEqual([r.works[0].foodCost, r.jobs.map((j) => Object.keys(j.changed).length)], [750, [0, 0, 0]]);
+  assert.deepEqual(r.jobs.find((j) => j.person === 'Beena').changeLog.map((h) => h.amount), [null, 150, 100]);
+});
+
+await check('refused: no reason, a wrong amount, the same amount, a meal not given there, a stranger, another day', async () => {
+  const no = async (over, status = 400) => assert.equal((await api('PUT', '/amount', accounts.token, amountBody(over))).status, status, JSON.stringify(over));
+  await no({ reason: '  ' });
+  for (const amount of [-1, 100001, 'abc', undefined, '100']) await no({ amount });
+  await no({ amount: 250 });
+  await no({ amount: null });
+  await no({ meal: 'other' });
+  await no({ meal: 'dinner' }, 409);
+  await no({ personKeys: [id(devi)] }, 409);
+  await no({ personKeys: [] });
+  await no({ personKeys: [{ $gt: '' }] }, 409);
+  await no({ bookingId: 'x' });
+  await no({ day: '2026-11-21' }, 409);
+  assert.equal((await splitDay()).works[0].foodCost, 750);
+});
+
+await check('who may change it: Accounts and the Accounts dashboard permission; the CEO reads only, artists and others nothing', async () => {
+  assert.equal((await api('PUT', '/amount', manager.token, amountBody({ amount: 90 }))).status, 200);
+  for (const who of [ceo, artist, noPerm]) assert.equal((await api('PUT', '/amount', who.token, amountBody({ amount: 10 }))).status, 403);
+  assert.equal((await api('PUT', '/amount', null, amountBody())).status, 401);
+  const r = await splitDay(ceo.token);
+  assert.equal(r.jobs.find((j) => j.person === 'Beena').changed.breakfast.amount, 90);
+});
+
+await check('the work moves to 7 am: the typed amount is not used and the work is marked; it can be taken off', async () => {
+  await Booking.updateOne({ _id: split._id }, { $set: { serviceStart: ist(SPLIT, '07:00'), serviceEnd: ist(SPLIT, '11:00') } });
+  let r = await splitDay();
+  assert.deepEqual([r.works[0].foodCost, r.works[0].check, r.jobs.find((j) => j.person === 'Beena').unusedChanges], [0, ['change_unused'], ['breakfast']]);
+  assert.equal((await api('PUT', '/amount', accounts.token, amountBody({ amount: null, reason: '' }))).status, 200);
+  r = await splitDay();
+  assert.deepEqual(r.works[0].check, []);
+});
+
 server.close();
 await mongoose.connection.dropDatabase();
 await mongoose.disconnect();

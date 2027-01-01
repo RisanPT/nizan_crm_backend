@@ -2,6 +2,7 @@
 // day, their hours, and the result for the Artist Food screen (the user's Excel: Per Person, By Date, All Works, Job Entries, Requests).
 import Booking from '../models/Booking.js';
 import FoodAllowance from '../models/FoodAllowance.js';
+import FoodAmountChange from '../models/FoodAmountChange.js';
 import FoodRequest from '../models/FoodRequest.js';
 import FoodScheduleRules from '../models/FoodScheduleRules.js';
 import { BRIDE_TEAM_FIELDS, loadBrideTeams } from './brideRecord.js';
@@ -9,7 +10,7 @@ import { teamLine } from '../utils/brideTeam.js';
 import { dayTeamOf, workDaysOf } from '../utils/galleryWorks.js';
 import { artistDays, istTime } from '../utils/myWorks.js';
 import { addDays, istEnd, istStart, todayIst } from '../utils/istDate.js';
-import { cleanFoodRules, foodForJobs, foodPlan, forecastFood, mealRate, summarise, workRows, SCHEDULE_MEALS } from '../utils/scheduleFood.js';
+import { cleanFoodRules, foodForJobs, foodPlan, forecastFood, mealRate, summarise, workChecks, workRows, SCHEDULE_MEALS } from '../utils/scheduleFood.js';
 
 /** Bookings that are not works at all (as the calendar: cancelled, lost, or still a request). Postponed works stay — not paid. */
 const NOT_WORK = new Set(['cancelled', 'canceled', 'rejected', 'lost', 'draft', 'pending']);
@@ -118,13 +119,14 @@ export const jobsOf = (bookings, teams, from, to) => {
           end: own ? own.end : time.end,
           roles: rolesOf(team, m),
           outsource: isOutsource(team, m),
+          lead: m.roleType === 'lead', // marked lead on this day's work (Manage Booking): the Forecast's "team lead" filter
           trialOnly: false,
         });
       }
       // The bride's trial artist who is not on the work that day: listed, not paid (the user's rule, 2026-12-23).
       for (const t of team?.trial ?? []) {
         if (crew.some((m) => (t.id ? m.id === t.id : lc(m.name) === lc(t.name)))) continue;
-        jobs.push({ ...base, personKey: t.id || `n:${lc(t.name)}`, person: String(t.name ?? '').trim(), employeeId: t.id || null, start: time.start, end: time.end, roles: 'Trial', outsource: !!t.outsource, trialOnly: true });
+        jobs.push({ ...base, personKey: t.id || `n:${lc(t.name)}`, person: String(t.name ?? '').trim(), employeeId: t.id || null, start: time.start, end: time.end, roles: 'Trial', outsource: !!t.outsource, lead: false, trialOnly: true });
       }
     }
   }
@@ -168,15 +170,16 @@ export { requestJson };
  * (works[].forecast, days[].forecast, totals.forecast, planForecast), never in what a person is due — an older app simply ignores it.
  */
 export const scheduleFood = async (from, to, { today = todayIst() } = {}) => {
-  const [bookings, rules, allowances, requests] = await Promise.all([
+  const [bookings, rules, allowances, requests, changes] = await Promise.all([
     loadWorks(from, to),
     loadFoodRules(),
     FoodAllowance.find({}).lean(),
     FoodRequest.find({ day: { $gte: from, $lte: to } }).sort({ day: 1, createdAt: 1 }).lean(),
+    FoodAmountChange.find({ day: { $gte: from, $lte: to } }).lean(),
   ]);
   const teams = await loadBrideTeams(bookings);
   const { works, jobs } = jobsOf(bookings, teams, from, to);
-  const { jobs: priced, missingRates } = foodForJobs(jobs, { rules, allowances });
+  const { jobs: priced, missingRates } = foodForJobs(jobs, { rules, allowances, changes });
   const reqs = requests.map(requestJson);
   const sum = summarise(priced, reqs.filter((q) => q.status === 'approved'));
   const forecast = forecastFood(workRows(works, priced), { rules, allowances, today });
@@ -187,6 +190,8 @@ export const scheduleFood = async (from, to, { today = todayIst() } = {}) => {
     ...(byDay.get(day) ?? { day, heads: noHeads, food: 0, requests: 0, total: 0 }),
     forecast: forecast.days.get(day) ?? { heads: noHeads, food: 0 },
   }));
+  const jobsOfWork = new Map();
+  for (const j of priced) jobsOfWork.set(`${j.bookingId}|${j.day}`, [...(jobsOfWork.get(`${j.bookingId}|${j.day}`) ?? []), j]);
   const unpriced = new Map([...missingRates, ...forecast.missingRates].map((r) => [`${r.day}|${SCHEDULE_MEALS.indexOf(r.meal)}`, r]));
   const rates = Object.fromEntries(SCHEDULE_MEALS.map((m) => [m, mealRate(allowances, m, to)]));
   return {
@@ -196,7 +201,7 @@ export const scheduleFood = async (from, to, { today = todayIst() } = {}) => {
     rates,
     missingRates: [...unpriced.keys()].sort().map((k) => unpriced.get(k)),
     today,
-    works: forecast.works,
+    works: forecast.works.map((w) => ({ ...w, check: workChecks(w, jobsOfWork.get(`${w.bookingId}|${w.day}`)) })),
     jobs: priced,
     plan: foodPlan(priced, rules),
     planForecast: forecast.plan,

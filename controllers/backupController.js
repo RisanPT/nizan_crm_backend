@@ -11,7 +11,7 @@ const DEPARTMENT_COLLECTIONS = {
   accounts: ['Collection', 'Expense', 'AdminExpense', 'Subscription', 'Salary',
     'SalaryIncrement', 'SalesReturn', 'BankAccount', 'BankStatementLine',
     'ChartOfAccount', 'JournalEntry', 'AccountingSetting', 'GstSetting',
-    'AccountReport', 'DepreciationRun', 'Budget', 'FixedExpense'],
+    'AccountReport', 'DepreciationRun', 'Budget', 'FixedExpense', 'FoodAmountChange'],
   finance: ['Asset', 'BankAccount', 'Budget', 'JournalEntry', 'ChartOfAccount',
     'MonthlyTarget', 'CeoDecision', 'DepartmentReport'],
   hr: ['Employee', 'Attendance', 'HraRecord', 'Salary', 'SalaryIncrement',

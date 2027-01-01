@@ -6,8 +6,9 @@ import Employee from '../models/Employee.js';
 import FoodRequest from '../models/FoodRequest.js';
 import FoodScheduleRules from '../models/FoodScheduleRules.js';
 import FoodAllowance from '../models/FoodAllowance.js';
+import FoodAmountChange from '../models/FoodAmountChange.js';
 import { MAX_RANGE_DAYS, daysBetween, loadFoodRules, requestJson, scheduleFood } from '../services/scheduleFood.js';
-import { mealRate, validateFoodRules } from '../utils/scheduleFood.js';
+import { changeKey, mealRate, SCHEDULE_MEALS, SCHEDULE_MEAL_LABELS, validateFoodRules } from '../utils/scheduleFood.js';
 import { addDays, parseDayParam } from '../utils/istDate.js';
 import { LEADERSHIP_ROLES } from '../utils/leadership.js';
 
@@ -76,6 +77,65 @@ export const updateFoodRules = async (req, res) => {
     res.json({ rules: checked.rules, updatedByName: saved.updatedByName || '', updatedAt: saved.updatedAt });
   } catch (e) {
     fail(res, e);
+  }
+};
+
+/**
+ * PUT /api/schedule-food/amount { bookingId, day, meal, personKeys: [..], amount, reason } — another amount for the meal of one person (or
+ * several) on one work. amount null, or the rules' own amount, = back to the rules. A meal the rules do not give there is a request.
+ */
+export const changeFoodAmount = async (req, res) => {
+  try {
+    mayWrite(req);
+    const b = req.body ?? {};
+    if (!mongoose.isValidObjectId(b.bookingId)) throw bad('That work is not valid.');
+    const bookingId = String(b.bookingId);
+    const day = dayOf(b.day, 'The day');
+    const meal = String(b.meal ?? '').trim();
+    if (!SCHEDULE_MEALS.includes(meal)) throw bad('Pick the meal.');
+    const keys = [...new Set((Array.isArray(b.personKeys) ? b.personKeys : []).map((k) => String(k ?? '').trim()).filter(Boolean))];
+    if (!keys.length || keys.length > 30) throw bad('Pick the person.');
+    const toRules = b.amount === null;
+    const amount = toRules ? null : Math.round(typeof b.amount === 'number' ? b.amount : Number.NaN);
+    if (!toRules && !(amount >= 0 && amount <= 100000)) throw bad('The amount must be ₹0 to ₹1,00,000.');
+    const reason = String(b.reason ?? '').trim();
+    if (!toRules && !reason) throw bad('Say why (the reason).');
+    if (reason.length > 300) throw bad('The reason can have 300 letters at most.');
+
+    // what the rules give on that work today, read again: the team or the time may have changed since the screen was loaded
+    const { jobs } = await scheduleFood(day, day);
+    const rows = keys.map((personKey) => {
+      const job = jobs.find((j) => j.bookingId === bookingId && j.personKey === personKey);
+      const given = !!job && meal in job.ruleAmounts;
+      if (!toRules && !given) throw bad(`${SCHEDULE_MEAL_LABELS[meal]} is not given to ${job?.person || 'that person'} on this work now. Load the page again.`, 409);
+      const ruleAmount = given ? job.ruleAmounts[meal] : null;
+      const before = job?.changed[meal]?.amount ?? null;
+      const next = amount === ruleAmount ? null : amount;
+      return { personKey, person: job?.person ?? '', ruleAmount, next, same: next === before && !job?.unusedChanges.includes(meal) };
+    });
+    const change = rows.filter((r) => !r.same);
+    if (!change.length) throw bad(toRules || rows.every((r) => r.next === null) ? 'That is already the amount of the rules.' : 'That is already the amount.');
+    const at = new Date();
+    const byName = req.user?.name ?? '';
+    await FoodAmountChange.bulkWrite(
+      change.map((r) => {
+        const value = { amount: r.next, ruleAmount: r.ruleAmount, reason };
+        const _id = changeKey({ bookingId, day, personKey: r.personKey, meal });
+        return {
+          updateOne: {
+            filter: { _id },
+            update: {
+              $set: { bookingId, day, personKey: r.personKey, meal, ...(r.person ? { person: r.person } : {}), ...value, updatedBy: req.user?._id ?? null, updatedByName: byName },
+              $push: { history: { $each: [{ ...value, byName, at }], $slice: -20 } },
+            },
+            upsert: !toRules,
+          },
+        };
+      }),
+    );
+    res.json({ ok: true, changed: change.length });
+  } catch (e) {
+    fail(res, e.code === 11000 ? bad('Somebody changed it at the same moment. Try again.', 409) : e);
   }
 };
 

@@ -24,6 +24,10 @@
 // that nobody is assigned to yet is counted with the food of FORECAST_PEOPLE people, by these same rules and rates (forecastFood). It
 // is always kept apart from the food people are due: it is in no one's total, and it is gone as soon as the team is assigned.
 //
+// A CHANGED AMOUNT (2027-01-01, the user: "warning + change amount"): Accounts may type another amount, with a reason, for one person's
+// meal on one work (models/FoodAmountChange.js). It counts instead of the rate while the rules still give her that meal on that work;
+// ₹0 = no meal there, and her other work that day does not get it instead. WHAT TO CHECK on a work: workChecks.
+//
 // Pure — tests/scheduleFood.test.js reproduces the user's Excel to the rupee.
 
 import { ruleFor } from './foodAllowance.js';
@@ -123,6 +127,9 @@ export const mealRate = (allowances, meal, day) => {
   return rule && Number.isFinite(Number(rule.amountPerHead)) ? Number(rule.amountPerHead) : null;
 };
 
+/** One person's meal on one work: what a changed amount is kept under. */
+export const changeKey = (c) => [c?.bookingId, c?.day, c?.personKey, c?.meal].map((x) => String(x ?? '')).join('|');
+
 const byStart = (a, b) =>
   (minutesOf(a.start) ?? 9999) - (minutesOf(b.start) ?? 9999) ||
   (minutesOf(a.end) ?? 9999) - (minutesOf(b.end) ?? 9999) ||
@@ -130,37 +137,65 @@ const byStart = (a, b) =>
 
 /**
  * The food of every job. [jobs] = [{ personKey, person, employeeId, day, start, end, status, trialOnly, bookingId, bookingNumber, … }].
- * → the same jobs, in day / person / time order, each with { note, noteText, back, meals: { breakfast…dinner: rupees }, total }, plus
- * `missingRates` = [{ meal, day }] for meals earned on a day with no rate set.
+ * → the same jobs, in day / person / time order, each with { note, noteText, back, meals: { breakfast…dinner: rupees }, total } and why:
+ *   ruleAmounts — { meal: rupees | null (no rate) } for the meals the rules give her on this work
+ *   paidOn      — { meal: { bookingNumber, client, start, end } } for a meal her hours earn here but an earlier work that day gave
+ *   changed     — { meal: { amount, ruleAmount, reason, byName, at } } typed by Accounts ([changes] = the FoodAmountChange records)
+ *   unusedChanges — meals with a typed amount that the rules do not give here any more (the time or the team changed after it)
+ *   changeLog   — [{ meal, amount, ruleAmount, reason, byName, at }] every change ever made, the newest first
+ * plus `missingRates` = [{ meal, day }] for meals earned on a day with no rate set.
  */
-export const foodForJobs = (jobs, { rules = DEFAULT_FOOD_RULES, allowances = [] } = {}) => {
+export const foodForJobs = (jobs, { rules = DEFAULT_FOOD_RULES, allowances = [], changes = [] } = {}) => {
   const r = cleanFoodRules(rules);
-  const paid = new Map(); // personKey|day → Set(meal)
+  const typed = new Map((changes ?? []).map((c) => [changeKey(c), c]));
+  const paid = new Map(); // personKey|day → Map(meal → the job that gave it)
   const missing = new Map();
   const sorted = [...(jobs ?? [])].sort((a, b) => String(a.day).localeCompare(String(b.day)) || String(a.person ?? '').localeCompare(String(b.person ?? '')) || byStart(a, b));
   const out = sorted.map((job) => {
     const note = jobNote(job);
     const meals = { breakfast: 0, lunch: 0, snacks: 0, dinner: 0 };
     const earned = { breakfast: false, lunch: false, snacks: false, dinner: false }; // paid to this job (a missing rate pays ₹0)
+    const ruleAmounts = {};
+    const paidOn = {};
+    const changed = {};
+    const records = typed.size ? SCHEDULE_MEALS.map((meal) => typed.get(changeKey({ ...job, meal }))).filter(Boolean) : [];
+    const isTyped = (c) => c?.amount != null;
     let back = null;
     if (note === 'ok') {
       const start = minutesOf(job.start);
       back = minutesOf(job.end) + r.travelMinutes;
       const can = mealsEarned(start, back, r);
       const key = `${job.personKey}|${job.day}`;
-      const done = paid.get(key) ?? new Set();
+      const done = paid.get(key) ?? new Map();
       for (const meal of SCHEDULE_MEALS) {
-        if (!can[meal] || done.has(meal)) continue;
-        done.add(meal);
-        earned[meal] = true;
+        if (!can[meal]) continue;
+        const first = done.get(meal);
+        if (first) {
+          paidOn[meal] = { bookingNumber: first.bookingNumber ?? '', client: first.client ?? '', start: first.start, end: first.end };
+          continue;
+        }
+        done.set(meal, job);
         const rate = mealRate(allowances, meal, job.day);
+        ruleAmounts[meal] = rate;
+        const c = records.find((x) => x.meal === meal);
+        if (isTyped(c)) {
+          changed[meal] = { amount: c.amount, ruleAmount: c.ruleAmount ?? null, reason: c.reason ?? '', byName: c.updatedByName ?? '', at: c.updatedAt ?? null };
+          meals[meal] = c.amount;
+          earned[meal] = c.amount > 0;
+          continue;
+        }
+        earned[meal] = true;
         if (rate == null) missing.set(`${meal}|${job.day}`, { meal, day: job.day });
         meals[meal] = rate ?? 0;
       }
       paid.set(key, done);
     }
     const total = SCHEDULE_MEALS.reduce((s, m) => s + meals[m], 0);
-    return { ...job, note, noteText: NOTE_TEXT[note], back: hmOf(back), meals, earned, total };
+    const unusedChanges = records.filter((c) => isTyped(c) && !changed[c.meal]).map((c) => c.meal);
+    const changeLog = records
+      .flatMap((c) => (c.history ?? []).map((h) => ({ meal: c.meal, amount: h.amount ?? null, ruleAmount: h.ruleAmount ?? null, reason: h.reason ?? '', byName: h.byName ?? '', at: h.at ?? null })))
+      .sort((a, b) => new Date(b.at ?? 0) - new Date(a.at ?? 0));
+    return { ...job, note, noteText: NOTE_TEXT[note], back: hmOf(back), meals, earned, total, ruleAmounts, paidOn, changed, unusedChanges, changeLog };
   });
   return { jobs: out, missingRates: [...missing.values()].sort((a, b) => a.day.localeCompare(b.day) || SCHEDULE_MEALS.indexOf(a.meal) - SCHEDULE_MEALS.indexOf(b.meal)) };
 };
@@ -284,6 +319,29 @@ export const workRows = (works, jobs) => {
       return { ...w, people: s.people, staffing, foodCost: s.foodCost };
     })
     .sort((a, b) => a.day.localeCompare(b.day) || (minutesOf(a.start) ?? 9999) - (minutesOf(b.start) ?? 9999) || String(a.bookingNumber ?? '').localeCompare(String(b.bookingNumber ?? '')));
+};
+
+/**
+ * What somebody should check on a work before trusting its food (the split-up window's warnings), from its row and its jobs:
+ *   time_missing | wrong_time — no food is counted;  default_time — 09:00–10:00 is what a booking saved without a time gets;
+ *   no_rate — a meal counts ₹0;  no_lead — a team with nobody marked lead (under no team lead's filter);
+ *   change_unused — a typed amount the rules do not give any more.
+ */
+export const workChecks = (work, jobs) => {
+  if (jobNote(work) === 'postponed') return [];
+  const crew = (jobs ?? []).filter((j) => !j.trialOnly);
+  const notes = new Set([jobNote(work), ...crew.map((j) => j.note)]);
+  const noRate = (j) => Object.entries(j.ruleAmounts ?? {}).some(([meal, amount]) => amount == null && !j.changed?.[meal]);
+  return [
+    ['time_missing', notes.has('time_missing')],
+    ['wrong_time', notes.has('wrong_time')],
+    ['default_time', work?.start === '09:00' && work?.end === '10:00'],
+    ['no_rate', crew.some(noRate)],
+    ['no_lead', crew.length > 0 && !crew.some((j) => j.lead)],
+    ['change_unused', crew.some((j) => j.unusedChanges?.length)],
+  ]
+    .filter(([, on]) => on)
+    .map(([code]) => code);
 };
 
 /** How many people a work with no team yet is counted with (the user, 2026-12-28). */
