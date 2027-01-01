@@ -37,8 +37,35 @@ test('the sub-key still opens its own module', async () => {
   assert.equal((await scope({ role: 'x', permissions: ['staff.employees'] }, ['staff.employees'])).wide, true);
 });
 
-test('the whole staff module (CRM / Artist Head, kept by the owner) is still HR-wide', async () => {
-  assert.equal((await scope({ role: 'crm', permissions: ['staff'] }, ['hr_files'])).wide, true);
+test('the whole staff module still opens the employee list, but no HRMS module (owner 2027-01-01)', async () => {
+  assert.equal((await scope({ role: 'crm', permissions: ['staff'] }, ['staff.employees'])).wide, true);
+  assert.equal((await scope({ role: 'crm', permissions: ['staff'] }, ['hr_files'])).none, true);
+});
+
+test('HRMS modules are HR and admin only: permissions, managers and other heads get nothing', async () => {
+  const keys = ['recruitment', 'onboarding', 'offboarding', 'hr_letters', 'hr_files', 'compensation', 'grievance', 'engagement',
+    'regularization', 'timesheet', 'shift', 'lms', 'performance', 'hr_analytics', 'reimbursement', 'travel'];
+  for (const k of keys) {
+    for (const role of ['admin', 'hr']) assert.equal((await scope({ role, permissions: [] }, [k])).wide, true, `${role} ${k}`);
+    for (const role of ['manager', 'sales', 'stylist', 'artist_head', 'crm', 'artist']) {
+      assert.equal((await scope({ role, permissions: ['staff', k] }, [k])).none, true, `${role} ${k}`);
+    }
+  }
+  headed = [{ _id: 'd1', key: 'sales', name: 'Sales' }];
+  const salesHead = await scope({ role: 'sales_manager', permissions: [], employeeId: 'emp9' }, ['recruitment']);
+  const approvals = await scope({ role: 'sales_manager', permissions: [], employeeId: 'emp9' }, ['approvals']);
+  headed = [{ _id: 'd2', key: 'hr', name: 'HR' }];
+  const hrHead = await scope({ role: 'employee', permissions: [], employeeId: 'emp8' }, ['recruitment']);
+  headed = [];
+  assert.equal(salesHead.none, true);
+  assert.deepEqual(approvals.employeeIds, ['e1', 'e2']); // the Approvals inbox still shows a head their team
+  assert.equal(hrHead.wide, true);
+});
+
+test('Accounts still reach the claims they pay; the CEO still reads the analytics', async () => {
+  assert.equal((await scope({ role: 'accounts', permissions: ['reimbursement'] }, ['reimbursement'])).wide, true);
+  assert.equal((await scope({ role: 'accounts', permissions: ['staff'] }, ['recruitment'])).none, true);
+  assert.equal((await scope({ role: 'ceo', permissions: ['hr_analytics'] }, ['hr_analytics'])).wide, true);
 });
 
 test('the hr login role is HR-wide everywhere', async () => {

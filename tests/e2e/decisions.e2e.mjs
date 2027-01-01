@@ -95,7 +95,7 @@ const person = async (key, role, { dept = '', head = false } = {}) => {
   return { id: String(user._id), emp: String(emp._id), name: key, role, token: jwt.sign({ id: String(user._id) }, process.env.JWT_SECRET) };
 };
 const boss = await person('boss', 'admin');
-const hr = await person('hrmgr', 'manager', { dept: 'HR' });
+const hr = await person('hrmgr', 'hr', { dept: 'HR' }); // recruitment is the `hr` role's, not a manager's (2027-01-01)
 const accounts = await person('acc', 'accounts', { dept: 'Accounts' });
 const fin = await person('fin', 'finance_head', { dept: 'Finance', head: true });
 const salesHead = await person('saleshead', 'sales', { dept: 'Sales', head: true });

@@ -24,6 +24,9 @@ import HiringPlan from '../models/HiringPlan.js';
 import Notification from '../models/Notification.js';
 import User from '../models/User.js';
 import Role from '../models/Role.js';
+import Salary from '../models/Salary.js';
+import { isPayrollLocked } from '../models/PayrollLock.js';
+import { logChange } from '../utils/audit.js';
 import Department from '../models/Department.js';
 import { isAdminOnlyRole } from '../utils/userAccess.js';
 import { getHrScope, deptNameFilter, isHrWide } from '../utils/hrDeptScope.js';
@@ -939,16 +942,61 @@ const declineOffer = asyncHandler(async (req, res) => {
 });
 
 // @route POST /api/recruitment/offers/:id/no-show   body { undo?: true }
-// An accepted offer whose candidate never turned up. Only stamps the offer (for the offer drop-off metric);
-// it does not touch the employee record.
+// An accepted offer whose candidate never turned up. Besides the stamp (offer
+// drop-off metric), the employee record this offer created is set Inactive, its
+// login switched off and its draft salary slips cancelled, so payroll leaves the
+// person out (2027-01-01). Undo puts all of that back. Someone who was already an
+// employee before this offer is left alone.
+const NO_SHOW_NOTE = 'Cancelled: did not join';
 const markOfferNoShow = asyncHandler(async (req, res) => {
   guard(req, res);
   const offer = await Offer.findById(req.params.id);
   if (!offer) { res.status(404); throw new Error('Offer not found'); }
   await assertDeptInScope(req, res, offer.department);
   if (offer.status !== 'accepted') { res.status(409); throw new Error('Only an accepted offer can be marked as not joined'); }
-  offer.noShowAt = req.body?.undo ? null : (offer.noShowAt || new Date());
+  const undo = Boolean(req.body?.undo);
+  // Pressed twice, or undo of an offer that isn't marked: nothing to do.
+  if (Boolean(offer.noShowAt) === !undo) return res.json(offer);
+
+  const employee = offer.employeeId
+    ? await Employee.findById(offer.employeeId).select('name status employmentStatus createdAt')
+    : null;
+  const hiredHere = employee
+    && new Date(employee.createdAt) >= new Date(offer.createdAt)
+    && Boolean(await Onboarding.exists({ offerId: offer._id, employeeId: employee._id }));
+
+  if (hiredHere && !undo) {
+    const slip = await Salary.findOne({ employeeId: employee._id, status: { $in: ['approved_by_hr', 'paid'] } })
+      .select('month year').lean();
+    if (slip) {
+      res.status(409);
+      throw new Error(`${employee.name} has an approved or paid salary slip for ${slip.month}/${slip.year}, so they did join. Use Offboarding instead`);
+    }
+  }
+
+  offer.noShowAt = undo ? null : new Date();
   await offer.save();
+  if (!hiredHere || employee.employmentStatus === 'exited') return res.json(offer);
+
+  const status = undo ? 'active' : 'inactive';
+  await Employee.updateOne({ _id: employee._id }, { $set: { status } });
+  await User.updateMany({ employeeId: employee._id, role: { $ne: 'admin' } }, { $set: { active: undo } });
+
+  const slips = await Salary.find(undo
+    ? { employeeId: employee._id, status: 'cancelled', notes: { $regex: NO_SHOW_NOTE } }
+    : { employeeId: employee._id, status: 'draft' });
+  for (const s of slips) {
+    if (await isPayrollLocked(s.month, s.year)) continue;
+    const notes = String(s.notes || '').split('\n').filter((l) => l && l !== NO_SHOW_NOTE);
+    s.status = undo ? 'draft' : 'cancelled';
+    s.notes = (undo ? notes : [...notes, NO_SHOW_NOTE]).join('\n');
+    await s.save();
+  }
+  await logChange({
+    req, entity: 'Employee', entityId: employee._id, employeeId: employee._id, action: 'update',
+    before: { status: employee.status }, after: { status }, fields: ['status'], always: true,
+    note: undo ? 'Undo "did not join"' : 'Did not join after accepting the offer',
+  });
   res.json(offer);
 });
 
@@ -1289,17 +1337,9 @@ const deleteHiringPlan = asyncHandler(async (req, res) => {
 
 const notifyRecruitmentTeam = async ({ title, body, link }) => {
   try {
-    // Permissions live on the Role record, not the User: find the roles that
-    // carry recruitment / Staff-HR access (e.g. `hr`), then their users.
-    const roleRows = await Role.find({
-      $or: [
-        { permissions: { $in: ['recruitment', 'staff'] } },
-        { permissions: { $regex: /^(recruitment|staff)\./ } },
-      ],
-    }).select('key').lean();
-    const roleKeys = ['admin', 'manager', 'hr', ...roleRows.map((r) => String(r.key || '').toLowerCase()).filter(Boolean)];
+    // HR and the admin only: nobody else opens Recruitment (owner 2027-01-01).
     const recipients = await User.find({
-      role: { $in: [...new Set(roleKeys)] },
+      role: { $in: ['admin', 'hr'] },
       active: { $ne: false },
     }).select('_id').lean();
 

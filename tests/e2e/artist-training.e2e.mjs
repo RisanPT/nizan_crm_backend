@@ -134,19 +134,14 @@ await train(nihala, 'approved', ago(20), { approvedAt: ago(19) }); // before the
 await train(anu, 'assigned', ago(2)); // after it: Anu is being trained
 
 console.log('Who may open it');
-await check('HR, the Artist Head and a department head open it; an artist and Marketing are refused; nobody signed out', async () => {
+await check('HR and the Artist Head open it; an artist, Marketing and a department head (2027-01-01) are refused; nobody signed out', async () => {
   assert.equal((await call('/lms/artist-training')).status, 401);
-  for (const who of [plain, mkt]) {
+  for (const who of [plain, mkt, artistDeptHead, salesHead]) {
     const r = await call('/lms/artist-training', who);
     assert.equal(r.status, 403, r.text);
     assert.match(r.body.message, /Artist Training is for HR/);
   }
-  for (const who of [hr, head, artistDeptHead, salesHead]) assert.equal((await call('/lms/artist-training', who)).status, 200);
-});
-await check("a department head sees only their own people's rejected work", async () => {
-  assert.equal((await call('/lms/artist-training', salesHead)).body.total, 0, 'no sales person on a rejected work');
-  const r = await call('/lms/artist-training', artistDeptHead);
-  assert.deepEqual(r.body.items.map((i) => i.id).sort(), [String(V1), String(P1)].sort());
+  for (const who of [hr, head]) assert.equal((await call('/lms/artist-training', who)).status, 200);
 });
 
 console.log('\nThe rejected videos, the artist and the assistant on each');
@@ -232,23 +227,23 @@ await check('Nihala: trained before, rejected after — no training for it; the 
   assert.equal(r.body.improvement.state, 'done');
   assert.equal(r.body.improvement.after, 1, 'the video 5 days ago');
 });
-await check('a department head: their own people only; a bad or unknown id is not found', async () => {
+await check('a department head: nobody\'s; a bad or unknown id is not found', async () => {
   assert.equal((await call(`/lms/artist-training/person/${anu._id}`, salesHead)).status, 403);
-  assert.equal((await call(`/lms/artist-training/person/${anu._id}`, artistDeptHead)).status, 200);
+  assert.equal((await call(`/lms/artist-training/person/${anu._id}`, artistDeptHead)).status, 403);
   assert.equal((await call(`/lms/artist-training/person/${anu._id}`, plain)).status, 403);
   assert.equal((await call('/lms/artist-training/person/nope', hr)).status, 404);
   assert.equal((await call(`/lms/artist-training/person/${new mongoose.Types.ObjectId()}`, hr)).status, 404);
 });
 
 console.log('\nPlaying the video');
-await check('HR and the artists\' department head play the rejected video; HR opens nothing else of the gallery', async () => {
-  for (const who of [hr, artistDeptHead, head]) {
+await check('HR and the Artist Head play the rejected video, a department head does not; HR opens nothing else of the gallery', async () => {
+  for (const who of [hr, head]) {
     const r = await call(`/artist-portfolio/items/${V1}/media`, who);
     assert.equal(r.status, 200, `${who.user.name}: ${r.text}`);
     assert.equal(r.body.id, String(V1));
   }
   assert.equal((await call(`/artist-portfolio/items/${PUB}/media`, hr)).status, 404, 'a published one is the gallery\'s');
-  assert.equal((await call(`/artist-portfolio/items/${V1}/media`, salesHead)).status, 404, 'not their people');
+  for (const who of [salesHead, artistDeptHead]) assert.equal((await call(`/artist-portfolio/items/${V1}/media`, who)).status, 404, 'HR\'s and the Artist Head\'s only');
   assert.equal((await call(`/artist-portfolio/items/${V1}/media`, mkt)).status, 404, 'Marketing sees the gallery, not the rejected');
   noSecrets();
 });
@@ -273,18 +268,12 @@ await check('a training assigned FROM the rejected work counts for it, whatever 
   assert.equal(w.people[0].trainingState, 'none');
 });
 
-await check("a department head sees the phone and code of her own people only — someone of another department on the work: name only", async () => {
+await check("HR and the Artist Head see everyone's phone and code; a department head nobody's — and a list kept to some people gives the others' names only", async () => {
   const zara = await person('Zara (Marketing)', { department: 'Marketing', artistRole: 'assistant', phone: '9000000009' });
   const MIX = await item(B1, [nihala, zara], { reasons: ['look_finish'], daysAgo: 2 });
   const mineOf = async (who) => (await call('/lms/artist-training', who)).body.items.find((i) => i.id === String(MIX));
-  const h = await mineOf(artistDeptHead);
-  assert.ok(h, 'her artist is on it');
-  const [own, other] = h.people;
-  assert.deepEqual([own.name, own.phone, own.department], ['Nihala P T', '9000000001', 'Artist']);
-  assert.equal(own.limited, undefined);
-  assert.deepEqual(other, { id: String(zara._id), name: 'Zara (Marketing)', artistRole: 'assistant', roleLabel: 'Assistant', limited: true, training: null, trainingState: 'none' });
   const text = JSON.stringify(await call('/lms/artist-training', artistDeptHead));
-  assert.ok(!text.includes('9000000009'), 'her phone is nowhere in the answer');
+  assert.ok(!text.includes('90000000'), 'no phone in the answer');
   // HR and the Artist Head: everyone's details
   for (const who of [hr, head]) {
     const v = await mineOf(who);
@@ -297,6 +286,7 @@ await check("a department head sees the phone and code of her own people only �
   const onMix = page.items.find((i) => i.id === String(MIX));
   assert.equal(onMix.people.find((p) => p.id === String(zara._id)).phone, undefined);
   assert.equal(onMix.people.find((p) => p.id === String(nihala._id)).phone, '9000000001');
+  assert.equal(onMix.people.find((p) => p.id === String(zara._id)).limited, true);
   const all = await artistTrainingPerson({ employeeId: String(nihala._id), from: addDays(today, -89), to: today, today });
   assert.equal(all.items.find((i) => i.id === String(MIX)).people.find((p) => p.id === String(zara._id)).phone, '9000000009', 'HR: all');
 });

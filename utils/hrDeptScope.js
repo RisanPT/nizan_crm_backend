@@ -17,6 +17,7 @@
 import Department from '../models/Department.js';
 import Employee from '../models/Employee.js';
 import { resolveUserDeptName } from './departmentScope.js';
+import { isLeadership } from './leadership.js';
 
 const roleOf = (u) => String(u?.role || '').trim().toLowerCase();
 const permsOf = (u) => (Array.isArray(u?.permissions) ? u.permissions.map(String) : []);
@@ -31,6 +32,25 @@ const hasKeyOrParent = (u, k) => {
   return dot > 0 && perms.includes(k.slice(0, dot));
 };
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/// HRMS modules that belong to HR alone (owner 2027-01-01): the admin and `hr`
+/// logins and the head of the HR department. A role's permissions, the manager
+/// role and other department heads no longer open them; those people keep their
+/// own records and requests (each controller's "mine" rules) and the Approvals
+/// inbox. The employee list, attendance and approvals keep the rule below:
+/// bookings, fleet and accounts screens read them.
+const HR_ONLY_MODULES = new Set([
+  'recruitment', 'onboarding', 'offboarding', 'hr_letters', 'hr_files', 'compensation', 'grievance', 'engagement',
+  'regularization', 'timesheet', 'shift', 'lms', 'performance', 'hr_analytics', 'reimbursement', 'travel', 'employee_assets',
+]);
+/// Accounts pay the approved claims and trips, so they keep the older rule there.
+const FINANCE_MODULES = new Set(['reimbursement', 'travel']);
+
+const isHrOnly = (user, moduleKeys) =>
+  moduleKeys.length > 0 &&
+  moduleKeys.every((k) => HR_ONLY_MODULES.has(k)) &&
+  !isLeadership(user) && // the CEO reads analytics and evaluations, and changes nothing
+  !(['accounts', 'finance_head'].includes(roleOf(user)) && moduleKeys.every((k) => FINANCE_MODULES.has(k)));
 
 /// Departments this user heads: Department.head === their employee record,
 /// plus (when flagged isDepartmentHead) the department on their own profile.
@@ -71,6 +91,12 @@ export async function getHrScope(req, moduleKeys = []) {
   if (req[cacheKey]) return req[cacheKey];
 
   let scope;
+  if (isHrOnly(user, moduleKeys)) {
+    const hr = ['admin', 'hr'].includes(roleOf(user)) || (await headedDepartments(user)).some((d) => d.key === 'hr');
+    scope = hr ? { wide: true } : { wide: false, none: true, employeeIds: [], deptNames: [] };
+    req[cacheKey] = scope;
+    return scope;
+  }
   // HR-wide: admin/manager, the `hr` role (owner 2026-11-26: HR sees all of
   // HRMS), the whole `staff` module, or this module's own key.
   if (['admin', 'manager', 'hr'].includes(roleOf(user)) || permsOf(user).includes('staff') ||

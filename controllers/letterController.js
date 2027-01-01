@@ -74,28 +74,8 @@ You will adhere to studio operational hours and strict client confidentiality pr
 
 Please sign and return the duplicate copy of this letter as confirmation of your acceptance. We look forward to welcoming you to the Nizan family!`,
     },
-    {
-      name: 'Experience & Relieving Certificate',
-      type: 'experience',
-      body: `TO WHOMSOEVER IT MAY CONCERN
-
-This is to certify that {{name}} was employed with Nizan Beauty Ventures Private Limited as {{designation}} in the {{department}} Department from {{joiningDate}} to {{date}}.
-
-During their tenure with us, {{name}} demonstrated exemplary professionalism, creative expertise, and dedication to our studio standards. They were relieved of their duties at the close of business hours on {{date}} following satisfactory completion of all exit handover procedures.
-
-We appreciate their contributions to our organization and wish them all the best in their future endeavors.`,
-    },
-    {
-      name: 'Salary Certificate',
-      type: 'salary_certificate',
-      body: `TO WHOMSOEVER IT MAY CONCERN
-
-This is to certify that {{name}} (Employee ID: {{employeeId}}) is a bonafide employee of Nizan Beauty Ventures Private Limited, currently working as {{designation}} in the {{department}} Department since {{joiningDate}}.
-
-As per our payroll records, their current gross compensation is INR {{salary}}/- per month.
-
-This certificate is issued at the specific request of the employee for banking / official purposes without any financial liability on part of the company.`,
-    },
+    // The experience letter and salary certificate have no template: the app
+    // writes them in the company's own format (2026-12-30).
     {
       name: 'No Objection Certificate (NOC)',
       type: 'noc',

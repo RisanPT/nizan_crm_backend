@@ -285,7 +285,7 @@ await check('only ever your own: another artist sees none of hers; a login with 
   assert.equal((await call('/lms/training/mine', null)).status, 401);
 });
 
-await check('only a training HR assigns is notified: an admin or the Artist Head may assign one (it is on My Training) but nobody is told; an HR-department manager is HR', async () => {
+await check('only a training HR assigns is notified: an admin or the Artist Head may assign one (it is on My Training) but nobody is told; the head of the HR department is HR, a manager in it is not', async () => {
   const total = async () => Notification.countDocuments({ type: 'training_assigned' });
   const before = await total();
   const safaOpen = (await call('/lms/training/mine', safa)).body.taking.open.length;
@@ -299,7 +299,11 @@ await check('only a training HR assigns is notified: an admin or the Artist Head
   assert.equal(await total(), before, 'not HR → no notice to the trainee or the trainer');
   assert.equal((await call('/lms/training/mine', safa)).body.taking.open.length, safaOpen + 3, 'the trainings are there all the same');
   const hrManager = await login('Huda (HR manager)', 'manager', { department: 'HR', artistRole: 'staff' });
-  const byHrDept = await call('/lms/training', hrManager, { method: 'POST', body: { courseId: String(base2._id), trainerId: hasna.id, traineeIds: [safa.id], date: day(12) } });
+  const refused = await call('/lms/training', hrManager, { method: 'POST', body: { courseId: String(base2._id), trainerId: hasna.id, traineeIds: [safa.id], date: day(12) } });
+  assert.equal(refused.status, 403, 'the manager role is not HR (2027-01-01)');
+  const hrHead = await login('Hiba (HR head)', 'manager', { department: 'HR', artistRole: 'staff' });
+  await mongoose.model('Department').updateOne({ key: 'hr' }, { $set: { name: 'HR', division: 'administrative', head: hrHead.emp._id } }, { upsert: true });
+  const byHrDept = await call('/lms/training', hrHead, { method: 'POST', body: { courseId: String(base2._id), trainerId: hasna.id, traineeIds: [safa.id], date: day(12) } });
   assert.equal(byHrDept.status, 201, byHrDept.text);
   assert.equal(await total(), before + 2, 'HR department → the trainee and the trainer are told');
   assert.equal((await noticesFor(safa)).at(-1).title, 'New training: Flawless Base');
