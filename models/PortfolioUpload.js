@@ -24,6 +24,8 @@ const portfolioUploadSchema = new mongoose.Schema(
     sessionId: { type: String, required: true },
     // where it goes in Dropbox (a name taken there gets " (1)")
     path: { type: String, required: true },
+    // it gets the next number of its folder when it is saved: "<bride> · Sandra.mp4" → "<bride> · Sandra 3.mp4" (utils/workFootage.js)
+    numbered: { type: Boolean, default: false },
     // open → finishing (saving it in Dropbox) → done; cancelled / failed end it
     state: { type: String, enum: ['open', 'finishing', 'done', 'cancelled', 'failed'], default: 'open' },
     // an edited file: its name in the gallery and what the Creative Director decided (utils/portfolioRejection.js cleanOutcome)

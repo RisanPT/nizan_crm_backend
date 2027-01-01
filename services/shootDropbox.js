@@ -21,7 +21,7 @@ import Counter from '../models/Counter.js';
 import { MarketingTeamMember } from '../models/MarketingEod.js';
 import * as D from './dropbox.js';
 import * as F from '../utils/shootFolder.js';
-import { artistFolderPath, folderLabel, shootOfMakeupBooking, workDayName } from '../utils/workFootage.js';
+import { artistFolderPath, editedFolderOf, folderLabel, shootOfMakeupBooking, workDayName } from '../utils/workFootage.js';
 import { escapeRegex } from '../utils/escapeRegex.js';
 import { dayTeamOf, workDaysOf } from '../utils/galleryWorks.js';
 import { nextStatus } from '../utils/shootEdits.js';
@@ -86,12 +86,12 @@ const personOf = (booking, day, who) => {
 };
 
 const folderFor = (booking, day, person, { owner = person?.name ?? '', nth = 1 } = {}) => {
-  const path = artistFolderPath(D.dropboxRoot(), booking ?? {}, day, owner, workDaysOf(booking ?? {}), { nth });
+  const path = artistFolderPath(D.dropboxRoot(), booking ?? {}, day, owner, workDaysOf(booking ?? {}), { nth, part: 'raw' });
   return { path, name: folderLabel(path, D.dropboxRoot()), title: workDayName(booking ?? {}, day), artist: person?.name ?? '', employeeId: person?.id || null, owner, nth };
 };
 
 /**
- * Whose folder, and where (utils/workFootage.js artistFolderPath — Artist → Month → Bride), worked out from the booking alone, to SHOW
+ * Whose folder, and where (utils/workFootage.js artistFolderPath — Artist → Month → Bride → Raw), worked out from the booking alone, to SHOW
  * before anything is in it; files go where workFolderOf / folderOnRecord say. [who] = { id, name } an artist of the work (her own folder),
  * or null = the work's MAIN folder (the day's lead). A Marketing shoot's makeup booking: the folder named after its shoot.
  * → { path, name (where it is, under the root — what an artist looks for), title (the work day's name, whoever's folder:
@@ -148,14 +148,15 @@ export const keptFolder = (rec, f, booking) => {
   return all.find((x) => x.path === f.path) ?? (f.employeeId ? all.find((x) => idOf(x.employeeId) === String(f.employeeId)) : null) ?? (shootOfMakeupBooking(booking) ? all[0] : null) ?? null;
 };
 
-/** Every folder a work day's files can be in: the one made before 2026-12-23 (rec.folderPath) and each artist's. → [{ path, artist }] */
+/** Every folder a work day's files can be in: the one made before 2026-12-23 (rec.folderPath) and each artist's.
+ *  → [{ path, artist, uploadPath (where her upload page drops its files: services/uploadPages.js, when it has a place of its own) }] */
 export const recordFolders = (rec) => {
   const out = [];
   const seen = new Set();
-  for (const f of [...(rec?.folderPath ? [{ path: rec.folderPath, artist: '' }] : []), ...(rec?.folders ?? [])]) {
+  for (const f of [...(rec?.folderPath ? [{ path: rec.folderPath, artist: '', uploadPath: rec.uploadPath }] : []), ...(rec?.folders ?? [])]) {
     if (!f?.path || seen.has(f.path)) continue;
     seen.add(f.path);
-    out.push({ path: f.path, artist: f.artist ?? '' });
+    out.push({ path: f.path, artist: f.artist ?? '', ...(f.uploadPath ? { uploadPath: f.uploadPath } : {}) });
   }
   return out;
 };
@@ -368,7 +369,7 @@ export const gatherPathOf = async (item, booking, artist = null) => {
   const name = (item.fileName || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').trim() || `Video ${idOf(item).slice(-6)}.${item.mediaType === 'image' ? 'jpg' : 'mp4'}`;
   const rec = booking?._id && day ? await WorkFootage.findOne({ bookingId: booking._id, day }).select('folders').lean() : null;
   const kept = rec ? keptFolder(rec, workFolderNow(booking, day, artist), booking) : null;
-  return `${kept?.path ?? (await workFolderOf(booking ?? {}, day, artist)).path}/Edited/${name}`;
+  return `${editedFolderOf(kept?.path ?? (await workFolderOf(booking ?? {}, day, artist)).path)}/${name}`;
 };
 
 /** The dry run: how many gallery items are pasted links without a company copy, and their state. */

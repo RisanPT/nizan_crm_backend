@@ -61,10 +61,15 @@ export const footageFolderPath = (root, booking, day) => {
 //   "/Team N Works/Anagha/December 2027/Amina K 10 Dec 27"
 // Several artists on a work: each uploads into the bride's folder under her own name. The work's MAIN folder (the bride's own photos,
 // the Creative Director's finished files, a shoot linked to the work) is the LEAD artist's. A bride with several work days in that month
-// has one folder (her first day's), with a folder per day in it (".../11 Dec 27"), so each day's footage stays apart. Two brides of one
+// has one folder (her first day's); each day's footage stays apart in it (".../Raw/11 Dec 27"). Two brides of one
 // name, artist and day would share a folder: the second one's is "… (2)" (services/shootDropbox.js workFolderOf).
+// In the bride's folder (2027-01-01, the user): "Raw" (the artists' files), "Edited" (finished ones) and "Client uploads" (what she sent
+// herself) — each made by its first file, never empty. With several work days in the month, a folder per day is INSIDE Raw and Edited.
 // Folders made before stay where they are and are still used by the works that have them (WorkFootage.folders / folderPath); a Marketing
 // shoot's makeup booking still uses its shoot's folder.
+
+/** The three folders of a bride. */
+export const PART_FOLDERS = { raw: 'Raw', edited: 'Edited', client: 'Client uploads' };
 
 /** The folder of an artist with no name (nobody assigned yet), and of a work with no day. */
 export const NO_ARTIST_FOLDER = 'Not assigned';
@@ -95,22 +100,63 @@ export const brideFolderName = (booking, firstDay, { nth = 1 } = {}) => {
   return [bride, dayFolderName(firstDay), nth > 1 ? `(${nth})` : ''].filter(Boolean).join(' ');
 };
 
+// ── the files' names (the user, 2027-01-01: "name new files with the bride's name first") ─────────────────────────────────────
+
+const MAX_FILE_NAME = 180; // Dropbox takes 255
+const firstWord = (s) => cleanName(s, 200).split(' ')[0].slice(0, 40);
+
+/** What a file of [booking]'s [day] begins with: "Amina K 10 Dec 27", and whose it is: "Amina K 10 Dec 27 · Sandra" ([artist]: first name). */
+export const fileLabel = (booking, day, artist = '') => [brideFolderName(booking, day), firstWord(artist)].filter(Boolean).join(' · ');
+
+/** [name] (a file that has a name of its own) with [label] first; one that begins with the bride's name already stays as it is. */
+export const labelledName = (label, name) => {
+  const own = String(name ?? '').trim();
+  if (!label || own.toLowerCase().startsWith(label.split(' · ')[0].toLowerCase())) return own;
+  const ext = /\.[^.\s]{1,8}$/.exec(own)?.[0] ?? '';
+  const room = Math.max(10, MAX_FILE_NAME - label.length - 3 - ext.length);
+  return `${label} · ${own.slice(0, own.length - ext.length).slice(0, room).trim()}${ext}`;
+};
+
+/** The number the next "<label> 3.mp4" gets, whatever its kind, when [names] are in the folder already. */
+export const nextFileNumber = (label, names) => {
+  const at = `${String(label).toLowerCase()} `;
+  return Math.max(0, ...(names ?? []).map((n) => (String(n).toLowerCase().startsWith(at) ? Number(/^(\d{1,6})( \(\d+\))?\.[^.]+$/.exec(String(n).slice(at.length))?.[1] ?? 0) : 0))) + 1;
+};
+
+/** Is [name] a photo an artist sent from the app ("<bride> · Sandra 3.jpg"; "Photo …" until 2027-01-01)? [bride] = fileLabel without a name. */
+export const isAppPhoto = (name, bride) => {
+  const n = String(name ?? '');
+  return /^Photo /.test(n) || (n.toLowerCase().startsWith(`${String(bride).toLowerCase()} · `) && /^[^·]+ \d+( \(\d+\))?\.(jpe?g|png|webp|heic|heif)$/i.test(n.slice(String(bride).length + 3)));
+};
+
 /** The work days ([days] and [day]) in [day]'s month, first first. */
 const daysInMonth = (day, days) => [...new Set([...(days ?? []).map(String), day].filter((x) => x.slice(0, 7) === day.slice(0, 7)))].sort();
 
 /**
- * Where [artistName]'s files of [day] of [booking] go: "<root>/<artist>/<December 2027>/<bride folder>[/<day>]". [days] = the booking's work
- * days (a folder per day when it has more than one in that month); [whole] = the bride's folder itself, never a day's. [nth]: see
- * brideFolderName. A Marketing shoot's makeup booking: its shoot's folder.
+ * Where [artistName]'s files of [day] of [booking] go: "<root>/<artist>/<December 2027>/<bride folder>/<Raw | Edited>[/<day>]" for [part]
+ * 'raw' / 'edited', ".../Client uploads" for 'client' (of the whole booking: never a day's). [days] = the booking's work days (a folder per
+ * day when it has more than one in that month). No [part]: the bride's folder itself ([whole]), or the day's folder straight in it, as it
+ * was until 2027-01-01. [nth]: see brideFolderName. A Marketing shoot's makeup booking: its shoot's folder.
  */
-export const artistFolderPath = (root, booking, day, artistName, days = [], { nth = 1, whole = false } = {}) => {
+export const artistFolderPath = (root, booking, day, artistName, days = [], { nth = 1, whole = false, part = '' } = {}) => {
   const shoot = shootOfMakeupBooking(booking);
   if (shoot) return ownShootFolderPath(root, day, shoot.code, shoot.title);
   const d = String(day ?? '');
   const inMonth = daysInMonth(d, days);
   const month = `${rootOf(root)}/${cleanName(artistName, 60) || NO_ARTIST_FOLDER}/${monthFolderName(d) || NO_MONTH_FOLDER}`;
   const bride = `${month}/${brideFolderName(booking, inMonth[0], { nth })}`;
+  if (part === 'client') return `${bride}/${PART_FOLDERS.client}`;
+  if (part) return `${bride}/${PART_FOLDERS[part]}${inMonth.length > 1 ? `/${dayFolderName(d)}` : ''}`;
   return inMonth.length > 1 && !whole ? `${bride}/${dayFolderName(d)}` : bride;
+};
+
+/**
+ * Where the finished files of the raw folder [raw] go: "<bride>/Raw[/11 Dec 27]" → "<bride>/Edited[/11 Dec 27]". A folder of before
+ * 2027-01-01, or a shoot's: its own "Edited" folder inside it.
+ */
+export const editedFolderOf = (raw) => {
+  const m = /^(.+)\/Raw(\/\d{1,2} [A-Z][a-z]{2} \d{2})?$/.exec(String(raw ?? ''));
+  return m ? `${m[1]}/${PART_FOLDERS.edited}${m[2] ?? ''}` : `${raw}/${PART_FOLDERS.edited}`;
 };
 
 /** A folder as people read it: its path under [root] ("Anagha/December 2027/Amina K 10 Dec 27"). */

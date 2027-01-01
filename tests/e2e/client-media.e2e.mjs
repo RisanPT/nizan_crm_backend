@@ -1,5 +1,5 @@
 // End-to-end check of THE BRIDE'S OWN PHOTOS AND VIDEOS (the user, 2026-12-15): a Dropbox upload link (file request) per booking, sent
-// with the completion message and from Manage Booking; her files land in "From the client" in the work's folder; the CRM lists them,
+// with the completion message and from Manage Booking; her files go to "Client uploads" in the bride's folder; the CRM lists them,
 // opens them with a 4-hour link, and tells Marketing once per new batch with her "OK to post". Dropbox is a stand-in here.
 // Local throwaway DB (127.0.0.1:27099) only. Run: node tests/e2e/client-media.e2e.mjs
 import assert from 'node:assert/strict';
@@ -64,6 +64,15 @@ const dropbox = http.createServer((req, res) => {
       if (!dbx.folders.has(body.path)) return send(409, { error_summary: 'path/not_found/..' });
       const entries = [...dbx.files.entries()].filter(([p]) => dirOf(p) === body.path).map(([p, f]) => ({ '.tag': 'file', name: p.split('/').pop(), path_display: p, size: f.size, server_modified: f.at }));
       return send(200, { entries, has_more: false });
+    }
+    if (path === 'files/move_v2') {
+      if (!dbx.files.has(body.from_path)) return send(409, { error_summary: 'from_lookup/not_found/..' });
+      assert.ok(dbx.folders.has(dirOf(body.to_path)), 'its folder is made first');
+      let to = body.to_path;
+      for (let i = 1; dbx.files.has(to); i += 1) to = body.to_path.replace(/(\.[^.]*)?$/, (x) => ` (${i})${x}`);
+      dbx.files.set(to, dbx.files.get(body.from_path));
+      dbx.files.delete(body.from_path);
+      return send(200, { metadata: { path_display: to } });
     }
     if (path === 'files/get_temporary_link') {
       if (!dbx.files.has(body.path)) return send(409, { error_summary: 'path/not_found/..' });
@@ -130,8 +139,12 @@ const B2 = await raw({ bookingNumber: 'BK-2', customerName: 'Fathima Z', selecte
 const B3 = await raw({ bookingNumber: 'BK-3', customerName: 'Sana', email: 'sana@e2e.test', selectedDates: ['2026-12-08'], assignedStaff: [] });
 const B4 = await raw({ bookingNumber: 'BK-4', customerName: 'Rida', selectedDates: ['2026-12-09'], assignedStaff: [] });
 // Artist → Month → Bride (2026-12-28): in the lead artist's folder of the bride — the bride's own folder even for 2 days (no day subfolder)
-const FOLDER1 = '/Team N Works/Nihala P T/December 2026/Amina K 5 Dec 26/From the client';
-const FOLDER2 = '/Team N Works/Nihala P T/December 2026/Fathima Z 6 Dec 26/From the client';
+const FOLDER1 = '/Team N Works/Nihala P T/December 2026/Amina K 5 Dec 26/Client uploads';
+const FOLDER2 = '/Team N Works/Nihala P T/December 2026/Fathima Z 6 Dec 26/Client uploads';
+// her upload page drops her files in a folder of its own; the bride's folder is made by her first file (2027-01-01)
+const PAGES = '/Team N Works - upload pages (do not delete)';
+const PAGE1 = `${PAGES}/Amina K 5 Dec 26 · Client uploads · ${String(B1).slice(-8)}`;
+const PAGE2 = `${PAGES}/Fathima Z 6 Dec 26 · Client uploads · ${String(B2).slice(-8)}`;
 const toMarketing = () => Notification.find({ recipient: mkt.user._id, type: 'client_media_received' }).sort({ createdAt: 1 }).lean();
 
 console.log('Dropbox off');
@@ -170,8 +183,8 @@ await check('first ask: her folder inside the work folder + a Dropbox upload pag
   const r = await call('POST', `/bookings/${B1}/client-media`, sales, {});
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.url, 'https://www.dropbox.com/request/fr1');
-  assert.ok(dbx.folders.has(FOLDER1), [...dbx.folders].join(' | '));
-  assert.deepEqual([dbx.requests[0].destination, dbx.requests[0].title], [FOLDER1, "Team N Makeovers · Amina K's photos & videos"]);
+  assert.deepEqual([...dbx.folders], [PAGE1], 'nothing uploaded yet: no folder among the artists\'');
+  assert.deepEqual([dbx.requests[0].destination, dbx.requests[0].title], [PAGE1, "Team N Makeovers · Amina K's photos & videos"]);
   assert.equal(r.body.sentCount, 0, 'only asking for the link is not sending it');
   const again = await call('POST', `/bookings/${B1}/client-media`, admin, {});
   assert.equal(again.body.url, r.body.url);
@@ -191,7 +204,8 @@ await check('six at once on a new booking: every answer the same link, one recor
   assert.deepEqual(rs.map((r) => r.status), [200, 200, 200, 200, 200, 200]);
   assert.equal(new Set(rs.map((r) => r.body.url)).size, 1, rs.map((r) => r.body.url).join(','));
   assert.equal(await ClientMedia.countDocuments({ bookingId: B2 }), 1);
-  assert.ok(dbx.folders.has(FOLDER2), 'a work of several days: filed under its first day');
+  assert.ok(dbx.folders.has(PAGE2) && !dbx.folders.has(FOLDER2), 'its page, and no folder yet');
+  assert.equal((await ClientMedia.findOne({ bookingId: B2 }).lean()).folderPath, FOLDER2, 'a work of several days: filed under its first day');
 });
 
 console.log('Her files');
@@ -200,12 +214,12 @@ await check('nothing yet → an empty list; then 2 photos + 1 video → listed n
   assert.deepEqual([empty.body.files.length, empty.body.counts], [0, { photos: 0, videos: 0, other: 0 }]);
   assert.equal((await toMarketing()).length, 0);
   await call('PUT', `/bookings/${B1}/post-consent`, sales, { answer: 'yes', note: 'ok' });
-  putFile(FOLDER1, 'IMG_001.jpg');
-  putFile(FOLDER1, 'IMG_002.jpg');
-  putFile(FOLDER1, 'first-look.mp4', 80_000_000);
+  putFile(PAGE1, 'IMG_001.jpg');
+  putFile(PAGE1, 'IMG_002.jpg');
+  putFile(PAGE1, 'first-look.mp4', 80_000_000);
   const r = await call('GET', `/bookings/${B1}/client-media?fresh=1`, cd);
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.deepEqual(r.body.files.map((f) => [f.name, f.kind, f.showable]), [['first-look.mp4', 'video', true], ['IMG_002.jpg', 'picture', true], ['IMG_001.jpg', 'picture', true]]);
+  assert.deepEqual(r.body.files.map((f) => [f.name, f.kind, f.showable]), [['Amina K 5 Dec 26 · first-look.mp4', 'video', true], ['Amina K 5 Dec 26 · IMG_002.jpg', 'picture', true], ['Amina K 5 Dec 26 · IMG_001.jpg', 'picture', true]]);
   assert.deepEqual(r.body.counts, { photos: 2, videos: 1, other: 0 });
   assert.equal(r.body.consent, 'yes');
   assert.equal(JSON.stringify(r.body).includes('/Team N Works'), false);
@@ -219,16 +233,16 @@ await check('nothing yet → an empty list; then 2 photos + 1 video → listed n
 });
 
 await check('one more photo → told about that one only; one taken out → nobody told, the next new one is told', async () => {
-  putFile(FOLDER1, 'IMG_003.jpg');
+  putFile(PAGE1, 'IMG_003.jpg');
   await call('GET', `/bookings/${B1}/client-media?fresh=1`, sales);
   let told = await toMarketing();
   assert.equal(told.length, 2);
   assert.match(told[1].body, /sent 1 photo\./);
-  dbx.files.delete(`${FOLDER1}/IMG_001.jpg`);
+  dbx.files.delete(`${FOLDER1}/Amina K 5 Dec 26 · IMG_001.jpg`);
   const less = await call('GET', `/bookings/${B1}/client-media?fresh=1`, sales);
   assert.equal(less.body.files.length, 3);
   assert.equal((await toMarketing()).length, 2);
-  putFile(FOLDER1, 'IMG_004.jpg');
+  putFile(PAGE1, 'IMG_004.jpg');
   await call('GET', `/bookings/${B1}/client-media?fresh=1`, sales);
   told = await toMarketing();
   assert.equal(told.length, 3);
@@ -236,25 +250,25 @@ await check('one more photo → told about that one only; one taken out → nobo
 });
 
 await check('opening a file: a 4-hour Dropbox link, only for a file in her list, only for those who may look', async () => {
-  const r = await call('GET', `/bookings/${B1}/client-media/file?name=${encodeURIComponent('first-look.mp4')}`, mkt);
+  const r = await call('GET', `/bookings/${B1}/client-media/file?name=${encodeURIComponent('Amina K 5 Dec 26 · first-look.mp4')}`, mkt);
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(r.body.url, 'https://dl.dropboxusercontent.com/tmp/first-look.mp4');
-  assert.deepEqual([r.body.name, r.body.kind, r.body.path], ['first-look.mp4', 'video', undefined]);
+  assert.equal(r.body.url, `https://dl.dropboxusercontent.com/tmp/${encodeURIComponent('Amina K 5 Dec 26 · first-look.mp4')}`);
+  assert.deepEqual([r.body.name, r.body.kind, r.body.path], ['Amina K 5 Dec 26 · first-look.mp4', 'video', undefined]);
   assert.equal((await call('GET', `/bookings/${B1}/client-media/file?name=nope.jpg`, mkt)).status, 404);
   assert.equal((await call('GET', `/bookings/${B1}/client-media/file?name=${encodeURIComponent('../../secret.jpg')}`, mkt)).status, 404, 'never a made-up path');
   assert.equal((await call('GET', `/bookings/${B1}/client-media/file`, mkt)).status, 404);
-  assert.equal((await call('GET', `/bookings/${B2}/client-media/file?name=IMG_002.jpg`, mkt)).status, 404, 'another booking\'s file');
-  assert.equal((await call('GET', `/bookings/${B1}/client-media/file?name=IMG_002.jpg`, nihala)).status, 403);
-  dbx.files.delete(`${FOLDER1}/IMG_002.jpg`);
-  const gone = await call('GET', `/bookings/${B1}/client-media/file?name=IMG_002.jpg`, mkt);
+  assert.equal((await call('GET', `/bookings/${B2}/client-media/file?name=Amina K 5 Dec 26 · IMG_002.jpg`, mkt)).status, 404, 'another booking\'s file');
+  assert.equal((await call('GET', `/bookings/${B1}/client-media/file?name=Amina K 5 Dec 26 · IMG_002.jpg`, nihala)).status, 403);
+  dbx.files.delete(`${FOLDER1}/Amina K 5 Dec 26 · IMG_002.jpg`);
+  const gone = await call('GET', `/bookings/${B1}/client-media/file?name=Amina K 5 Dec 26 · IMG_002.jpg`, mkt);
   assert.equal(gone.status, 502);
   assert.match(gone.body.message, /moved/);
 });
 
 console.log('Without anybody looking');
 await check('the notifications sweep reads the folders of links sent lately and tells Marketing', async () => {
-  putFile(FOLDER2, 'DSC_9.JPG');
-  putFile(FOLDER2, 'DSC_10.heic');
+  putFile(PAGE2, 'DSC_9.JPG');
+  putFile(PAGE2, 'DSC_10.heic');
   _resetClientMediaSweep();
   await ClientMedia.updateMany({}, { $set: { checkedAt: new Date(Date.now() - 3600_000) } });
   const read = await sweepClientMedia();
@@ -264,7 +278,7 @@ await check('the notifications sweep reads the folders of links sent lately and 
   assert.equal(told[0].body, 'Fathima Z (#BK-2) sent 2 photos. Nobody has asked her about posting yet.');
   assert.equal(await sweepClientMedia(), 0, 'not again within 10 minutes');
   const g = await call('GET', `/bookings/${B2}/client-media`, mkt);
-  assert.deepEqual(g.body.files.map((f) => [f.name, f.showable]), [['DSC_10.heic', false], ['DSC_9.JPG', true]], 'HEIC is downloaded, not shown');
+  assert.deepEqual(g.body.files.map((f) => [f.name, f.showable]), [['Fathima Z 6 Dec 26 · DSC_10.heic', false], ['Fathima Z 6 Dec 26 · DSC_9.JPG', true]], 'HEIC is downloaded, not shown');
 });
 
 await check('Client photos list: the brides who sent files, newest first, with counts and "OK to post"', async () => {
@@ -368,7 +382,7 @@ await check('another bride of the same name, lead artist and day: her photos go 
   const twin = await raw({ bookingNumber: 'BK-21', customerName: 'amina k', selectedDates: ['2026-12-05'], assignedStaff: [staff(nihala)] });
   const r = await call('POST', `/bookings/${twin}/client-media`, sales, {});
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal((await ClientMedia.findOne({ bookingId: twin }).lean()).folderPath, '/Team N Works/Nihala P T/December 2026/amina k 5 Dec 26 (2)/From the client');
+  assert.equal((await ClientMedia.findOne({ bookingId: twin }).lean()).folderPath, '/Team N Works/Nihala P T/December 2026/amina k 5 Dec 26 (2)/Client uploads');
   assert.equal((await ClientMedia.findOne({ bookingId: B1 }).lean()).folderPath, FOLDER1);
 });
 

@@ -231,7 +231,7 @@ await check('an artist\'s own work day, a film the app plays, Dropbox on — sav
   const up = await Upload.findById(id).lean();
   assert.equal(up.kind, 'submission');
   assert.equal(up.state, 'done');
-  assert.match(up.savedPath, /\/Edited\/Edit \d{4}-\d{2}-\d{2} Nihala \d{6}\.mp4$/);
+  assert.match(up.savedPath, /\/Edited\/.+ \d{1,2} [A-Z][a-z]{2} \d{2} · Nihala edited 1\.mp4$/);
   assert.match(up.media.fileUrl, /^https:\/\/www\.dropbox\.com\/scl\/fi\//);
   assert.equal(await Item.countDocuments({ bookingId: B1 }), 0, 'nothing on the work till she submits');
 });

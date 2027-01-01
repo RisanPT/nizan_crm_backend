@@ -223,8 +223,8 @@ await check("one shoot, one Dropbox folder: its makeup booking's footage and edi
   const lead = { employeeId: '64b000000000000000000001', artistName: 'Anagha', roleType: 'lead' };
   const asst = { employeeId: '64b000000000000000000002', artistName: 'Bisna', roleType: 'assistant' };
   const client = { bookingNumber: 'BK-1', customerName: 'Amina', service: 'Bridal', workType: 'client', selectedDates: [D], assignedStaff: [asst, lead] };
-  assert.equal((await workFolderOf(client, D)).path, `/Team N Works/Anagha/${mon(D)}/Amina ${dmy(D)}`, 'a client work keeps its own');
-  assert.equal((await workFolderOf(client, D, { id: asst.employeeId, name: 'Bisna K' })).path, `/Team N Works/Bisna/${mon(D)}/Amina ${dmy(D)}`, 'her name as the booking has it');
+  assert.equal((await workFolderOf(client, D)).path, `/Team N Works/Anagha/${mon(D)}/Amina ${dmy(D)}/Raw`, 'a client work keeps its own');
+  assert.equal((await workFolderOf(client, D, { id: asst.employeeId, name: 'Bisna K' })).path, `/Team N Works/Bisna/${mon(D)}/Amina ${dmy(D)}/Raw`, 'her name as the booking has it');
 });
 
 await check('Manage Booking: an unchanged save, artists and notes are fine; the day, time, place, packages, type and cancelling are the shoot’s (409)', async () => {

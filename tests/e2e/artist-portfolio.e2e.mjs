@@ -78,6 +78,7 @@ const dropbox = http.createServer((req, res) => {
       const arg = JSON.parse(req.headers['dropbox-api-arg']);
       const bytes = Buffer.concat(chunks);
       dbx.files.set(arg.path, { size: bytes.length, at: new Date().toISOString() });
+      dbx.folders.add(dirOf(arg.path)); // as Dropbox does: a file makes its folder
       dbx.uploads += 1;
       return send(200, { name: arg.path.split('/').pop(), path_display: arg.path, size: bytes.length });
     }
@@ -369,13 +370,13 @@ await check('photos from her phone land in the work\'s own Dropbox folder; the f
   const paths = [...dbx.files.keys()];
   assert.equal(paths.length, 2);
   // Artist → Month → Bride (2026-12-28): HER folder of the bride
-  for (const p of paths) assert.match(p, new RegExp(`^/Team N Works/Nihala P T/${mon(yesterday)}/Amina K ${dmy(yesterday)}/Photo ${yesterday} Nihala \\d{6}-[12]\\.jpg$`));
+  for (const p of paths) assert.match(p, new RegExp(`^/Team N Works/Nihala P T/${mon(yesterday)}/Amina K ${dmy(yesterday)}/Raw/Amina K ${dmy(yesterday)} · Nihala [12]\\.jpg$`));
   const rec = await Footage.findOne({ bookingId: B1, day: yesterday }).lean();
   assert.deepEqual([rec.files.length, rec.links.map((l) => l.source), rec.status], [2, ['dropbox'], 'new']);
   assert.equal(await Notification.countDocuments({ type: 'footage_uploaded' }), 1);
   // the second artist's photo goes in HER OWN folder of the bride; the day sees both folders, each shared once
   assert.equal((await call('POST', `/artist-portfolio/works/${B1}/photos`, anu, form([['IMG_3.jpg', jpg()]]))).status, 201);
-  assert.ok([...dbx.files.keys()].some((p) => p.startsWith(`/Team N Works/Anu/${mon(yesterday)}/Amina K ${dmy(yesterday)}/Photo ${yesterday} Anu `)), [...dbx.files.keys()].join('\n'));
+  assert.ok([...dbx.files.keys()].some((p) => p.startsWith(`/Team N Works/Anu/${mon(yesterday)}/Amina K ${dmy(yesterday)}/Raw/Amina K ${dmy(yesterday)} · Anu 1.`)), [...dbx.files.keys()].join('\n'));
   assert.equal(await Notification.countDocuments({ type: 'footage_uploaded' }), 1, 'told once');
   const both = await Footage.findOne({ bookingId: B1, day: yesterday }).lean();
   assert.equal(both.files.length, 3);
@@ -399,12 +400,12 @@ await check('the limits: 10 at a time, 40 a work day, 10 MB each', async () => {
   const big = new Blob([Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(10 * 1024 * 1024 + 10)])], { type: 'image/jpeg' });
   assert.equal((await call('POST', `/artist-portfolio/works/${B1}/photos`, nihala, form([['big.jpg', big]]))).status, 413);
   // the day's limit counts the photos in every artist's folder of it (here 36 in Anu's + the 3 already in)
-  const folder = `/Team N Works/Anu/${mon(yesterday)}/Amina K ${dmy(yesterday)}`;
-  for (let i = 0; i < 36; i += 1) dbx.files.set(`${folder}/Photo ${yesterday} X 000000-${100 + i}.jpg`, { size: 1, at: new Date().toISOString() });
+  const folder = `/Team N Works/Anu/${mon(yesterday)}/Amina K ${dmy(yesterday)}/Raw`;
+  for (let i = 0; i < 36; i += 1) dbx.files.set(`${folder}/Amina K ${dmy(yesterday)} · Anu ${100 + i}.jpg`, { size: 1, at: new Date().toISOString() });
   const r = await call('POST', `/artist-portfolio/works/${B1}/photos`, nihala, form([['a.jpg', jpg()], ['b.jpg', jpg()]]));
   assert.equal(r.status, 400);
   assert.match(r.body.message, /up to 40 photos/);
-  for (let i = 0; i < 36; i += 1) dbx.files.delete(`${folder}/Photo ${yesterday} X 000000-${100 + i}.jpg`);
+  for (let i = 0; i < 36; i += 1) dbx.files.delete(`${folder}/Amina K ${dmy(yesterday)} · Anu ${100 + i}.jpg`);
 });
 await check('photos only from her own work, once its day has come — and never from a driver', async () => {
   assert.equal((await call('POST', `/artist-portfolio/works/${B1}/photos`, fida, form([['a.jpg', jpg()]]))).status, 403);

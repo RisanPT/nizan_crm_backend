@@ -222,9 +222,9 @@ await check('the links Marketing and the gallery open still open; the upload pag
 });
 await check('new uploads go into the renamed folders, not beside them; run again: nothing to do', async () => {
   const b = await Booking.findById(B.amina).lean();
-  assert.equal((await workFolderOf(b, '2026-12-10')).path, `${T}/Anagha/December 2026/Amina K 10 Dec 26`);
-  assert.equal((await workFolderOf(await Booking.findById(B.twin).lean(), '2026-12-10')).path, `${T}/Anagha/December 2026/amina k 10 Dec 26 (2)`);
-  assert.equal((await workFolderOf(await Booking.findById(B.two).lean(), '2026-12-13')).path, `${T}/Anagha/December 2026/Fathima 12 Dec 26/13 Dec 26`);
+  assert.equal((await workFolderOf(b, '2026-12-10')).path, `${T}/Anagha/December 2026/Amina K 10 Dec 26/Raw`);
+  assert.equal((await workFolderOf(await Booking.findById(B.twin).lean(), '2026-12-10')).path, `${T}/Anagha/December 2026/amina k 10 Dec 26 (2)/Raw`);
+  assert.equal((await workFolderOf(await Booking.findById(B.two).lean(), '2026-12-13')).path, `${T}/Anagha/December 2026/Fathima 12 Dec 26/Raw/13 Dec 26`);
   assert.deepEqual((await R.planRename()).moves, []);
 });
 await check('undo puts everything back as it was: the files, the folders, what the CRM remembers and the upload pages', async () => {

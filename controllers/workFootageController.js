@@ -22,8 +22,9 @@ import { eventDaysOf, isWork, worksBetween } from '../utils/crmCare.js';
 import { isWorkArtist } from '../utils/portfolioAccess.js';
 import { addDays, istEnd, istStart, todayIst } from '../utils/istDate.js';
 import { assetFromShoot, portfolioOfBrand } from '../utils/marketingSocialsInput.js';
-import { folderLabel, footageDue, footageFiles, footageLinkInfo, footageState, sameFootageLink, sizeLabel } from '../utils/workFootage.js';
-import { createFileRequest, dropboxEnabled, dropboxRoot, DropboxProblem, ensureFolder, listFolder, sharedLinkFor } from '../services/dropbox.js';
+import { fileLabel, folderLabel, footageDue, footageFiles, footageLinkInfo, footageState, sameFootageLink, sizeLabel } from '../utils/workFootage.js';
+import { dropboxEnabled, dropboxRoot, DropboxProblem, listFolder, sharedLinkFor } from '../services/dropbox.js';
+import { collectUploads, openUploadPage } from '../services/uploadPages.js';
 import { readSharedFolder } from '../services/sharedFolder.js';
 import { dropboxFolderLink } from '../utils/dropboxFolder.js';
 import { getUserIdsByRoles, notify, NOTIFICATION_TYPES } from '../utils/notify.js';
@@ -94,7 +95,7 @@ const checkFolderLink = async (url) => {
 
 /**
  * The links of a day for this viewer. The day's own shared Dropbox FOLDER link (source 'dropbox', made by syncWorkFolder) holds every
- * artist's raw footage and the Edited/ folder — videos still waiting for the Creative Director — and never expires: Marketing (and the
+ * artist's raw footage (before 2027-01-01 also the Edited/ folder — videos still waiting for the Creative Director) and never expires: Marketing (and the
  * Creative Director) only. The artists hand in and see their own links; their files reach them through the app (2026-12-17).
  */
 const linksFor = (rec, { user, marketing }) => (rec?.links ?? []).filter((l) => marketing || l.source !== 'dropbox').map((l) => linkView(l, user?._id));
@@ -258,10 +259,10 @@ export const uploadPage = asyncHandler(async (req, res) => {
   const f = await folderOnRecord(rec, a.booking, day, a.onTeam ? { id: idOf(req.user.employeeId), name: req.user.name ?? '' } : null);
   try {
     if (!f.entry.fileRequestUrl) {
-      await ensureFolder(f.path);
-      const fr = await createFileRequest(f.path, `Footage · ${f.name}`);
-      f.entry.fileRequestId = fr.id;
-      f.entry.fileRequestUrl = fr.url;
+      const page = await openUploadPage({ name: f.name.split('/').join(' · '), key: idOf(f.entry), title: `Footage · ${f.name}` });
+      f.entry.fileRequestId = page.id;
+      f.entry.fileRequestUrl = page.url;
+      f.entry.uploadPath = page.uploadPath;
       await rec.save();
     }
   } catch (e) {
@@ -300,6 +301,7 @@ export const syncWorkFolder = async (booking, day, user) => {
     folders = [{ path: main.path, artist: main.artist, main }];
   }
   const read = [];
+  for (const f of folders) await collectUploads(f.uploadPath, f.path, { label: fileLabel(booking, day, f.artist) }); // what came in through the upload page
   for (const f of folders) read.push({ ...f, ...footageFiles(await listFolder(f.path)) });
   const files = read.flatMap((r) => r.files.map((x) => ({ ...x, artist: r.artist })));
   const totalBytes = read.reduce((t, r) => t + r.totalBytes, 0);
@@ -328,6 +330,42 @@ export const syncWorkFolder = async (booking, day, user) => {
   await rec.save();
   if (first) await tellMarketing(rec, booking, user?.name);
   return { rec, found: files.length, first };
+};
+
+// ── the sweep (from the notifications poll — no cron): what came in through the artists' upload pages goes to the brides' folders ──────
+
+const SWEEP_EVERY_MS = 10 * 60 * 1000;
+const SWEEP_DAYS = 60; // a work older than this is not looked at by the sweep ("Check the upload" still does)
+const SWEEP_MAX = 20;
+let lastSweep = 0;
+let sweeping = false;
+
+/** The upload pages of the last works (the longest unchecked first), at most every 10 minutes. → how many files were moved */
+export const sweepUploadPages = async ({ force = false } = {}) => {
+  if (!dropboxEnabled() || sweeping || (!force && Date.now() - lastSweep < SWEEP_EVERY_MS)) return 0;
+  sweeping = true;
+  lastSweep = Date.now();
+  let moved = 0;
+  try {
+    const recs = await WorkFootage.find({ $or: [{ 'folders.uploadPath': { $gt: '' } }, { uploadPath: { $gt: '' } }], day: { $gte: addDays(todayIst(), -SWEEP_DAYS) } })
+      .sort({ uploadsCheckedAt: 1 })
+      .limit(SWEEP_MAX)
+      .select('bookingId day folderPath uploadPath folders')
+      .lean();
+    for (const rec of recs) {
+      try {
+        const booking = await Booking.findById(rec.bookingId).select('customerName bookingNumber').lean();
+        for (const f of recordFolders(rec)) moved += await collectUploads(f.uploadPath, f.path, { label: fileLabel(booking, rec.day, f.artist) });
+      } catch (e) {
+        console.error('[work footage] upload pages:', e?.message ?? e);
+        if (e instanceof DropboxProblem && e.code === 'rate') break;
+      }
+      await WorkFootage.updateOne({ _id: rec._id }, { $set: { uploadsCheckedAt: new Date() } }, { timestamps: false });
+    }
+  } finally {
+    sweeping = false;
+  }
+  return moved;
 };
 
 /** The day's record, made (not saved) when there is none yet — for the portfolio's photo upload, which needs the folder's path. */

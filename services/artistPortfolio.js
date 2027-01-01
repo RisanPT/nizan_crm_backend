@@ -9,8 +9,9 @@ import PortfolioRejection from '../models/PortfolioRejection.js';
 import { WORK_BOOKING_FIELDS, reviewsOfBookings } from './workQuality.js';
 import { reviewView, workScore, teamOfBooking } from '../utils/workReview.js';
 import { myWorkDays, photosDue, artistSafeReview, myPostView } from '../utils/artistPortfolio.js';
-import { folderLabel, footageState, footageFiles, sizeLabel } from '../utils/workFootage.js';
+import { fileLabel, folderLabel, footageState, footageFiles, sizeLabel } from '../utils/workFootage.js';
 import { keptFolder, recordFolders, workFolderNow, workFolderOf } from './shootDropbox.js';
+import { collectUploads } from './uploadPages.js';
 import { reviewOut } from '../utils/workReviewRules.js';
 import { OPEN_REJECTION_STATES, itemRejectionView, rejectionView } from '../utils/portfolioRejection.js';
 import { SUBMISSION_STATES, lookView, sentBackView } from '../utils/portfolioSubmission.js';
@@ -219,6 +220,7 @@ export const rawFilesOf = async (booking, day, me = null) => {
   // every folder of the day: the one made before 2026-12-23 and each artist's (none kept yet: the main one — nothing can be in it)
   const folders = recordFolders(rec);
   const files = [];
+  for (const f of folders) await collectUploads(f.uploadPath, f.path, { label: fileLabel(booking, day, f.artist) }); // what came in through her upload page
   for (const f of folders.length ? folders : [await workFolderOf(booking, day)]) files.push(...footageFiles(await listFolder(f.path)).files);
   out.more = Math.max(0, files.length - MAX_LINKED_FILES);
   out.files = await limited(files.slice(0, MAX_LINKED_FILES), 6, async (f) => {

@@ -399,7 +399,7 @@ await check('a version uploaded from the app: into Irfana\'s folder → Edited/"
   assert.equal(f.body.kind, 'work_edit');
   assert.equal(f.body.edit.status, 'in_review');
   assert.deepEqual(f.body.edit.versions.map((v) => [v.n, v.uploaded, v.note]), [[1, false, 'First cut'], [2, true, 'Quieter music']]);
-  REEL_PATH = `${her.path}/Edited/Reel 1 v2 · Shahala.mp4`;
+  REEL_PATH = `${her.path.replace(/\/Raw$/, '')}/Edited/${her.path.split('/').slice(-2)[0]} · Reel 1 v2 · Shahala.mp4`;
   assert.ok(dbx.files.has(REEL_PATH), [...dbx.files.keys()].join('\n'));
   assert.equal((await Upload.findById(s.body.id).lean()).state, 'done');
 });

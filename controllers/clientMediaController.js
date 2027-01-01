@@ -1,7 +1,7 @@
 // THE BRIDE'S OWN PHOTOS AND VIDEOS of her day, straight into the CRM (the user, 2026-12-15). The booking team sends her a Dropbox
 // upload link (a file request: Dropbox's own page, no Dropbox account needed) — from Manage Booking, and with the completion WhatsApp
-// message. Her files land in "From the client" inside the work's Dropbox folder; the CRM reads that folder (when someone looks, and
-// from the notifications sweep — no cron) and tells Marketing once per new batch, with her "OK to post".
+// message. Her files go to "Client uploads" in the bride's Dropbox folder (made by her first file — services/uploadPages.js); the CRM
+// fetches them (when someone looks, and from the notifications sweep — no cron) and tells Marketing once per new batch, with her "OK to post".
 //
 // Under /api/bookings (routes/bookingRoutes.js):
 //   GET  /client-media?page=             the bookings whose bride sent files, newest first (Marketing's Client photos)
@@ -15,7 +15,8 @@ import mongoose from 'mongoose';
 import Booking from '../models/Booking.js';
 import ClientMedia from '../models/ClientMedia.js';
 import { mayReadConsent, mayRecordConsent } from './postConsentController.js';
-import { createFileRequest, dropboxEnabled, dropboxRoot, DropboxProblem, ensureFolder, listFolder, temporaryLink } from '../services/dropbox.js';
+import { dropboxEnabled, dropboxRoot, DropboxProblem, listFolder, temporaryLink } from '../services/dropbox.js';
+import { collectUploads, openUploadPage } from '../services/uploadPages.js';
 import { consentForBookings } from '../services/postConsent.js';
 import { PORTFOLIO_BOOKING_FIELDS } from '../services/artistPortfolio.js';
 import { workDaysOf } from '../utils/galleryWorks.js';
@@ -61,10 +62,9 @@ export const ensureClientMediaLink = async (booking, user) => {
   const first = firstDayOf(booking);
   const main = await workFolderOf(booking, first);
   const path = clientFolderPath(dropboxRoot(), booking, first, main.owner, { nth: main.nth });
-  await ensureFolder(path);
-  const fr = await createFileRequest(path, uploadPageTitle(booking));
+  const page = await openUploadPage({ name: path.split('/').slice(-2).join(' · '), key: idOf(booking), title: uploadPageTitle(booking) });
   // two at the same moment: the first one's link stays (the other request only sits unused in Dropbox)
-  await ClientMedia.updateOne({ _id: doc._id, url: '' }, { $set: { url: fr.url, fileRequestId: fr.id, folderPath: path } });
+  await ClientMedia.updateOne({ _id: doc._id, url: '' }, { $set: { url: page.url, fileRequestId: page.id, folderPath: path, uploadPath: page.uploadPath } });
   return ClientMedia.findById(doc._id).lean();
 };
 
@@ -105,6 +105,7 @@ export const clientMediaUrlForBooking = async (bookingId) => {
 
 /** Her folder read now: the files kept, and Marketing told once about new ones. → the record as it is now. */
 const readFolder = async (doc, booking) => {
+  await collectUploads(doc.uploadPath, doc.folderPath, { label: doc.folderPath.split('/').slice(-2)[0] }); // the bride's folder: "Amina K 10 Dec 27"
   const files = filesOf(await listFolder(doc.folderPath));
   const lastFileAt = files.reduce((t, f) => (f.at && (!t || f.at > t) ? f.at : t), null);
   await ClientMedia.updateOne({ _id: doc._id }, { $set: { files, checkedAt: new Date(), lastFileAt } });

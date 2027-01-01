@@ -36,6 +36,7 @@ const workFootageSchema = new mongoose.Schema(
     folderPath: { type: String, default: '' }, // in Dropbox, when the CRM made the folder
     fileRequestId: { type: String, default: '' },
     fileRequestUrl: { type: String, default: '' },
+    uploadPath: { type: String, default: '' }, // the page's own folder, once the folders were tidied (services/dropboxTidy.js)
     // Artist → Month → Bride: each artist's own folder of this day, and its upload page — kept when first used (an upload,
     // an upload page), so the day's files are read from every one of them (services/shootDropbox.js folderOnRecord / recordFolders)
     folders: {
@@ -46,6 +47,9 @@ const workFootageSchema = new mongoose.Schema(
           path: { type: String, required: true },
           fileRequestId: { type: String, default: '' },
           fileRequestUrl: { type: String, default: '' },
+          // the upload page's own folder (services/uploadPages.js): its files are moved to [path] when they arrive; '' = it drops them
+          // straight into [path] (a page made before 2027-01-01)
+          uploadPath: { type: String, default: '' },
         },
       ],
       default: [],
@@ -54,6 +58,7 @@ const workFootageSchema = new mongoose.Schema(
     files: { type: [{ name: String, path: String, size: Number, modifiedAt: Date, artist: String, _id: false }], default: [] },
     totalBytes: { type: Number, default: 0 },
     syncedAt: { type: Date, default: null },
+    uploadsCheckedAt: { type: Date, default: null }, // its upload pages were last looked at by the sweep
     status: { type: String, enum: ['new', 'in_edit', 'edited'], default: 'new' },
     editorMemberId: { type: mongoose.Schema.Types.ObjectId, ref: 'MarketingTeamMember', default: null },
     editorName: { type: String, default: '' },
@@ -68,6 +73,7 @@ const workFootageSchema = new mongoose.Schema(
 workFootageSchema.index({ bookingId: 1, day: 1 }, { unique: true });
 workFootageSchema.index({ firstAt: -1 });
 workFootageSchema.index({ status: 1, firstAt: -1 });
+workFootageSchema.index({ day: 1, uploadsCheckedAt: 1 });
 // the Team Dashboard asks which job a task belongs to (services/taskJobs.js)
 workFootageSchema.index({ taskId: 1 }, { partialFilterExpression: { taskId: { $type: 'objectId' } } });
 

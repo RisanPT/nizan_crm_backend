@@ -12,6 +12,7 @@ import { runMonthlyObjectiveReminders } from '../services/monthlyObjectiveRemind
 import { istStart, todayIst } from '../utils/istDate.js';
 import { sweepConsultationReminders } from '../utils/consultationNotify.js';
 import { sweepClientMedia } from './clientMediaController.js';
+import { sweepUploadPages } from './workFootageController.js';
 import {
   notify,
   getUserIdsByRoles,
@@ -279,6 +280,7 @@ export const getNotifications = async (req, res) => {
     await sweepConsultationReminders();
     // the brides' own photos / videos: their folders read now and then, Marketing told (not waited for — Dropbox can be slow)
     sweepClientMedia().catch(() => {});
+    sweepUploadPages().catch(() => {});
 
     const page = parseInt(req.query.page) || 1;
     const limit = parseInt(req.query.limit) || 30;

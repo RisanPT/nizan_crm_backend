@@ -160,6 +160,39 @@ test('Dropbox folders: Artist → Month → Bride with her day ("Anagha/December
   assert.equal(W.artistFolderPath('', b, '', 'Anu'), '/Team N Works/Anu/No date/Amina K');
   assert.equal(W.artistFolderPath('', { customerName: 'A/B: "C".' }, '2027-12-10', 'Anu.'), '/Team N Works/Anu/December 2027/A-B- -C- 10 Dec 27');
   assert.equal(W.folderLabel(at('2027-12-10'), '/Team N Works'), 'Anagha/December 2027/Amina K 10 Dec 27');
+  // three folders in the bride's (2027-01-01): a day's own folder is inside Raw and Edited, never beside them
+  const two = ['2027-12-10', '2027-12-11'];
+  const bride = '/Team N Works/Anagha/December 2027/Amina K 10 Dec 27';
+  assert.equal(at('2027-12-10', [], { part: 'raw' }), `${bride}/Raw`);
+  assert.equal(at('2027-12-11', two, { part: 'raw' }), `${bride}/Raw/11 Dec 27`);
+  assert.equal(at('2027-12-11', two, { part: 'edited', nth: 2 }), `${bride} (2)/Edited/11 Dec 27`);
+  assert.equal(at('2027-12-11', two, { part: 'client' }), `${bride}/Client uploads`);
+  for (const d of two) assert.equal(W.editedFolderOf(at(d, two, { part: 'raw' })), at(d, two, { part: 'edited' }));
+  assert.equal(W.editedFolderOf(`${bride}/Raw`), `${bride}/Edited`);
+  assert.equal(W.editedFolderOf(bride), `${bride}/Edited`, 'a folder of before');
+  assert.equal(W.editedFolderOf('/Team N Works/Raw/December 2027/Amina K 10 Dec 27'), '/Team N Works/Raw/December 2027/Amina K 10 Dec 27/Edited', 'an artist called Raw');
+  assert.equal(W.editedFolderOf('/Team N Works/Shoots/2027-12/2027-12-10 · SH-0001 · Raw'), '/Team N Works/Shoots/2027-12/2027-12-10 · SH-0001 · Raw/Edited');
   assert.equal(W.workDayName(b, '2027-12-10'), '2027-12-10 · Amina K · 2610229918', 'what Marketing calls the day: as before');
   assert.deepEqual(['2027-13-01', '', null, 'undated'].map(W.monthFolderName), ['', '', '', '']);
+});
+
+test("a file's name: the bride's first, then whose it is and a number — or the name it had", () => {
+  const b = { customerName: ' Amina  K ', bookingNumber: 'BK-1' };
+  assert.equal(W.fileLabel(b, '2027-12-10', 'Sandra Thomas'), 'Amina K 10 Dec 27 · Sandra');
+  assert.equal(W.fileLabel(b, '2027-12-11'), 'Amina K 11 Dec 27', "the work day's own date");
+  assert.equal(W.fileLabel({ customerName: 'A/b', bookingNumber: '' }, '2027-12-11', 'S:x y'), 'A-b 11 Dec 27 · S-x');
+  const label = 'Amina K 10 Dec 27 · Sandra';
+  assert.equal(W.nextFileNumber(label, []), 1);
+  const there = [`${label} 1.mp4`, `${label} 2 (1).jpg`, `${label} 9 cut.mp4`, `${label} edited 7.mp4`, `${label} · IMG 30.jpg`, 'Amina K 10 Dec 27 · Anu 8.mp4', 'Video 2027-12-10 Sandra 101530.mp4'];
+  assert.equal(W.nextFileNumber(label, there), 3, 'only her own numbered files count');
+  assert.equal(W.nextFileNumber(`${label} edited`, there), 8);
+  assert.equal(W.labelledName(label, 'IMG_7.MOV'), `${label} · IMG_7.MOV`);
+  assert.equal(W.labelledName('Amina K 10 Dec 27', 'hers'), 'Amina K 10 Dec 27 · hers');
+  assert.equal(W.labelledName(label, 'amina k 10 dec 27 nikah.mp4'), 'amina k 10 dec 27 nikah.mp4', 'her name is first already');
+  assert.equal(W.labelledName('', 'IMG_7.MOV'), 'IMG_7.MOV');
+  const long = W.labelledName(label, `${'x'.repeat(240)}.mov`);
+  assert.ok(long.length <= 180 && long.endsWith('.mov'), 'Dropbox takes no more than 255');
+  const bride = 'Amina K 10 Dec 27';
+  for (const n of [`${label} 3.jpg`, `${label} 3 (1).heic`, 'Photo 2027-12-10 Sandra 101530-1.jpg']) assert.equal(W.isAppPhoto(n, bride), true, n);
+  for (const n of [`${label} 3.mp4`, `${label} · IMG 3.jpg`, 'IMG 3.jpg', 'Fathima 10 Dec 27 · Sandra 3.jpg']) assert.equal(W.isAppPhoto(n, bride), false, n);
 });

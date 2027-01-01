@@ -374,8 +374,8 @@ export const removeFolderMember = async (sharedFolderId, email) => {
 // ── moving folders (services/dropboxRename.js — the one-time renaming of the works' folders) ────────────────────────────────────────
 
 /** Moves (renames) [from] to [to] → { path } where it is now, or { conflict: true } (something is there; nothing moved), or { missing: true }. */
-export const movePath = async (from, to) => {
-  const r = await dropboxRpc('files/move_v2', { from_path: from, to_path: to, autorename: false, allow_ownership_transfer: false });
+export const movePath = async (from, to, { autorename = false } = {}) => {
+  const r = await dropboxRpc('files/move_v2', { from_path: from, to_path: to, autorename, allow_ownership_transfer: false });
   if (!r.error) return { path: String(r.metadata?.path_display ?? to) };
   const why = String(r.error_summary ?? '');
   if (/^to\/conflict/.test(why)) return { conflict: true };

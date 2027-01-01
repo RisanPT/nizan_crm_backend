@@ -13,6 +13,7 @@
 import mongoose from 'mongoose';
 import * as D from './dropbox.js';
 import { leadOf, WORK_FOLDER_FIELDS } from './shootDropbox.js';
+import { collectUploads } from './uploadPages.js';
 import Booking from '../models/Booking.js';
 import ClientMedia from '../models/ClientMedia.js';
 import Employee from '../models/Employee.js';
@@ -23,13 +24,13 @@ import PortfolioUpload from '../models/PortfolioUpload.js';
 import ShootEdit from '../models/ShootEdit.js';
 import WorkEdit from '../models/WorkEdit.js';
 import WorkFootage from '../models/WorkFootage.js';
-import { CLIENT_FOLDER } from '../utils/clientMedia.js';
+import { OLD_CLIENT_FOLDER as CLIENT_FOLDER } from '../utils/clientMedia.js';
 import { escapeRegex } from '../utils/escapeRegex.js';
 import { dayTeamOf, workDaysOf } from '../utils/galleryWorks.js';
 import { artistFolderPath, cleanName, dayFolderName, folderLabel, NO_ARTIST_FOLDER, shootOfMakeupBooking } from '../utils/workFootage.js';
 
 /** Where the CRM keeps Dropbox paths of a work's files. (A record found by one of these has every path in it changed, wherever it is.) */
-const PATHS = [
+export const PATHS = [
   [WorkFootage, ['folderPath', 'folders.path', 'files.path', 'links.folderPath']],
   [ClientMedia, ['folderPath', 'files.path']],
   [MarketingShoot, ['dropbox.path', 'dropbox.rawSeen', 'dropbox.editsSeen', 'dropbox.unsorted.path']],
@@ -43,14 +44,14 @@ const MONTH = /^\d{4}-\d{2}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const DATED = /^(\d{4}-\d{2}-\d{2}) · (.+)$/;
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
-const low = (s) => String(s ?? '').trim().toLowerCase();
-const parentOf = (p) => p.slice(0, p.lastIndexOf('/'));
-const under = (path) => new RegExp(`^${escapeRegex(path)}(/|$)`, 'i'); // Dropbox does not tell capitals apart
-const LINK_PAUSE_MS = Number(process.env.DROPBOX_RENAME_PAUSE_MS ?? 3000);
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+export const low = (s) => String(s ?? '').trim().toLowerCase();
+export const parentOf = (p) => p.slice(0, p.lastIndexOf('/'));
+export const under = (path) => new RegExp(`^${escapeRegex(path)}(/|$)`, 'i'); // Dropbox does not tell capitals apart
+export const LINK_PAUSE_MS = Number(process.env.DROPBOX_RENAME_PAUSE_MS ?? 3000);
+export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Dropbox asking to slow down (or not reached for a moment) is waited for, not a failure. */
-const patient = async (fn, { tries = 6, pause = 2000 } = {}) => {
+export const patient = async (fn, { tries = 6, pause = 2000 } = {}) => {
   for (let i = 1; ; i += 1) {
     try {
       return await fn();
@@ -62,7 +63,7 @@ const patient = async (fn, { tries = 6, pause = 2000 } = {}) => {
 };
 
 /** The folders in [path], by name — not in the order Dropbox lists them, so the rename does exactly what the preview showed. */
-const foldersIn = async (path) =>
+export const foldersIn = async (path) =>
   (await patient(() => D.listFolder(path)))
     .filter((e) => e['.tag'] === 'folder')
     .map((e) => ({ name: e.name, path: e.path_display ?? `${path}/${e.name}` }))
@@ -211,21 +212,21 @@ export const repath = async (from, to) => {
   return out;
 };
 
-/** The upload pages whose folder is at or under [path] → [{ id, path }] (called after repath: the records have the new paths). */
+/** The upload pages that drop their files straight into a folder at or under [path] (a page with a place of its own stays there) → [{ id, path }] (called after repath: the records have the new paths). */
 const uploadPagesUnder = async (path) => {
   const at = under(path);
   const out = [];
-  for (const r of await WorkFootage.find({ $or: [{ folderPath: at }, { 'folders.path': at }] }).select('folderPath fileRequestId folders').lean()) {
-    if (r.fileRequestId && at.test(r.folderPath)) out.push({ id: r.fileRequestId, path: r.folderPath });
-    for (const f of r.folders ?? []) if (f.fileRequestId && at.test(f.path)) out.push({ id: f.fileRequestId, path: f.path });
+  for (const r of await WorkFootage.find({ $or: [{ folderPath: at }, { 'folders.path': at }] }).select('folderPath fileRequestId uploadPath folders').lean()) {
+    if (r.fileRequestId && !r.uploadPath && at.test(r.folderPath)) out.push({ id: r.fileRequestId, path: r.folderPath });
+    for (const f of r.folders ?? []) if (f.fileRequestId && !f.uploadPath && at.test(f.path)) out.push({ id: f.fileRequestId, path: f.path });
   }
-  for (const r of await ClientMedia.find({ folderPath: at, fileRequestId: { $nin: ['', null] } }).select('folderPath fileRequestId').lean()) out.push({ id: r.fileRequestId, path: r.folderPath });
+  for (const r of await ClientMedia.find({ folderPath: at, fileRequestId: { $nin: ['', null] }, uploadPath: { $in: ['', null] } }).select('folderPath fileRequestId').lean()) out.push({ id: r.fileRequestId, path: r.folderPath });
   for (const s of await MarketingShoot.find({ 'dropbox.path': at, 'dropbox.rawRequestId': { $nin: ['', null] } }).select('dropbox').lean()) out.push({ id: s.dropbox.rawRequestId, path: `${s.dropbox.path}/01 Raw` });
   return out;
 };
 
 /** The shared links the CRM opens files and folders at or under [path] by. */
-const linksUnder = async (path) => {
+export const linksUnder = async (path) => {
   const at = under(path);
   const urls = new Set();
   for (const r of await WorkFootage.find({ $or: [{ folderPath: at }, { 'folders.path': at }] }).select('folderPath links').lean()) for (const l of r.links ?? []) if (l.source === 'dropbox' && at.test(l.folderPath || r.folderPath)) urls.add(l.url);
@@ -238,7 +239,7 @@ const linksUnder = async (path) => {
 };
 
 /** Marketing's link of the footage folder [path] → the folder's own link now (its old one died with a folder put together with another). */
-const relink = async (path) => {
+export const relink = async (path) => {
   for (const rec of await WorkFootage.find({ $or: [{ folderPath: path }, { 'links.folderPath': path }] })) {
     for (const l of rec.links) {
       if (l.source !== 'dropbox' || (l.folderPath || rec.folderPath) !== path) continue;
@@ -250,7 +251,7 @@ const relink = async (path) => {
   }
 };
 
-const opening = async (urls) => {
+export const opening = async (urls) => {
   const ok = [];
   for (const u of urls) if (await patient(() => D.sharedLinkOpens(u))) ok.push(u);
   return ok;
@@ -302,13 +303,19 @@ const step = async (journal, from, to) => {
 /** "clip.mp4" → "clip (2).mp4" */
 const numberedName = (name, n) => name.replace(/(\.[^.]*)?$/, (ext) => ` (${n})${ext}`);
 
+/** The file [from] becomes [to], or "… (1)" when a file of that name is there. */
+export const moveFile = async (journal, from, to) => {
+  const at = to.lastIndexOf('/') + 1;
+  for (let n = 0; n < 200 && (await step(journal, from, n ? `${to.slice(0, at)}${numberedName(to.slice(at), n)}` : to)).conflict; n += 1);
+};
+
 /** [from] becomes [to]; when [to] is there already, what is in [from] is put in it (folders of one name together, files beside each other). */
-const moveInto = async (journal, from, to) => {
+export const moveInto = async (journal, from, to) => {
   if (!(await step(journal, from, to)).conflict) return;
   for (const e of await patient(() => D.listFolder(from))) {
     const path = e.path_display ?? `${from}/${e.name}`;
     if (e['.tag'] === 'folder') await moveInto(journal, path, `${to}/${e.name}`);
-    else for (let n = 0; n < 200 && (await step(journal, path, `${to}/${n ? numberedName(e.name, n) : e.name}`)).conflict; n += 1);
+    else await moveFile(journal, path, `${to}/${e.name}`);
   }
   if (await patient(() => D.deleteEmptyFolder(from))) {
     // the folder itself (a record that names it, an upload page into it) → where its files are now
@@ -319,7 +326,7 @@ const moveInto = async (journal, from, to) => {
   }
 };
 
-const pointUploadPages = async (path, problems) => {
+export const pointUploadPages = async (path, problems) => {
   for (const p of await uploadPagesUnder(path)) {
     try {
       const at = await patient(() => D.moveFileRequest(p.id, p.path));
@@ -334,7 +341,13 @@ const pointUploadPages = async (path, problems) => {
 export const undoRename = async (journal, { since = 0, problems = [], log = () => {} } = {}) => {
   let n = 0;
   for (const e of journal.entries().filter((x) => x.id > since && ['moved', 'saved'].includes(x.stage)).reverse()) {
-    if (e.merged) {
+    if (e.page) {
+      // an upload page (services/dropboxTidy.js): drops its files where it did before; what came in meanwhile goes there too
+      await patient(() => D.ensureFolder(e.from));
+      await patient(() => D.moveFileRequest(e.page.id, e.from));
+      await patient(() => collectUploads(e.to, e.from));
+      await mongoose.model(e.page.model).collection.updateOne({ _id: new mongoose.Types.ObjectId(e.page.doc), [e.page.field]: e.to }, { $set: { [e.page.field]: '' } });
+    } else if (e.merged) {
       await patient(() => D.ensureFolder(e.from));
       for (const d of e.docs ?? []) await mongoose.model(d.model).collection.updateOne({ _id: new mongoose.Types.ObjectId(d.id) }, { $set: d.was });
       await relink(e.from);

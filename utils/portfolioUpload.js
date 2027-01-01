@@ -107,9 +107,6 @@ export const finishRefusal = (upload) => {
   return null;
 };
 
-/** The name a raw video gets in the work day's folder: "Video 2026-12-05 Nihala 101530.mp4" (Dropbox adds " (1)" to a name taken). */
-export const rawVideoName = ({ day, who, stamp, ext }) => `Video ${day} ${who} ${stamp}.${ext}`;
-
 /** An upload as the app needs it to carry on. */
 export const uploadView = (u) => ({
   id: String(u._id),

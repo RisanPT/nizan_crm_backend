@@ -27,7 +27,7 @@ assert.equal(mongoose.connection.port, 27099, 'SAFETY: not the throwaway port');
 await mongoose.connection.dropDatabase();
 
 // ── a stand-in Dropbox ───────────────────────────────────────────────────────
-const dbx = { folders: new Set(), requests: 0, files: [], refuse: false, calls: [] };
+const dbx = { folders: new Set(), requests: 0, byPath: {}, refuse: false, calls: [] };
 const dropbox = http.createServer((req, res) => {
   let raw = '';
   req.on('data', (c) => (raw += c));
@@ -50,8 +50,16 @@ const dropbox = http.createServer((req, res) => {
     }
     if (req.url === '/2/files/list_folder') {
       if (!dbx.folders.has(body.path)) return send(409, { error_summary: 'path/not_found/..', error: {} });
-      // dbx.byPath: each folder its own files (several folders of a day); else every folder holds dbx.files
-      return send(200, { entries: (dbx.byPath?.[body.path] ?? dbx.files).map((f) => ({ '.tag': 'file', name: f.name, path_display: `${body.path}/${f.name}`, size: f.size, client_modified: f.at })), has_more: false, cursor: 'c' });
+      return send(200, { entries: (dbx.byPath[body.path] ?? []).map((f) => ({ '.tag': 'file', name: f.name, path_display: `${body.path}/${f.name}`, size: f.size, client_modified: f.at })), has_more: false, cursor: 'c' });
+    }
+    if (req.url === '/2/files/move_v2') {
+      const [from, to] = [body.from_path, body.to_path].map((p) => [p.slice(0, p.lastIndexOf('/')), p.slice(p.lastIndexOf('/') + 1)]);
+      const f = (dbx.byPath[from[0]] ?? []).find((x) => x.name === from[1]);
+      if (!f) return send(409, { error_summary: 'from_lookup/not_found/..', error: {} });
+      assert.ok(dbx.folders.has(to[0]), 'its folder is made first');
+      dbx.byPath[from[0]] = dbx.byPath[from[0]].filter((x) => x !== f);
+      (dbx.byPath[to[0]] ??= []).push({ ...f, name: to[1] });
+      return send(200, { metadata: { path_display: body.to_path } });
     }
     if (req.url === '/2/sharing/create_shared_link_with_settings') return send(200, { url: `https://www.dropbox.com/scl/fo/shared${encodeURIComponent(body.path).length}/folder?dl=0` });
     send(404, { error_summary: 'unknown' });
@@ -134,7 +142,14 @@ const shoot = await Shoot.create({ title: 'Diya reception film', brand: 'kerala'
 const { monthFolderName: mon, dayFolderName: dmy } = await import(new URL('../../utils/workFootage.js', import.meta.url));
 const MONTH = yesterday.slice(0, 7);
 const WORK = `${yesterday} · Amina K · BK-1001`;
-const FOLDER = `Anu/${mon(yesterday)}/Amina K ${dmy(yesterday)}${tomorrow.slice(0, 7) === MONTH ? `/${dmy(yesterday)}` : ''}`;
+const FOLDER = `Anu/${mon(yesterday)}/Amina K ${dmy(yesterday)}/Raw${tomorrow.slice(0, 7) === MONTH ? `/${dmy(yesterday)}` : ''}`;
+/** Files sent through the upload page whose folder among the artists' is [folderPath] (2027-01-01: they arrive in the page's own folder). */
+const arrive = async (folderPath, files) => {
+  const rec = await WorkFootage.findOne({ $or: [{ 'folders.path': folderPath }, { folderPath }] }).lean();
+  const own = rec.folders.find((f) => f.path === folderPath)?.uploadPath || rec.uploadPath;
+  assert.match(own, /^\/Team N Works - upload pages \(do not delete\)\//);
+  dbx.byPath[own] = files;
+};
 
 console.log('\n— the artist hands in the footage —');
 await check('the artist sees each work day with its folder name; due once the day has come; another artist and outsiders are refused', async () => {
@@ -223,7 +238,8 @@ await check('the work\'s upload page: its folder made under the artist and the m
   assert.equal(r.status, 200, r.text);
   assert.equal(r.body.url, 'https://www.dropbox.com/request/fr1');
   assert.equal(r.body.folderPath, `/Team N Works/${FOLDER}`);
-  assert.ok(dbx.folders.has(r.body.folderPath));
+  const own = `/Team N Works - upload pages (do not delete)/${FOLDER.split('/').join(' · ')}`;
+  assert.ok([...dbx.folders].length === 1 && [...dbx.folders][0].startsWith(`${own} · `), `the page's own folder, none among the artists' yet: ${[...dbx.folders]}`);
   assert.equal((await call('POST', `/work-footage/booking/${b1._id}/upload-page`, anu, { day: yesterday })).body.url, 'https://www.dropbox.com/request/fr1');
   assert.equal(dbx.requests, 1);
 });
@@ -231,12 +247,14 @@ await check('checking the upload: the files and their size are recorded; the fol
   const empty = (await call('POST', `/work-footage/booking/${b1._id}/check`, anu, { day: yesterday })).body;
   assert.equal(empty.found, 0);
   assert.equal(empty.days[0].state, 'waiting');
-  dbx.files = [{ name: 'clip1.mp4', size: 700 * 1024 * 1024, at: `${yesterday}T10:00:00Z` }, { name: 'clip2.mov', size: 900 * 1024 * 1024, at: `${yesterday}T11:00:00Z` }];
+  assert.ok(!dbx.folders.has(`/Team N Works/${FOLDER}`), 'nothing arrived: no folder');
+  await arrive(`/Team N Works/${FOLDER}`, [{ name: 'clip1.mp4', size: 700 * 1024 * 1024, at: `${yesterday}T10:00:00Z` }, { name: 'clip2.mov', size: 900 * 1024 * 1024, at: `${yesterday}T11:00:00Z` }]);
   const r = (await call('POST', `/work-footage/booking/${b1._id}/check`, anu, { day: yesterday })).body;
   assert.equal(r.found, 2);
+  assert.deepEqual(dbx.byPath[`/Team N Works/${FOLDER}`].map((f) => f.name), ['clip1.mp4', 'clip2.mov'].map((f) => `Amina K ${dmy(yesterday)} · Anu · ${f}`), "the bride's name first, moved into the bride's Raw folder");
   const d = r.days[0];
   // the folder is shared for Marketing — the artist never gets its link (it also holds the Edited/ videos waiting for the CD)
-  assert.deepEqual([d.state, d.size, d.files.map((f) => f.name), d.links.map((l) => l.source)], ['new', '1.6 GB', ['clip2.mov', 'clip1.mp4'], []]);
+  assert.deepEqual([d.state, d.size, d.files.map((f) => f.name), d.links.map((l) => l.source)], ['new', '1.6 GB', ['clip2.mov', 'clip1.mp4'].map((f) => `Amina K ${dmy(yesterday)} · Anu · ${f}`), []]);
   assert.equal(r.dropbox.root, '', 'where the company keeps its files: Marketing only');
   const mkt = (await call('GET', `/work-footage/booking/${b1._id}?day=${yesterday}`, shahala)).body;
   const md = mkt.days.find((x) => x.day === yesterday);
@@ -264,27 +282,28 @@ await check('two artists, two folders (Artist → Month → Bride): each her OWN
   const b = await work({ bookingNumber: 'BK-1004', customerName: 'Sara', selectedDates: [day], assignedStaff: staff, contentCreationRequired: true });
   const hers = (await call('POST', `/work-footage/booking/${b._id}/upload-page`, bina, { day })).body;
   const lead = (await call('POST', `/work-footage/booking/${b._id}/upload-page`, anu, { day })).body;
-  assert.equal(hers.folderPath, `/Team N Works/Bina/${mon(day)}/Sara ${dmy(day)}`);
-  assert.equal(lead.folderPath, `/Team N Works/Anu/${mon(day)}/Sara ${dmy(day)}`);
+  assert.equal(hers.folderPath, `/Team N Works/Bina/${mon(day)}/Sara ${dmy(day)}/Raw`);
+  assert.equal(lead.folderPath, `/Team N Works/Anu/${mon(day)}/Sara ${dmy(day)}/Raw`);
   assert.notEqual(hers.url, lead.url);
   assert.equal((await call('POST', `/work-footage/booking/${b._id}/upload-page`, shahala, { day })).body.url, lead.url, "Marketing: the main folder, the lead's");
   const seen = (await call('GET', `/work-footage/booking/${b._id}?day=${day}`, bina)).body.days.find((x) => x.day === day);
-  assert.deepEqual([seen.folderName, seen.uploadPage], [`Bina/${mon(day)}/Sara ${dmy(day)}`, hers.url], 'she sees her own folder and page');
+  assert.deepEqual([seen.folderName, seen.uploadPage], [`Bina/${mon(day)}/Sara ${dmy(day)}/Raw`, hers.url], 'she sees her own folder and page');
   // the day's ONE folder from before 2026-12-23 is still read (never written to)
   const old = `/Team N Works/${day.slice(0, 7)}/${day} · BK-1004 · Sara · Bridal Makeup`;
   await WorkFootage.updateOne({ bookingId: b._id, day }, { $set: { folderPath: old } });
   dbx.folders.add(old);
   const f = (name) => ({ name, size: 1024 * 1024, at: `${day}T10:00:00Z` });
-  dbx.byPath = { [hers.folderPath]: [f('b1.mp4')], [lead.folderPath]: [f('a1.mp4'), f('a2.mp4')], [old]: [f('old.mp4')] };
+  dbx.byPath[old] = [f('old.mp4')];
+  await arrive(hers.folderPath, [f('b1.mp4')]);
+  await arrive(lead.folderPath, [f('a1.mp4'), f('a2.mp4')]);
   const r = (await call('POST', `/work-footage/booking/${b._id}/check`, anu, { day })).body;
   assert.equal(r.found, 4);
   const rec = await WorkFootage.findOne({ bookingId: b._id, day }).lean();
-  assert.deepEqual(rec.files.map((x) => `${x.artist}:${x.name}`).sort(), [':old.mp4', 'Anu:a1.mp4', 'Anu:a2.mp4', 'Bina:b1.mp4']);
+  assert.deepEqual(rec.files.map((x) => `${x.artist}:${x.name}`).sort(), [':old.mp4', `Anu:Sara ${dmy(day)} · Anu · a1.mp4`, `Anu:Sara ${dmy(day)} · Anu · a2.mp4`, `Bina:Sara ${dmy(day)} · Bina · b1.mp4`]);
   assert.deepEqual(rec.links.map((l) => l.label).sort(), ['Dropbox folder', 'Dropbox folder · Anu', 'Dropbox folder · Bina'], 'each folder with files shared once');
   assert.equal(await Asset.countDocuments({ bookingId: b._id }), 3, 'a raw asset per folder');
   await call('POST', `/work-footage/booking/${b._id}/check`, anu, { day });
   assert.equal((await WorkFootage.findOne({ bookingId: b._id, day }).lean()).links.length, 3, 'not shared twice');
-  dbx.byPath = null;
 });
 await check('two brides of one name, artist and day never share a folder: the second has her booking number; capitals make no difference', async () => {
   const day = yesterday;
@@ -296,28 +315,41 @@ await check('two brides of one name, artist and day never share a folder: the se
   assert.equal(before.status, 200, before.text);
   const p1 = await page(one);
   const p2 = await page(two);
-  assert.equal(p1.folderPath, `/Team N Works/Anu/${mon(day)}/Fathima ${dmy(day)}`);
-  assert.equal(p2.folderPath, `/Team N Works/Anu/${mon(day)}/FATHIMA ${dmy(day)} (2)`);
+  assert.equal(p1.folderPath, `/Team N Works/Anu/${mon(day)}/Fathima ${dmy(day)}/Raw`);
+  assert.equal(p2.folderPath, `/Team N Works/Anu/${mon(day)}/FATHIMA ${dmy(day)} (2)/Raw`);
   assert.notEqual(p1.url, p2.url);
   assert.equal((await page(one)).url, p1.url, 'the first keeps hers');
   const f = (name) => ({ name, size: 1024, at: `${day}T10:00:00Z` });
-  dbx.byPath = { [p1.folderPath]: [f('one.mp4')], [p2.folderPath]: [f('two.mp4')] };
-  for (const [b, name] of [[one, 'one.mp4'], [two, 'two.mp4']]) {
+  await arrive(p1.folderPath, [f('one.mp4')]);
+  await arrive(p2.folderPath, [f('two.mp4')]);
+  for (const [b, name] of [[one, `Fathima ${dmy(day)} · Anu · one.mp4`], [two, `FATHIMA ${dmy(day)} · Anu · two.mp4`]]) {
     await call('POST', `/work-footage/booking/${b._id}/check`, anu, { day });
     assert.deepEqual((await WorkFootage.findOne({ bookingId: b._id, day }).lean()).files.map((x) => x.name), [name], 'each work only its own files');
   }
   const seen = (await call('GET', `/work-footage/booking/${two._id}`, anu)).body.days.find((x) => x.day === day);
-  assert.deepEqual([seen.folderName, seen.uploadPage], [`Anu/${mon(day)}/FATHIMA ${dmy(day)} (2)`, p2.url], 'the card shows the real folder');
+  assert.deepEqual([seen.folderName, seen.uploadPage], [`Anu/${mon(day)}/FATHIMA ${dmy(day)} (2)/Raw`, p2.url], 'the card shows the real folder');
   // a third Fathima whose folder nobody made yet: checking it must not read another bride's files
   const three = await work({ bookingNumber: 'BK-1013', customerName: 'Fathima', selectedDates: [day], assignedStaff: staff });
   assert.equal((await call('POST', `/work-footage/booking/${three._id}/check`, anu, { day })).body.found, 0);
-  dbx.byPath = null;
+});
+await check('nobody opens the work: the sweep moves what came in to the Raw folder, and makes no folder for a page nobody used', async () => {
+  const { sweepUploadPages } = await import(new URL('../../controllers/workFootageController.js', import.meta.url));
+  const day = yesterday;
+  const staff = [{ employeeId: anu.emp._id, artistName: 'Anu', roleType: 'lead' }];
+  const [used, unused] = [await work({ bookingNumber: 'BK-1021', customerName: 'Nadia', selectedDates: [day], assignedStaff: staff }), await work({ bookingNumber: 'BK-1022', customerName: 'Zoya', selectedDates: [day], assignedStaff: staff })];
+  const page = async (b) => (await call('POST', `/work-footage/booking/${b._id}/upload-page`, anu, { day })).body.folderPath;
+  const [p1, p2] = [await page(used), await page(unused)];
+  await arrive(p1, [{ name: 'IMG_7.mov', size: 1024, at: `${day}T10:00:00Z` }]);
+  assert.equal(await sweepUploadPages({ force: true }), 1);
+  assert.deepEqual(dbx.byPath[p1].map((f) => f.name), [`Nadia ${dmy(day)} · Anu · IMG_7.mov`]);
+  assert.ok(!dbx.folders.has(p2), 'nothing came: no folder');
+  assert.equal(await sweepUploadPages({ force: true }), 0, 'moved once');
 });
 await check("one folder per artist: an old booking that spells her differently still uses the staff list's name; her name on the record stays the booking's", async () => {
   const day = yesterday;
   const b = await work({ bookingNumber: 'BK-1014', customerName: 'Rida', selectedDates: [day], assignedStaff: [{ employeeId: anu.emp._id, artistName: 'Anu (old name)', roleType: 'lead' }] });
   const r = (await call('POST', `/work-footage/booking/${b._id}/upload-page`, anu, { day })).body;
-  assert.equal(r.folderPath, `/Team N Works/Anu/${mon(day)}/Rida ${dmy(day)}`);
+  assert.equal(r.folderPath, `/Team N Works/Anu/${mon(day)}/Rida ${dmy(day)}/Raw`);
   assert.deepEqual((await WorkFootage.findOne({ bookingId: b._id, day }).lean()).folders.map((f) => f.artist), ['Anu (old name)'], 'portfolio credits go by it');
 });
 await check('a work already begun in the old folders goes on there (never split in two); the other artist, who had none, gets the new one', async () => {
@@ -330,7 +362,7 @@ await check('a work already begun in the old folders goes on there (never split 
   const hers = (await call('POST', `/work-footage/booking/${b._id}/upload-page`, anu, { day })).body;
   assert.deepEqual([hers.folderPath, hers.url], [old, 'https://www.dropbox.com/request/frOld']);
   assert.equal(dbx.requests, made, 'no second upload page');
-  assert.equal((await call('POST', `/work-footage/booking/${b._id}/upload-page`, bina, { day })).body.folderPath, `/Team N Works/Bina/${mon(day)}/Hiba ${dmy(day)}`);
+  assert.equal((await call('POST', `/work-footage/booking/${b._id}/upload-page`, bina, { day })).body.folderPath, `/Team N Works/Bina/${mon(day)}/Hiba ${dmy(day)}/Raw`);
   const seen = (await call('GET', `/work-footage/booking/${b._id}`, anu)).body.days.find((x) => x.day === day);
   assert.deepEqual([seen.folderName, seen.uploadPage], [old.replace('/Team N Works/', ''), hers.url]);
   assert.equal((await WorkFootage.findOne({ bookingId: b._id, day }).lean()).folders.length, 2);

@@ -186,8 +186,8 @@ export const jobsSummary = (jobs = [], today = '') => {
 
 const clean = (s, max) => String(s ?? '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
-/** The edited file's name in Dropbox: "Reel 1 v2 · Shahala.mp4". */
-export const versionFileName = ({ title, version, editor, ext }) => `${[`${clean(title, 60) || 'Edit'} v${version}`, clean(editor, 40)].filter(Boolean).join(' · ')}.${clean(ext, 8) || 'mp4'}`;
+/** The edited file's name in Dropbox: "Amina K 10 Dec 27 · Reel 1 v2 · Shahala.mp4" ([work]: utils/workFootage.js fileLabel). */
+export const versionFileName = ({ work = '', title, version, editor, ext }) => `${[work, `${clean(title, 60) || 'Edit'} v${version}`, clean(editor, 40)].filter(Boolean).join(' · ')}.${clean(ext, 8) || 'mp4'}`;
 
 /** Its name in the gallery: the bride's name and the job ("Amina K · Reel 1"). */
 export const galleryTitle = (edit, client) => [String(client ?? '').trim(), edit?.title ?? ''].filter(Boolean).join(' · ').slice(0, 120);

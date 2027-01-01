@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CHUNK_BYTES, MAX_VIDEO_BYTES, MAX_EDITED_PHOTO_BYTES, cleanUploadFile, mediaKindOfBytes, pieceRefusal, finishRefusal, rawVideoName, safeFileName, uploadView,
+  CHUNK_BYTES, MAX_VIDEO_BYTES, MAX_EDITED_PHOTO_BYTES, cleanUploadFile, mediaKindOfBytes, pieceRefusal, finishRefusal, safeFileName, uploadView,
 } from '../utils/portfolioUpload.js';
 
 const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom'), Buffer.alloc(20)]);
@@ -59,8 +59,7 @@ test('finished only with every byte in, once', () => {
   assert.equal(finishRefusal({ state: 'finishing', offset: 10, size: 10 }).status, 409);
 });
 
-test('names: hers says the day and who; a file name is made safe and keeps its type', () => {
-  assert.equal(rawVideoName({ day: '2026-12-05', who: 'Nihala', stamp: '101530', ext: 'mov' }), 'Video 2026-12-05 Nihala 101530.mov');
+test('names: a file name is made safe and keeps its type', () => {
   assert.equal(safeFileName('../a/b:c*.MP4'), '.. a b c.mp4');
   assert.equal(safeFileName('.mp4', 'Video'), 'Video.mp4');
   assert.equal(safeFileName(`${'x'.repeat(200)}.jpg`).length, 84);

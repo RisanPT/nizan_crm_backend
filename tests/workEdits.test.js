@@ -135,6 +135,7 @@ test('footageStatusOf / jobsSummary', () => {
 test('names: the job, the Dropbox file, the gallery title; the file must fit the job', () => {
   assert.equal(jobTitle('film', 2), 'Highlight film 2');
   assert.equal(versionFileName({ title: 'Reel 1', version: 2, editor: 'Shahala', ext: 'mp4' }), 'Reel 1 v2 · Shahala.mp4');
+  assert.equal(versionFileName({ work: 'Amina K 10 Dec 27', title: 'Reel 1', version: 2, editor: 'Shahala', ext: 'mp4' }), 'Amina K 10 Dec 27 · Reel 1 v2 · Shahala.mp4');
   assert.equal(versionFileName({ title: 'Photo/3', version: 1, editor: '', ext: 'JPG' }), 'Photo 3 v1.JPG');
   assert.equal(galleryTitle({ title: 'Reel 1' }, 'Amina K'), 'Amina K · Reel 1');
   assert.equal(mediaFits('reel', 'video'), true);
