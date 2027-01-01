@@ -1,9 +1,7 @@
 // Who sees HRMS → Artist Training (the photos / videos rejected for training, and the artists and assistants on them) and whose work.
-//   - HR company-wide (admin, manager, the `hr` role, a role with the whole `staff` module or the `lms` key, the head of the HR
-//     department — utils/hrDeptScope.js) and the Artist Head: everyone's;
-//   - a department head: the work of the people of the department(s) they head.
-// The same people assign the training (controllers/trainingController.js POST /api/lms/training keeps its own checks — the Artist Head
-// is refused there). Seeing someone's work here also lets them open it — the photo / video kept out of the gallery as Rejected
+//   - HR (admin, the `hr` role, the head of the HR department — utils/hrDeptScope.js) and the Artist Head: everyone's;
+//   - anyone else: nobody's (owner 2027-01-01; managers, department heads and `staff` / `lms` roles used to).
+// The same people assign the training (controllers/trainingController.js). Seeing someone's work here also lets them open it — the photo / video kept out of the gallery as Rejected
 // (controllers/artistGalleryController.js getItemMedia; the user, 2026-12-08: "their details show the video").
 import { getHrScope } from './hrDeptScope.js';
 import { isArtistHead } from './allocationAccess.js';

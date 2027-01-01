@@ -2,6 +2,7 @@ import asyncHandler from 'express-async-handler';
 import Grievance from '../models/Grievance.js';
 import Employee from '../models/Employee.js';
 import { getHrScope, assertEmployeeInScope, isHrWide } from '../utils/hrDeptScope.js';
+import { notify, getHrTeamIds, NOTIFICATION_TYPES } from '../utils/notify.js';
 
 // Dept heads only see/handle grievances of their own department's staff.
 const KEYS = ['grievance'];
@@ -15,6 +16,26 @@ const canManage = (user) => {
   if (user?.isDepartmentHead) return true;
   const perms = user?.permissions || [];
   return perms.includes('grievance') || perms.includes('staff');
+};
+
+// Tells HR a concern is waiting. The pop-up can be seen by anyone near the screen, so it never carries the subject or the
+// category, and a confidential case does not carry the name either. Never throws: the concern is already saved.
+const tellHr = async (row, user) => {
+  try {
+    await notify({
+      recipients: await getHrTeamIds({ confidential: row.confidential }),
+      type: NOTIFICATION_TYPES.GRIEVANCE_RAISED,
+      title: row.confidential ? 'New confidential concern' : 'New concern raised',
+      body: row.confidential || !row.employeeName
+        ? 'An employee raised a concern. Open Grievances to read it.'
+        : `${row.employeeName} raised a concern. Open Grievances to read it.`,
+      link: '/hr/grievance?tab=queue',
+      createdBy: user?._id || null,
+      excludeUserId: user?._id || null,
+    });
+  } catch (err) {
+    console.error('concern notify failed:', err.message);
+  }
 };
 
 const getMine = asyncHandler(async (req, res) => {
@@ -66,6 +87,7 @@ const raiseGrievance = asyncHandler(async (req, res) => {
     status: 'open',
     createdBy: req.user?._id || null,
   });
+  await tellHr(row, req.user);
   res.status(201).json(row);
 });
 

@@ -5,6 +5,8 @@ import { applyMoneyAccount } from '../utils/moneyAccount.js';
 import { SALARY_PAYMENT_METHODS } from '../models/Salary.js';
 import PayrollLock, { isPayrollLocked } from '../models/PayrollLock.js';
 import { logChange, snapshot, maskTail } from '../utils/audit.js';
+import { istMonthBounds } from '../utils/istDate.js';
+import { beforeJoining, employedShare, joiningNote } from '../utils/joiningPay.js';
 import { notify, getUserIdsByEmployeeIds, getUserIdsByRoles, NOTIFICATION_TYPES } from '../utils/notify.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -209,8 +211,18 @@ export const generateMonthlySalaries = async (req, res) => {
     });
     let createdCount = 0;
     let skippedCount = 0;
+    // Paid from the joining date (2027-01-01): nobody gets a slip for a month
+    // before they join, and a mid-month joiner is not paid the days before.
+    const period = istMonthBounds(targetYear, targetMonth);
+    const notJoinedYet = [];
+    const joinedPartWay = [];
 
     for (const emp of activeEmployees) {
+      const share = employedShare(emp.dateOfJoining, period.from, period.to);
+      if (share.days === 0) {
+        notJoinedYet.push(emp.name);
+        continue;
+      }
       const isOps =
         emp.artistRole === 'driver' ||
         emp.artistRole === 'artist' ||
@@ -230,7 +242,10 @@ export const generateMonthlySalaries = async (req, res) => {
       if (!existing) {
         const baseSalary = Number(emp.baseSalary) || 0;
         const allowances = Number(emp.allowances) || 0;
-        const deductions = Number(emp.deductions) || 0;
+        // Kept as the attendance part of the deductions, so an attendance
+        // payroll run later replaces it instead of deducting twice.
+        const joinDeduction = beforeJoining(baseSalary + allowances, share);
+        const deductions = (Number(emp.deductions) || 0) + joinDeduction;
         const bonus = 0;
         const netAmount = Math.max(0, baseSalary + allowances + bonus - deductions);
 
@@ -248,6 +263,7 @@ export const generateMonthlySalaries = async (req, res) => {
           bonus,
           deductions,
           netAmount,
+          ...(joinDeduction > 0 ? { attendanceDeduction: joinDeduction, notes: joiningNote(share, joinDeduction) } : {}),
           status: 'draft',
           bankDetails: {
             bankName: emp.bankName || '',
@@ -259,15 +275,20 @@ export const generateMonthlySalaries = async (req, res) => {
           approvedAt: null,
         });
         createdCount++;
+        if (joinDeduction > 0) joinedPartWay.push(emp.name);
       } else {
         skippedCount++;
       }
     }
 
     res.status(200).json({
-      message: `Generated ${createdCount} salary slips for ${targetMonth}/${targetYear}. ${skippedCount} already existed.`,
+      message: `Generated ${createdCount} salary slips for ${targetMonth}/${targetYear}. ${skippedCount} already existed.` +
+        (joinedPartWay.length ? ` Paid from their joining date: ${joinedPartWay.join(', ')}.` : '') +
+        (notJoinedYet.length ? ` No slip, not joined yet: ${notJoinedYet.join(', ')}.` : ''),
       createdCount,
       skippedCount,
+      joinedPartWay,
+      notJoinedYet,
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -632,7 +653,7 @@ export const submitPayrollToAccounts = async (req, res) => {
           type: NOTIFICATION_TYPES.PAYROLL_SUBMITTED,
           title: `${monthLabel(month, year)} payroll ready to pay`,
           body: `${result.modifiedCount} salary slip${result.modifiedCount === 1 ? '' : 's'} approved by HR and waiting for payment.`,
-          link: '/hr/salaries',
+          link: '/accounts/admin-salaries', // the recipients are Accounts, who don't open HRMS
           createdBy: req.user?._id || null,
           excludeUserId: req.user?._id || null,
         });

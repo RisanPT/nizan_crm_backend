@@ -4,8 +4,8 @@ import { DEFAULT_CLEARANCE_ITEMS } from '../models/Offboarding.js';
 // Exit documents (2026-12-03) HR issues from an offboarding. A checklist item
 // with the same docKey is ticked when the document is issued.
 export const EXIT_DOCS = {
-  final_payslip: 'Final payslip issued',
-  experience_letter: 'Experience & relieving certificate issued',
+  final_payslip: 'Final salary slip issued',
+  experience_letter: 'Experience letter issued',
   salary_certificate: 'Salary certificate issued',
   settlement_statement: 'Full & final settlement statement issued',
 };
