@@ -19,12 +19,13 @@ import {
   getDepartmentReport,
   saveDepartmentReport,
 } from '../controllers/deptReportController.js';
-import { protect } from '../middleware/authMiddleware.js';
+import { protect, attachRolePermissions } from '../middleware/authMiddleware.js';
+import { canReadAnalystReport, onlyIf } from '../utils/financeAccess.js';
 
 const router = express.Router();
 
-router.get('/finance', protect, getFinanceReport);
-router.get('/financial-analyst', protect, getFinancialAnalystReport);
+router.get('/finance', protect, getFinanceReport); // an artist gets only their own expenses
+router.get('/financial-analyst', protect, attachRolePermissions, onlyIf(canReadAnalystReport), getFinancialAnalystReport);
 
 // Month-End Review + Monthly Planning (CEO finance review).
 router.get('/month-end', protect, getMonthEndReview);

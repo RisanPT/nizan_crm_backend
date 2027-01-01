@@ -43,14 +43,14 @@ const HEAD_FIELDS = 'code name group status isSystem jobLinked recurring foreign
 // then waits (pending, out of the books) for the CEO / Executive Director. Nothing is held while no limit is set.
 
 /// Does approving [expense] at [amount] have to go to the CEO / Executive Director? (Not an HRA mirror, and not one they already approved at this amount.)
-const mustGoToLeadership = async (expense, amount) => {
+export const mustGoToLeadership = async (expense, amount) => {
   if (expense.source === 'hra') return false;
   if (expense.leadership?.state === 'approved' && Number(expense.leadership.amount) === Number(amount)) return false;
   return needsLeadership(await getPolicy(), 'spend_expense', amount);
 };
 
 /// Keep [expense] out of the books and ask the leaders. → true when it is with them; false when there is nobody to decide (the caller approves it then).
-const holdForLeadership = async (expense, user, note = '') => {
+export const holdForLeadership = async (expense, user, note = '') => {
   expense.status = 'pending';
   expense.approvedBy = null;
   expense.approvedAt = null;
@@ -245,6 +245,7 @@ import { isApprover, resolveUserDeptName } from '../utils/departmentScope.js';
 import { isLeadership } from '../utils/leadership.js';
 import { prepareCharge, overBudgetGate, afterSpendChange } from '../services/projectSpend.js';
 import { billLinkFor } from '../services/fixedExpenses.js';
+import { dropPayment } from '../services/associates.js';
 
 // Treat user search text literally — an unescaped "(" or "*" would otherwise
 // throw "Invalid regular expression" and fail the whole request with a 500.
@@ -673,6 +674,19 @@ export const updateAdminExpense = async (req, res) => {
       overBudgetReason,
     } = req.body;
 
+    // A payment made in Associates: what was paid, and to whom, is changed there (the work's fee depends on it).
+    const isChanged = (v, now) => v !== undefined && String(v ?? '') !== String(now ?? '');
+    if (
+      expense.source === 'associate' &&
+      ((amount !== undefined && Number(amount) !== Number(expense.amount)) || isChanged(expenseHead, expense.expenseHead) || isChanged(vendor, expense.vendor) || Number(gstAmount) > 0)
+    ) {
+      return res.status(409).json({ message: 'This payment was made in Associates. Take it back there and pay again to change the amount or the person.' });
+    }
+    // ...kept by them from what the bride paid: that collection decides whether it stands.
+    if (expense.associateCollectionId && expense.status === 'approved' && isChanged(status, expense.status)) {
+      return res.status(409).json({ message: 'This fee was kept from a collection. Change or reject that collection in Artist Collections.' });
+    }
+
     // Charged to another project (or to none), or a different amount: check it again against the project it will sit on.
     const oldProject = expense.projectId;
     const nextAmount = amount !== undefined ? Number(amount) || 0 : expense.amount;
@@ -870,8 +884,12 @@ export const deleteAdminExpense = async (req, res) => {
     if (!expense) {
       return res.status(404).json({ message: 'Administrative expense not found' });
     }
+    if (expense.associateCollectionId) {
+      return res.status(409).json({ message: 'This fee was kept from a collection. Change or delete that collection in Artist Collections.' });
+    }
 
     await expense.deleteOne();
+    if (expense.source === 'associate') await dropPayment(expense._id, { byName: req.user?.name || 'Accounts', note: 'Deleted in Administrative Expenses' }); // the fee is pending again
     await withdrawFor('spend_expense', expense._id, { user: req.user, reason: 'The expense was deleted' }).catch(() => null);
     if (expense.projectId) await afterSpendChange(expense.projectId);
     await safePost(() => unpostDoc('AdminExpense', expense._id));

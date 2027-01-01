@@ -5,6 +5,9 @@ import { FINANCE_COLUMNS, csvRecord, summarizeFinanceRows } from '../utils/finan
 // The three files of the Finance Report — CSV, Excel and PDF — made from the same rows
 // (utils/financeReportRows.js), so they always say the same thing: one line per entry, and on every
 // line the work (client, booking number, day of the work) it belongs to.
+//
+// An artist's file has their expenses and nothing about collections: no list, no total, no balance (the user, 2027-01-01).
+// [expensesOnly] says so to the Excel and the PDF; the CSV has only the rows it is given.
 
 /// "1,23,456.50" (Indian grouping). The PDF writes "Rs." — its built-in font has no rupee sign.
 const money = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
@@ -26,7 +29,7 @@ const WIDTHS = { Type: 11, Date: 13, Artist: 18, 'Client / Work': 24, 'Booking N
 /// A workbook: "Finance Report" (every entry on one sheet, real dates and numbers, filterable) and "Summary".
 /// Returns the file's bytes. The spreadsheet library is loaded only when an Excel file is asked for, so the
 /// server (and the CSV / PDF) never depend on it being installed.
-export const financeXlsx = async ({ collections, expenses }, { label }) => {
+export const financeXlsx = async ({ collections, expenses }, { label, expensesOnly = false }) => {
   const { default: XLSX } = await import('xlsx');
   const rows = [...collections, ...expenses];
   const header = FINANCE_COLUMNS.map(([h]) => h);
@@ -58,7 +61,17 @@ export const financeXlsx = async ({ collections, expenses }, { label }) => {
   ws['!autofilter'] = { ref: ws['!ref'] };
 
   const s = summarizeFinanceRows({ collections, expenses });
-  const summary = XLSX.utils.aoa_to_sheet([
+  const summary = XLSX.utils.aoa_to_sheet(expensesOnly ? [
+    ['Team N Makeovers - Expense Report'],
+    [`Period: ${label}`],
+    [],
+    ['', 'Expenses'],
+    ['Verified', s.expenses.verified],
+    ['Pending', s.expenses.pending],
+    ['Rejected (not counted)', s.expenses.rejected],
+    ['Total (verified + pending)', s.expenses.counted],
+    ['Entries', s.expenses.count],
+  ] : [
     ['Team N Makeovers - Finance Report'],
     [`Period: ${label}`],
     [],
@@ -75,7 +88,7 @@ export const financeXlsx = async ({ collections, expenses }, { label }) => {
   for (const ref of ['B5', 'C5', 'B6', 'C6', 'B7', 'C7', 'B8', 'C8', 'B11']) if (summary[ref]) summary[ref].z = '#,##0.00';
 
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Finance Report');
+  XLSX.utils.book_append_sheet(wb, ws, expensesOnly ? 'Expense Report' : 'Finance Report');
   XLSX.utils.book_append_sheet(wb, summary, 'Summary');
   return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 };
@@ -144,16 +157,20 @@ const notesLines = (row) => [{ text: row.notes || '', size: 7.5, color: '#374151
 const refLine = (row) => [row.bookingNo, row.workDayText ? `work ${row.workDayText}` : ''].filter(Boolean).join('  ·  ');
 
 /// Writes the report to [doc]. Landscape A4, so the work, the amount and the notes can all sit on one line.
-export const writeFinancePdf = (doc, { collections, expenses }, { label }) => {
-  doc.fontSize(18).fillColor(INK).font('Helvetica-Bold').text('Team N Makeovers - Finance Report', MARGIN, MARGIN);
+export const writeFinancePdf = (doc, { collections, expenses }, { label, expensesOnly = false }) => {
+  doc.fontSize(18).fillColor(INK).font('Helvetica-Bold').text(`Team N Makeovers - ${expensesOnly ? 'Expense' : 'Finance'} Report`, MARGIN, MARGIN);
   doc.fontSize(10).font('Helvetica').fillColor(GREY).text(`Period: ${label}`);
   doc.moveDown(0.8);
 
   const s = summarizeFinanceRows({ collections, expenses });
 
-  doc.fontSize(12).font('Helvetica-Bold').fillColor('#1f2937').text(`Fund Collections  (${collections.length})`, MARGIN);
-  doc.moveDown(0.4);
-  if (collections.length === 0) {
+  if (!expensesOnly) {
+    doc.fontSize(12).font('Helvetica-Bold').fillColor('#1f2937').text(`Fund Collections  (${collections.length})`, MARGIN);
+    doc.moveDown(0.4);
+  }
+  if (expensesOnly) {
+    // nothing about collections
+  } else if (collections.length === 0) {
     doc.fontSize(9).font('Helvetica').fillColor(GREY).text('No collections in this period.');
   } else {
     drawTable(doc, {
@@ -222,7 +239,7 @@ export const writeFinancePdf = (doc, { collections, expenses }, { label }) => {
   drawTable(doc, {
     columns: [
       { label: '', width: 200 },
-      { label: 'Collections', width: 110, align: 'right' },
+      ...(expensesOnly ? [] : [{ label: 'Collections', width: 110, align: 'right' }]),
       { label: 'Expenses', width: 110, align: 'right' },
     ],
     rows: [
@@ -233,10 +250,10 @@ export const writeFinancePdf = (doc, { collections, expenses }, { label }) => {
     ],
     cells: ([name, c, e], i) => {
       const bold = i === 3;
-      return [[{ text: name, size: 8.5, bold }], [{ text: rs(c), size: 8.5, bold }], [{ text: rs(e), size: 8.5, bold }]];
+      return [[{ text: name, size: 8.5, bold }], ...(expensesOnly ? [] : [[{ text: rs(c), size: 8.5, bold }]]), [{ text: rs(e), size: 8.5, bold }]];
     },
   });
-  doc.fontSize(11).font('Helvetica-Bold').fillColor(s.net < 0 ? '#b91c1c' : '#047857').text(`Net balance (collections - expenses): ${s.net < 0 ? '-' : ''}${rs(Math.abs(s.net))}`, MARGIN);
+  if (!expensesOnly) doc.fontSize(11).font('Helvetica-Bold').fillColor(s.net < 0 ? '#b91c1c' : '#047857').text(`Net balance (collections - expenses): ${s.net < 0 ? '-' : ''}${rs(Math.abs(s.net))}`, MARGIN);
 
   // page numbers
   const range = doc.bufferedPageRange();

@@ -15,6 +15,7 @@ import { computeAllocations } from './mealAllocation.js';
 import { LINKED_LABELS } from '../utils/financeReportRows.js';
 import { istDayKey } from '../utils/istDate.js';
 import { billsLabel } from '../utils/expenseBills.js';
+import { collectorName } from '../utils/collector.js';
 
 // WHAT EACH BANK / CASH TRANSACTION WAS FOR.
 //
@@ -82,6 +83,7 @@ const KINDS = {
       byId(
         await Collection.find({ _id: { $in: ids } })
           .populate('employeeId', 'name')
+          .populate('associateId', 'name')
           .populate('bookingId', BOOKING_FIELDS)
           .populate('trialId', 'trialNumber clientName trialDate')
           .populate('verifiedBy', 'name')
@@ -98,7 +100,7 @@ const KINDS = {
         category: b ? 'booking' : t ? 'trial' : '',
         categoryLabel: b ? 'Booking' : t ? 'Trial' : '',
         title: client || 'Collection',
-        person: person(d.employeeId, nameOf(d.employeeId), 'Collected by'),
+        person: person(d.associateId ?? d.employeeId, collectorName(d), d.associateId ? 'Collected by (associate)' : 'Collected by'),
         client,
         bookingNumber: number,
         workDate: b?.serviceStart ?? null,
@@ -113,7 +115,8 @@ const KINDS = {
           ['Service', b?.service],
           ['Work date', day(b?.serviceStart)],
           ['Trial date', t && !b ? t.trialDate : ''],
-          ['Collected by', nameOf(d.employeeId)],
+          ['Collected by', d.associateId ? `${collectorName(d)} (associate)` : nameOf(d.employeeId)],
+          ['Kept as their fee', d.feeKept > 0 ? `₹${Number(d.feeKept).toLocaleString('en-IN')}` : ''],
           ['Collected on', day(d.date)],
           ['Payment mode', modeLabel(d.paymentMode)],
           ['Reference', d.paymentRef],

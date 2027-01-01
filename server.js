@@ -35,6 +35,7 @@ import fuelPriceRoutes from './routes/fuelPriceRoutes.js';
 import fleetAvailabilityRoutes from './routes/fleetAvailabilityRoutes.js';
 import workProfitRoutes from './routes/workProfitRoutes.js';
 import associateWorksRoutes from './routes/associateWorksRoutes.js';
+import associatesRoutes from './routes/associatesRoutes.js';
 import collectionRoutes from './routes/collectionRoutes.js';
 import artistPayoutRoutes from './routes/artistPayoutRoutes.js';
 import expenseRoutes from './routes/expenseRoutes.js';
@@ -317,6 +318,7 @@ app.use('/api/fuel-expenses', fuelExpenseRoutes);
 app.use('/api/fuel-prices', fuelPriceRoutes);
 app.use('/api/fleet/availability', fleetAvailabilityRoutes);
 app.use('/api/work-profit', workProfitRoutes);
+app.use('/api/associates', associatesRoutes); // outside and temporary artists: their own list, works, fees and payments (never employees)
 app.use('/api/associate-works', associateWorksRoutes); // the Associate Works report
 app.use('/api/collections', collectionRoutes);
 app.use('/api/artist-payouts', artistPayoutRoutes);

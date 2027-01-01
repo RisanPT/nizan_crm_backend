@@ -4,7 +4,9 @@ import Expense from '../models/Expense.js';
 import Booking from '../models/Booking.js';
 import Trial from '../models/Trial.js';
 import Employee from '../models/Employee.js';
+import Associate from '../models/Associate.js';
 import { istStart, istEnd } from '../utils/istDate.js';
+import { associateKey } from '../utils/collector.js';
 import { parseFinanceQuery, sortFor, escapeRegex } from '../utils/financeListQuery.js';
 
 // The database half of the Accounts lists of artist COLLECTIONS and artist EXPENSES
@@ -42,6 +44,8 @@ export const buildFinanceFilter = async (p, { excludeStatus = false, scopeEmploy
   }
   if (!excludeStatus && p.statuses.length) f.status = { $in: p.statuses };
   if (p.employeeId) f.employeeId = oid(p.employeeId);
+  if (p.associateId) f.associateId = oid(p.associateId);
+  if (p.anyAssociate) f.associateId = { $ne: null };
   if (p.paymentModes.length) f.paymentMode = { $in: p.paymentModes };
   if (p.categories.length) f.category = { $in: p.categories };
   if (p.workType) f.workType = p.workType;
@@ -65,17 +69,19 @@ export const buildFinanceFilter = async (p, { excludeStatus = false, scopeEmploy
 
   if (p.search) {
     const rx = new RegExp(escapeRegex(p.search), 'i');
-    const [artists, bookings, trials] = await Promise.all([
+    const [artists, bookings, trials, associates] = await Promise.all([
       Employee.find({ name: rx }).select('_id').limit(200).lean(),
       // client name / service / booking number → the entries tied to those bookings
       Booking.find({ $or: [{ customerName: rx }, { bookingNumber: rx }, { service: rx }] }).select('_id').limit(500).lean(),
       p.kind === 'collection'
         ? Trial.find({ $or: [{ clientName: rx }, { trialNumber: rx }] }).select('_id').limit(500).lean()
         : Promise.resolve([]),
+      p.kind === 'collection' ? Associate.find({ name: rx }).select('_id').limit(200).lean() : Promise.resolve([]),
     ]);
     const ors = [{ notes: rx }];
     if (p.kind === 'expense') ors.push({ category: rx });
     if (artists.length) ors.push({ employeeId: { $in: artists.map((a) => a._id) } });
+    if (associates.length) ors.push({ associateId: { $in: associates.map((a) => a._id) } });
     if (bookings.length) ors.push({ bookingId: { $in: bookings.map((b) => b._id) } });
     if (trials.length) ors.push({ trialId: { $in: trials.map((t) => t._id) } });
     if (/^\d+(\.\d+)?$/.test(p.search)) ors.push({ amount: Number(p.search) });
@@ -100,7 +106,7 @@ const groupBy = (Model, match, field) =>
  *   byStatus   per-status count + amount, IGNORING the status filter (chips / cards)
  *   shown      count + amount of exactly what the list shows
  *   byMode     collections: per payment mode          byCategory / byWorkType  expenses
- *   byArtist   top 8 artists by amount, with names
+ *   byArtist   top 8 by amount, with names: artists, and for collections associates too (their id is 'assoc_<id>')
  */
 export const summarizeFinance = async (p, opts = {}) => {
   const { Model } = KINDS[p.kind];
@@ -115,15 +121,22 @@ export const summarizeFinance = async (p, opts = {}) => {
     p.kind === 'expense' ? groupBy(Model, full, 'workType') : [],
     Model.aggregate([
       { $match: full },
-      { $group: { _id: '$employeeId', count: { $sum: 1 }, amount: { $sum: '$amount' } } },
+      { $group: { _id: { employee: '$employeeId', associate: '$associateId' }, name: { $last: '$associateName' }, count: { $sum: 1 }, amount: { $sum: '$amount' } } },
       { $sort: { amount: -1 } },
       { $limit: 8 },
     ]),
   ]);
 
-  const names = new Map(
-    (await Employee.find({ _id: { $in: artistRows.map((r) => r._id) } }).select('name').lean()).map((e) => [String(e._id), e.name]),
-  );
+  const idsOf = (k) => artistRows.map((r) => r._id[k]).filter(Boolean);
+  const [staff, outside] = await Promise.all([
+    Employee.find({ _id: { $in: idsOf('employee') } }).select('name').lean(),
+    idsOf('associate').length ? Associate.find({ _id: { $in: idsOf('associate') } }).select('name').lean() : [],
+  ]);
+  const names = new Map([...staff.map((e) => [String(e._id), e.name]), ...outside.map((a) => [associateKey(a), a.name])]);
+  const person = (r) => {
+    const key = r._id.associate ? associateKey(r._id.associate) : String(r._id.employee);
+    return { employeeId: key, name: names.get(key) ?? (r._id.associate ? r.name || 'Associate' : 'Artist') };
+  };
   const status = Object.fromEntries(['pending', 'verified', 'rejected'].map((s) => [s, { count: 0, amount: 0 }]));
   for (const r of statusRows) if (r._id in status) status[r._id] = { count: r.count, amount: round2(r.amount) };
   const rows = (list, key) => list.map((r) => ({ [key]: r._id, count: r.count, amount: round2(r.amount) }));
@@ -134,7 +147,7 @@ export const summarizeFinance = async (p, opts = {}) => {
     byMode: rows(modeRows, 'mode'),
     byCategory: rows(categoryRows, 'category'),
     byWorkType: rows(workRows, 'workType'),
-    byArtist: artistRows.map((r) => ({ employeeId: String(r._id), name: names.get(String(r._id)) ?? 'Artist', count: r.count, amount: round2(r.amount) })),
+    byArtist: artistRows.map((r) => ({ ...person(r), count: r.count, amount: round2(r.amount) })),
   };
 };
 

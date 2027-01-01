@@ -2,6 +2,7 @@ import Booking from '../models/Booking.js';
 import Expense from '../models/Expense.js';
 import FuelExpense from '../models/FuelExpense.js';
 import ArtistPayout from '../models/ArtistPayout.js';
+import { associateCosts } from './associates.js';
 import { computeAllocations } from './mealAllocation.js';
 import { ensureGstConfig } from './posting.js';
 import { DEAD_STATUSES } from './dayTrip.js';
@@ -142,6 +143,8 @@ export const workProfitFor = async ({ from, to, only = '' }) => {
     .select('bookingId amount status')
     .lean();
   for (const p of payouts) addCost(costs.get(id(p.bookingId)), 'freelance', 'payout', toPaise(p.amount), { pending: p.status === 'pending' });
+  // … and the fee of its associates; one the CRM typed and Accounts has not looked at yet is shown as not verified
+  for (const a of await associateCosts(ids)) addCost(costs.get(a.bookingId), 'freelance', 'associate', toPaise(a.cost), { pending: !a.checked });
 
   return {
     works: works.map((booking) => ({ booking, row: profitRow({ booking, gst, costs: costs.get(id(booking)) }) })),

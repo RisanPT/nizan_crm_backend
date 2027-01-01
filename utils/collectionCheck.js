@@ -18,6 +18,7 @@
 //    work under its FIRST lead only, so its figures add up to the month's.
 import { artistsOf } from './workArtists.js';
 import { eventDaysOf } from './crmCare.js';
+import { collectorKey, collectorName } from './collector.js';
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const PAISA = 0.5; // a difference under 50 paise is no difference
@@ -69,14 +70,43 @@ export const responsibleOf = (booking) => {
   return leads.length ? leads : team;
 };
 
+/**
+ * ONE BALANCE FOR THE WHOLE TEAM (the owner, 2027-01-01): what anybody has entered for a work, checked or still waiting, never the
+ * rejected. → { state: 'none' | 'part' | 'full', left, by: [{ key, name }], waiting }. It says THAT it is entered and by whom, not how much.
+ * The booking's own collectedAmount (the verified total) counts when it is more than the verified entries found.
+ */
+export const teamEntered = (booking, collections) => {
+  const live = (collections ?? []).filter((c) => c.status !== 'rejected');
+  const sum = (list) => round2(list.reduce((s, c) => s + (Number(c.amount) || 0), 0));
+  const isPending = (c) => (c.status || 'pending') === 'pending';
+  const entered = round2(sum(live.filter(isPending)) + Math.max(sum(live.filter((c) => !isPending(c))), Number(booking?.collectedAmount) || 0));
+  const left = Math.max(0, round2(expectedOf(booking) - entered));
+  const by = new Map();
+  for (const c of live) if ((Number(c.amount) || 0) > 0 && !by.has(collectorKey(c))) by.set(collectorKey(c), { key: collectorKey(c), name: collectorName(c) });
+  return { state: entered <= PAISA ? 'none' : left > PAISA ? 'part' : 'full', left, by: [...by.values()], waiting: live.some(isPending) };
+};
+
+/// Their names for the one who asks: ['you', 'Malu'].
+export const enteredByNames = (by, me) => [...new Set(by.map((p) => (me && p.key === idOf(me) ? 'you' : p.name)).filter(Boolean))];
+
+/// Why an artist cannot enter a work's payment again ('' = they can).
+export const enteredAlready = (entered, me) => {
+  if (entered.state !== 'full') return '';
+  const names = enteredByNames(entered.by, me);
+  const who = names.length ? ` by ${names.join(' and ')}` : '';
+  return `The payment of this work is already entered${who}${entered.waiting ? ', waiting for a check by Accounts' : ''}. If the client paid again, tell Accounts.`;
+};
+
 const collectionLine = (c) => ({
   id: idOf(c._id),
   amount: round2(c.amount),
   date: c.date ?? null,
   mode: c.paymentMode || 'cash',
   status: c.status || 'pending',
-  employeeId: idOf(c.employeeId),
-  by: String(c.employeeId?.name ?? '').trim(),
+  employeeId: collectorKey(c), // 'assoc_<id>' when an associate brought it
+  by: collectorName(c),
+  associate: Boolean(c.associateId),
+  feeKept: round2(c.feeKept),
   verifiedByName: String(c.verifiedBy?.name ?? '').trim(),
   receipt: Boolean(c.attachmentUrl),
   notes: c.notes ?? '',

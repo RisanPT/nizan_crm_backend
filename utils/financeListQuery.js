@@ -6,7 +6,7 @@
 // Query string (all optional; the page is added with ?page=&limit=):
 //   from, to        'YYYY-MM-DD' (IST, inclusive) — the entry's date
 //   status          pending | verified | rejected   (comma list)
-//   employeeId      the artist
+//   employeeId      the artist; collections also: 'assoc_<id>' = one associate, 'assoc' = every associate (utils/collector.js)
 //   paymentMode     collections: cash | upi | bank_transfer | other   (comma list)
 //   category        expenses: food | travel | stay | materials | fuel | other (comma list)
 //   workType        expenses: bridal | model_shoot
@@ -18,6 +18,7 @@
 //   sort            date_desc (default) | date_asc | amount_desc | amount_asc
 
 import { QueryError, escapeRegex, list, id, day, amount } from './fuelExpenseQuery.js';
+import { parseCollector } from './collector.js';
 
 export { QueryError, escapeRegex };
 
@@ -63,6 +64,9 @@ export const parseFinanceQuery = (q = {}, kind = 'collection') => {
   const workType = String(q.workType ?? '').trim().toLowerCase();
   if (workType && workType !== 'all' && !WORK_TYPES.includes(workType)) throw new QueryError('workType must be "bridal" or "model_shoot".');
 
+  const who = kind === 'collection' ? parseCollector(q.employeeId) : { employeeId: id(q.employeeId, 'artist') };
+  if (!who) throw new QueryError('Invalid artist.');
+
   const sort = String(q.sort ?? '').trim().toLowerCase() || 'date_desc';
   if (!(sort in SORTS)) throw new QueryError(`Unknown sort "${sort}".`);
 
@@ -75,7 +79,9 @@ export const parseFinanceQuery = (q = {}, kind = 'collection') => {
     from,
     to,
     statuses: list(q.status, FINANCE_STATUSES, 'status'),
-    employeeId: id(q.employeeId, 'artist'),
+    employeeId: who.employeeId ?? '',
+    associateId: who.associateId ?? '',
+    anyAssociate: who.anyAssociate === true,
     // each only means something on its own kind
     paymentModes: kind === 'collection' ? list(q.paymentMode, COLLECTION_MODES, 'payment mode') : [],
     categories: kind === 'expense' ? list(q.category, EXPENSE_CATEGORIES, 'category') : [],

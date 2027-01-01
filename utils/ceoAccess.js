@@ -167,7 +167,7 @@ export const LEADERSHIP_READ_OK_MOUNTS = [
   '/api/agent-quotes', // Phase B: the bot's quotes (CRM package prices already readable at /api/packages); read-only for leadership like the rest
   '/api/agent-calls', '/api/agent-marketing', // calls and marketing: call records, ad briefs and drafts, demand counts; read-only for leadership
   '/api', '/api/account-reports', '/api/accounting', '/api/addon-services', '/api/admin-expenses', '/api/app-clients',
-  '/api/allocation', '/api/approvals', '/api/artist-payouts', '/api/artist-portfolio', '/api/artist-teams', '/api/assets', '/api/associate-works', '/api/attendances', '/api/auth', '/api/blocked-dates',
+  '/api/allocation', '/api/approvals', '/api/artist-payouts', '/api/artist-portfolio', '/api/artist-teams', '/api/assets', '/api/associate-works', '/api/associates', '/api/attendances', '/api/auth', '/api/blocked-dates',
   '/api/booking-advances', '/api/booking-form', '/api/bookings', '/api/budgets', '/api/cash-transactions', '/api/ceo', '/api/ceo-books', '/api/chat', '/api/client',
   '/api/client/auth', '/api/collections', '/api/company-reports', '/api/consultations', '/api/content', '/api/countries', '/api/coupons', '/api/creative', '/api/crm', '/api/crm-report', '/api/bride-record', '/api/calendar-marks', '/api/customers',
   '/api/dashboard', '/api/decision-policy', '/api/decisions', '/api/departments', '/api/designations', '/api/districts', '/api/employee-assets', '/api/employees',

@@ -9,6 +9,7 @@ import { computeAllocations } from '../services/mealAllocation.js';
 import { buildFinanceRows } from '../utils/financeReportRows.js';
 import { financeCsv, financeXlsx, newFinancePdf, writeFinancePdf } from '../services/financeReportFiles.js';
 import { leadSourceGroup } from '../utils/marketingLeadStages.js';
+import { isOwnEntriesOnly } from '../utils/financeAccess.js';
 
 export const getFinanceReport = async (req, res) => {
   try {
@@ -21,12 +22,17 @@ export const getFinanceReport = async (req, res) => {
       date: { $gte: period.start, $lte: period.end },
     };
 
-    if (employeeId && employeeId !== 'all') {
+    // an artist or a driver: their own EXPENSES, whoever they ask for (no linked staff record = nothing, not everything)
+    const expensesOnly = isOwnEntriesOnly(req.user);
+    if (expensesOnly) {
+      filter.employeeId = req.user.employeeId || '000000000000000000000000';
+    } else if (employeeId && employeeId !== 'all') {
       filter.employeeId = employeeId;
     }
 
-    const collections = await Collection.find(filter)
+    const collections = expensesOnly ? [] : await Collection.find(filter)
       .populate('employeeId', 'name')
+      .populate('associateId', 'name')
       .populate('bookingId', 'bookingNumber customerName serviceStart')
       .populate('trialId', 'trialNumber clientName')
       .lean();
@@ -48,19 +54,20 @@ export const getFinanceReport = async (req, res) => {
     const rows = buildFinanceRows({ collections, expenses, allocation });
 
     // what the file is called and says: the dates for a range, "month_year" as before for a month
-    const named = period.custom ? { tag: period.tag, label: period.label } : { tag: `${period.month}_${period.year}`, label: `${period.month}/${period.year}` };
+    const named = { ...(period.custom ? { tag: period.tag, label: period.label } : { tag: `${period.month}_${period.year}`, label: `${period.month}/${period.year}` }), expensesOnly };
+    const file = `${expensesOnly ? 'Expense' : 'Finance'}_Report_${named.tag}`;
     if (format === 'csv') {
       res.header('Content-Type', 'text/csv');
-      res.attachment(`Finance_Report_${named.tag}.csv`);
+      res.attachment(`${file}.csv`);
       return res.send(financeCsv(rows));
     }
     if (format === 'xlsx' || format === 'excel') {
-      res.attachment(`Finance_Report_${named.tag}.xlsx`);
+      res.attachment(`${file}.xlsx`);
       return res.send(await financeXlsx(rows, named));
     }
     const doc = newFinancePdf();
     res.header('Content-Type', 'application/pdf');
-    res.attachment(`Finance_Report_${named.tag}.pdf`);
+    res.attachment(`${file}.pdf`);
     doc.pipe(res);
     writeFinancePdf(doc, rows, named);
     doc.end();

@@ -8,6 +8,7 @@
 //               • FLEET     the drivers' expenses (fuel, toll, parking, food, service, other), tied to the work
 //                           or shared equally over the driver's works that day (utils/expenseAllocation.js)
 //               • FREELANCE what a freelance artist is paid for the job (ArtistPayout)
+//                           and the fee of its associates (Associates → the fee agreed for that work)
 //             Rejected bills / cancelled payouts are not costs. Pending ones ARE counted — they are real
 //             money — and reported separately so nobody mistakes them for verified.
 //   profit    revenue − those costs. It leaves out salaries, rent, marketing and other overheads: it says
@@ -24,6 +25,7 @@ export const THIN_MARGIN_PCT = 20;
 
 export const ARTIST_CATEGORIES = ['food', 'travel', 'stay', 'materials', 'fuel', 'other'];
 export const FLEET_CATEGORIES = ['fuel', 'toll', 'parking', 'food', 'service', 'other'];
+export const FREELANCE_CATEGORIES = ['payout', 'associate'];
 
 const GROUPS = ['artist', 'fleet', 'freelance'];
 
@@ -44,7 +46,7 @@ export const newCosts = () => ({
  */
 export const addCost = (costs, group, category, paise, { pending = false, shared = false } = {}) => {
   if (!GROUPS.includes(group)) throw new Error(`unknown cost group: ${group}`);
-  const allowed = group === 'artist' ? ARTIST_CATEGORIES : group === 'fleet' ? FLEET_CATEGORIES : ['payout'];
+  const allowed = group === 'artist' ? ARTIST_CATEGORIES : group === 'fleet' ? FLEET_CATEGORIES : FREELANCE_CATEGORIES;
   const cat = allowed.includes(category) ? category : group === 'freelance' ? 'payout' : 'other';
   const g = costs[group];
   g.total += paise;

@@ -204,8 +204,12 @@ const adminExpenseSchema = mongoose.Schema(
     // payment) so the two stay in sync and aren't double-entered.
     source: {
       type: String,
-      default: 'manual', // manual | hra
+      default: 'manual', // manual | hra | associate
     },
+    // An associate's payment (Associates → Pay): the work it paid, `${bookingId}_${associateId}` (models/AssociateWork.js).
+    associateWorkId: { type: String, default: '' },
+    // ...kept by them from what the bride paid: that collection decides it (change or remove it there).
+    associateCollectionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Collection', default: null },
     sourceHraId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'HraRecord',

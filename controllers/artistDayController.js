@@ -7,6 +7,7 @@ import { loadArtistWorksOnDay, getArtistDayLegs, isArtistOn, ARTIST_DAY_FIELDS, 
 import { workArtistFilter, workRangeFilter } from '../utils/galleryWorks.js';
 import { artistDays, myWorkRows, myWorkSummary } from '../utils/myWorks.js';
 import { regionScopedMatch } from '../utils/geoScope.js';
+import { outsideTeams } from '../services/associates.js';
 
 const MAX_IDS = 60;
 const MAX_DAYS = 31;
@@ -218,8 +219,11 @@ export const getMyWorks = async (req, res) => {
     const rows = myWorkRows(bookings, employeeId, { view, todayKey: today, month: view === 'completed' ? month : '' });
     const totalItems = rows.length;
     const items = rows.slice((page - 1) * limit, page * limit);
+    // the associates (outside artists, not staff) coming to the same work that day; her works still show if these cannot be read
+    const outside = await outsideTeams(items.map((r) => r.booking._id)).catch((e) => { console.error('my-works associates:', e.message); return new Map(); });
+    const associatesOf = (r) => (outside.get(String(r.booking._id)) ?? []).filter((a) => a.days.includes(r.day)).map(({ name, phone, parts }) => ({ name, phone, parts }));
     res.json({
-      items,
+      items: items.map((r) => ({ ...r, associates: associatesOf(r) })),
       page,
       limit,
       totalItems,

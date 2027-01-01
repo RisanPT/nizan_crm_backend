@@ -9,6 +9,7 @@ import Message from '../models/Message.js';
 import Review from '../models/Review.js';
 import SlotCapacity from '../models/SlotCapacity.js';
 import Trial from '../models/Trial.js';
+import { outsideWorks } from './associates.js';
 import { workRows } from '../utils/associateWorks.js';
 import { bookingsByPhone, trialStats } from '../utils/crmStats.js';
 import {
@@ -149,9 +150,10 @@ export const buildWeeklyFigures = async ({ week, now = new Date() }) => {
         .select('bookingNumber customerName service status serviceStart selectedDates district region assignedStaff bookingItems.service bookingItems.selectedDates bookingItems.assignedStaff')
         .lean()
     : [];
-  const outsource = outsourceFigures(
-    workRows({ bookings: assocBookings, associates: associates.map((a) => ({ id: idOf(a), name: a.name, phone: a.phone })), canSeeFees: false })
-  );
+  const outsource = outsourceFigures([
+    ...workRows({ bookings: assocBookings, associates: associates.map((a) => ({ id: idOf(a), name: a.name, phone: a.phone })), canSeeFees: false }),
+    ...(await outsideWorks(week.from, week.to)), // the Associates list
+  ]);
 
   const [workloadThis, workloadNext] = await Promise.all([workloadFor(week), workloadFor(next)]);
 

@@ -202,6 +202,16 @@ await check('My Works: her own works only, with the client’s phone and the map
   }
 });
 
+await check('an associate on her work: the name and part, not the phone number or the fee', async () => {
+  const Associate = mongoose.models.Associate;
+  const AssociateWork = mongoose.models.AssociateWork;
+  const safa = await Associate.create({ name: 'Safa Assoc', phone: '9000022222' });
+  await AssociateWork.create({ _id: `${hers._id}_${safa._id}`, bookingId: hers._id, associateId: safa._id, associateName: 'Safa Assoc', parts: ['Hair'], fee: 7654 });
+  const r = await works();
+  assert.deepEqual(r.body.items[0].associates, [{ name: 'Safa Assoc', phone: '', parts: ['Hair'] }]);
+  for (const secret of ['9000022222', '7654']) assert.ok(!r.text.includes(secret), `"${secret}" must not reach her`);
+});
+
 await check('asking for another artist’s works gives her own', async () => {
   const r = await api('GET', `/bookings/my-works?view=upcoming&employeeId=${other._id}`, token);
   assert.ok(!r.text.includes('Celine'));

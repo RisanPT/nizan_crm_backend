@@ -232,6 +232,9 @@ export const getEmployees = async (req, res) => {
       if (Object.keys(geo).length) andConditions.push(geo);
     }
 
+    // moved to the Associates list: no longer staff (the record stays only for its old payouts)
+    andConditions.push({ movedToAssociate: null });
+
     if (andConditions.length > 0) {
       query.$and = andConditions;
     }
@@ -840,7 +843,7 @@ export const deleteEmployee = async (req, res) => {
 export const getOrgTree = async (req, res) => {
   try {
     const [employees, activeDepts] = await Promise.all([
-      Employee.find({})
+      Employee.find({ movedToAssociate: null })
         .select('name email phone status department departmentId reportingManagerId designationId role designation profileImage')
         .populate('departmentId', 'name')
         .populate('designationId', 'name level')

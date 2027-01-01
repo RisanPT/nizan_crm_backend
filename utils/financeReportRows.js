@@ -6,6 +6,7 @@
 // own pick, or — for food and the like — placed under the work it was eaten for by the time of the meal
 // (utils/mealAllocation.js); the report asks the same question the By Work screen does, so they always agree.
 
+import { collectorName } from './collector.js';
 import { istDayKey } from './istDate.js';
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -58,7 +59,7 @@ const populated = (v) => (v && typeof v === 'object' && v._id && (v.customerName
 
 /**
  * @param {{ collections: object[], expenses: object[], allocation?: { byExpense: Map, bookings: Map } }} input
- *   collections: bookingId {bookingNumber, customerName, serviceStart}, trialId {trialNumber, clientName}, employeeId {name}
+ *   collections: bookingId {bookingNumber, customerName, serviceStart}, trialId {trialNumber, clientName}, employeeId {name} or associateId {name}
  *   expenses:    employeeId {name}, bookingId (optional, populated), amount, loggedAmount, …
  *   allocation:  computeAllocations(expenses) — where each expense was placed
  * @returns {{ collections: Row[], expenses: Row[] }}
@@ -76,7 +77,7 @@ export const buildFinanceRows = ({ collections = [], expenses = [], allocation =
       day,
       dayText: dayText(day),
       sortAt: stamp(c),
-      artist: c.employeeId?.name || 'Unknown',
+      artist: collectorName(c) ? `${collectorName(c)}${c.associateId ? ' (Associate)' : ''}` : 'Unknown',
       client: booking?.customerName || trial?.clientName || 'N/A',
       bookingNo: booking?.bookingNumber || trial?.trialNumber || '',
       workDays: workDay ? [workDay] : [],

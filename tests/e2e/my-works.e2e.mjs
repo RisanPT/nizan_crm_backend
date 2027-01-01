@@ -319,6 +319,19 @@ await check('the road between her works: a CRM login may name the artist; anothe
   const other = await ask(sana);
   assert.deepEqual(other.dayHints, {}, 'Sana is on neither work: nothing of Nihala\'s day');
 });
+// 2026-12-31: associates (outside artists) are not staff, so they are not on the booking's team: the row names them, on their own day
+await check('the associates of the same work that day come with the row: name, part and phone, never the fee', async () => {
+  const Associate = await imp('models/Associate.js');
+  const AssociateWork = await imp('models/AssociateWork.js');
+  const safa = await Associate.create({ name: 'Safa', phone: '9000011111', parts: ['Hair'] });
+  await AssociateWork.create({ _id: `${wedding._id}_${safa._id}`, bookingId: wedding._id, associateId: safa._id, associateName: 'Safa', parts: ['Hair'], days: [D(1)], fee: 4321 });
+  const r = await get(nihala);
+  assert.equal(r.status, 200, r.text);
+  const three = r.body.items.filter((x) => x.booking.customerName === 'Three Day');
+  assert.deepEqual(three.map((x) => x.associates), [[], [{ name: 'Safa', phone: '9000011111', parts: ['Hair'] }]]);
+  assert.ok(r.body.items.filter((x) => x.booking.customerName !== 'Three Day').every((x) => x.associates.length === 0));
+  assert.ok(!r.text.includes('4321'), 'the fee must not reach an artist');
+});
 await check('a login with no staff profile sees nothing', async () => {
   n += 1;
   const user = await User.create({ name: 'Loose', email: `u${n}@e2e.test`, password: 'secret123', role: 'artist' });

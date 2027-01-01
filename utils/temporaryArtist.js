@@ -175,5 +175,10 @@ export const cleanMyWorks = (body, user) => {
   const me = user?.employeeId ? String(user.employeeId) : '';
   const summary = { ...(body.summary ?? {}) };
   delete summary.bookingValue;
-  return { ...body, items: body.items.map((r) => ({ ...r, booking: workForTemporaryArtist(r.booking, me, r.day) })), summary };
+  return { ...body, items: body.items.map((r) => ({
+    ...r,
+    booking: workForTemporaryArtist(r.booking, me, r.day),
+    // names, not their numbers, as the team
+    associates: (r.associates ?? []).map((a) => ({ name: text(a.name), phone: '', parts: a.parts ?? [] })),
+  })), summary };
 };

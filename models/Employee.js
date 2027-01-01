@@ -32,6 +32,8 @@ const employeeSchema = mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    // Moved to the Associates list (models/Associate.js): not staff any more. The record stays for its old, paid payouts only.
+    movedToAssociate: { type: mongoose.Schema.Types.ObjectId, ref: 'Associate', default: null },
     artistRole: {
       type: String,
       enum: ['artist', 'assistant', 'driver', 'staff', 'other'],

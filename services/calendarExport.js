@@ -1,5 +1,6 @@
 import PDFDocument from 'pdfkit';
 import mongoose from 'mongoose';
+import Associate from '../models/Associate.js';
 import Employee from '../models/Employee.js';
 import Trial from '../models/Trial.js';
 import { teamLine } from '../utils/brideTeam.js';
@@ -7,6 +8,7 @@ import { workDaysOf } from '../utils/crmRegisters.js';
 import { loadBrideTeams } from './brideRecord.js';
 import { CALENDAR_TYPES, calendarViewerOf, isShootMakeupWork, leaveIn, shootsIn, worksIn } from './calendarMarks.js';
 import { BRAND } from './crmReportExport.js';
+import { worksOfBookings } from './associates.js';
 
 // THE CALENDAR AS A FILE (the CRM report's "Other points": "extract each type, or all, as PDF or Excel"): works, trials, shoots and
 // approved leave for any dates (at most two months), for everyone or one artist (the calendar's own staff filter: all · unassigned ·
@@ -64,15 +66,20 @@ export const calendarRows = async ({ from, to, types, artist = 'all', user }) =>
   const associates = new Set((await Employee.find({ isAssociate: true }).select('_id').lean()).map(idOf));
   const out = {};
   if (types.includes('works')) {
-    const works = (await worksIn(from, to))
+    const all = await worksIn(from, to);
+    // the associates of each work (the Associates list, not staff): found by the filter and named in the team; "Not assigned" is about our own team
+    const outside = new Map();
+    for (const w of await worksOfBookings(all.map((b) => b._id))) if (!w.typed && w.state !== 'settle') outside.set(w.bookingId, [...(outside.get(w.bookingId) ?? []), w]);
+    const outsideOf = (b) => outside.get(idOf(b)) ?? [];
+    const works = all
       // a Marketing shoot's makeup is listed as its shoot when shoots are exported too
       .filter((b) => !(types.includes('shoots') && isShootMakeupWork(b)))
-      .filter((b) => passes([...new Set(staffOf(b).map((s) => idOf(s.employeeId)).filter(Boolean))], filter, associates));
+      .filter((b) => passes([...new Set(staffOf(b).map((s) => idOf(s.employeeId)).filter(Boolean))], filter, associates) || (filter === 'associates' ? outsideOf(b).length > 0 : outsideOf(b).some((w) => w.associateId === filter)));
     const teams = await loadBrideTeams(works);
     const rows = [];
     for (const b of works) {
       for (const d of workDaysOf(b).filter((x) => x >= from && x <= to)) {
-        rows.push([d, workTime(b, d), `${b.customerName ?? ''}${b.bookingNumber ? ` (${b.bookingNumber})` : ''}`, workService(b, d), teamLine(teams.get(idOf(b))) || 'Not assigned', STATUS(b.status)]);
+        rows.push([d, workTime(b, d), `${b.customerName ?? ''}${b.bookingNumber ? ` (${b.bookingNumber})` : ''}`, workService(b, d), [teamLine(teams.get(idOf(b))) || 'Not assigned', ...outsideOf(b).filter((w) => w.days.includes(d)).map((w) => `${w.associateName} (Associate)`)].join(', '), STATUS(b.status)]);
       }
     }
     out.works = rows.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
@@ -117,7 +124,7 @@ export const artistNote = async (artist, user) => {
   if (id === 'unassigned') return 'Not assigned';
   if (id === 'associates') return 'All associates';
   if (!mongoose.isValidObjectId(id)) return 'One person';
-  return (await Employee.findById(id).select('name').lean())?.name ?? 'One person';
+  return (await Employee.findById(id).select('name').lean())?.name ?? (await Associate.findById(id).select('name').lean())?.name ?? 'One person';
 };
 
 // ── PDF ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
