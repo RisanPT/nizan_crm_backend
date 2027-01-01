@@ -99,7 +99,12 @@ const mine = (id) => Expense.findById(id).lean();
 // ── saving ──────────────────────────────────────────────────────────────────
 let trip;
 await check('one entry can cover several meals: they are stored in the order of the day, `meal` stays empty', async () => {
-  const r = await food(ashaU.token, { amount: 1000, date: ist(D12, '22:00'), meals: ['dinner', 'breakfast', 'lunch', 'lunch'] });
+  const body = { amount: 1000, date: ist(D12, '22:00'), meals: ['dinner', 'breakfast', 'lunch', 'lunch'] };
+  // over the ₹800 for the three meals together: an artist can't save it (2026-12-30), Accounts can
+  const hers = await food(ashaU.token, body);
+  assert.deepEqual([hers.status, hers.body.code], [400, 'over_limit'], JSON.stringify(hers.body));
+  assert.match(hers.body.message, /limit for breakfast, lunch and dinner is ₹800/);
+  const r = await food(accounts.token, { ...body, employeeId: String(asha._id) });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.deepEqual(r.body.meals, ['breakfast', 'lunch', 'dinner']);
   assert.equal(r.body.meal, '');
@@ -157,7 +162,8 @@ await check('ONE work that day: the combined entry is counted under it, with the
 
 let multi;
 await check('SEVERAL works that day: the combined entry goes to the LAST work', async () => {
-  const r = await food(ashaU.token, { amount: 600, date: ist(D13, '14:00'), meals: ['lunch', 'dinner'] });
+  // (over the last work's limit, so Accounts enters it — 2026-12-30)
+  const r = await food(accounts.token, { employeeId: String(asha._id), amount: 600, date: ist(D13, '14:00'), meals: ['lunch', 'dinner'] });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   multi = r.body._id;
   const list = (await api('GET', '/expenses?withWorks=1&page=1&limit=100', accounts.token)).body;

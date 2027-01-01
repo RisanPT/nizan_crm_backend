@@ -85,9 +85,16 @@ const expenseSchema = mongoose.Schema(
       default: '',
       trim: true,
     },
+    // the bill photo — the FIRST one when there are several
     receiptImage: {
       type: String,
       default: '',
+    },
+    // Several bills for one meal (2026-12-30): 2 to 5, each with its photo and its amount; `amount` is then their sum and `receiptImage`
+    // the first photo. Empty when there is one bill (utils/expenseBills.js).
+    bills: {
+      type: [{ _id: false, url: { type: String, required: true, trim: true }, amount: { type: Number, required: true, min: 0 } }],
+      default: [],
     },
     status: {
       type: String,

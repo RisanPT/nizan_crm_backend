@@ -206,7 +206,9 @@ await check('two saves of one bill at once: the second fails instead of overwrit
 
 // ── 5. model-shoot food ────────────────────────────────────────────────
 await check('model-shoot food is checked: her own limit (1 × ₹250 lunch), and each meal once a day', async () => {
-  const lunch = await add(ashaU.token, { category: 'food', workType: 'model_shoot', meals: ['lunch'], amount: 400, date: ist(D(-1), '13:00') });
+  const shootLunch = { category: 'food', workType: 'model_shoot', meals: ['lunch'], amount: 400, date: ist(D(-1), '13:00') };
+  assert.equal((await add(ashaU.token, shootLunch)).body.code, 'over_limit', 'an artist: refused (2026-12-30)');
+  const lunch = await add(accounts.token, { ...shootLunch, employeeId: String(asha._id) });
   assert.equal(lunch.status, 201, JSON.stringify(lunch.body));
   assert.deepEqual([lunch.body.limitCheck.heads, lunch.body.limitCheck.limit, lunch.body.limitCheck.status, lunch.body.limitCheck.over], [1, 250, 'over', 150]);
   const again = await add(ashaU.token, { category: 'food', workType: 'model_shoot', meals: ['lunch'], amount: 100, date: ist(D(-1), '15:00') });
@@ -233,7 +235,9 @@ await check("a multi-day work: the meal check counts THAT day's team and that da
   const d1 = await add(beenaU.token, { category: 'food', bookingId: String(twoDay._id), meals: ['lunch'], amount: 450, date: ist(DAY1, '13:00') });
   assert.equal(d1.status, 201, JSON.stringify(d1.body));
   assert.deepEqual([d1.body.limitCheck.heads, d1.body.limitCheck.limit, d1.body.limitCheck.status], [2, 500, 'within'], 'day 1: Asha + Beena');
-  const d2 = await add(ashaU.token, { category: 'food', bookingId: String(twoDay._id), meals: ['lunch'], amount: 300, date: ist(DAY2, '13:00') });
+  const day2 = { category: 'food', bookingId: String(twoDay._id), meals: ['lunch'], amount: 300, date: ist(DAY2, '13:00') };
+  assert.match((await add(ashaU.token, day2)).body.message, /limit for lunch is ₹250, so ₹50 too much/, "an artist: refused against THAT day's team (2026-12-30)");
+  const d2 = await add(accounts.token, { ...day2, employeeId: String(asha._id) });
   assert.equal(d2.status, 201, JSON.stringify(d2.body));
   day2Lunch = d2.body._id;
   // day 2 is Asha alone (1 × 250), and day 1's ₹450 is not added to it
@@ -258,7 +262,11 @@ const camRole = await MarketingRole.create({ name: 'Videographer' });
 const cam = await MarketingTeamMember.create({ name: 'Shahada', shortName: 'Shahada' });
 await MarketingMemberRole.create({ memberId: cam._id, roleId: camRole._id, fromMonth: '2026-01' });
 await check('a cameraman no shoot lists that day: named, not a head, until Accounts approves the bill', async () => {
-  const r = await add(ashaU.token, { category: 'food', bookingId: String(twoDay._id), meals: ['dinner'], amount: 500, date: ist(DAY2, '20:00'), cameramen: [String(cam._id)] });
+  const dinner = { category: 'food', bookingId: String(twoDay._id), meals: ['dinner'], amount: 500, date: ist(DAY2, '20:00'), cameramen: [String(cam._id)] };
+  // over her own ₹280: without him refused; with him it reaches Accounts, who decide if he went — up to his share, never more (2026-12-30)
+  assert.equal((await add(ashaU.token, { ...dinner, cameramen: [] })).body.code, 'over_limit');
+  assert.match((await add(ashaU.token, { ...dinner, amount: 561 })).body.message, /limit for dinner is ₹560, so ₹1 too much/);
+  const r = await add(ashaU.token, dinner);
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.deepEqual(r.body.cameramen.map((c) => [c.name, c.onShoot]), [['Shahada', false]]);
   assert.deepEqual([r.body.limitCheck.heads, r.body.limitCheck.limit], [1, 280], 'Asha alone, he does not count yet');

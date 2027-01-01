@@ -4,6 +4,7 @@
 import mongoose from 'mongoose';
 import Expense from '../models/Expense.js';
 import { findDuplicates } from '../utils/expenseRules.js';
+import { photosOf } from '../utils/expenseBills.js';
 import { istDayKey, istStart, istEnd } from '../utils/istDate.js';
 
 const idOf = (v) => String(v?._id ?? v ?? '');
@@ -16,13 +17,13 @@ export const duplicatesFor = async (items) => {
     if (!list.length) return new Map();
     const employees = [...new Set(list.map((e) => idOf(e.employeeId)).filter((id) => mongoose.isValidObjectId(id)))];
     const days = list.map((e) => istDayKey(new Date(e.date))).sort();
-    const photos = [...new Set(list.map((e) => String(e.receiptImage ?? '').trim()).filter(Boolean))];
+    const photos = [...new Set(list.flatMap(photosOf))];
     const or = [];
     if (employees.length) or.push({ employeeId: { $in: employees }, date: { $gte: istStart(days[0]), $lte: istEnd(days[days.length - 1]) } });
-    if (photos.length) or.push({ receiptImage: { $in: photos } });
+    if (photos.length) or.push({ receiptImage: { $in: photos } }, { 'bills.url': { $in: photos } });
     if (!or.length) return new Map();
     const pool = await Expense.find({ status: { $ne: 'rejected' }, $or: or })
-      .select('employeeId date category amount status receiptImage')
+      .select('employeeId date category amount status receiptImage bills.url')
       .limit(POOL_CAP)
       .lean();
     return findDuplicates(list, pool);
@@ -46,11 +47,11 @@ export const withDuplicates = async (out) => {
   return Array.isArray(out) ? out.map(one) : { ...out, items: out.items.map(one) };
 };
 
-/** Another counted bill (not [excludeId]) already carrying the photo [url]? → its id, or null. */
-export const photoUsedElsewhere = async (url, excludeId = null) => {
-  const photo = String(url ?? '').trim();
-  if (!photo) return null;
-  const q = { receiptImage: photo, status: { $ne: 'rejected' } };
+/** Another counted bill (not [excludeId]) already carrying the photo [urls] (one, or several)? → its id, or null. */
+export const photoUsedElsewhere = async (urls, excludeId = null) => {
+  const photos = [urls].flat().map((u) => String(u ?? '').trim()).filter(Boolean);
+  if (!photos.length) return null;
+  const q = { $or: [{ receiptImage: { $in: photos } }, { 'bills.url': { $in: photos } }], status: { $ne: 'rejected' } };
   if (excludeId && mongoose.isValidObjectId(String(excludeId))) q._id = { $ne: excludeId };
   const hit = await Expense.findOne(q).select('_id').lean();
   return hit ? String(hit._id) : null;

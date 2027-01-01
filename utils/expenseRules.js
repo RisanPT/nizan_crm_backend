@@ -13,6 +13,7 @@
 //                the bill changed since (the artist edited it meanwhile).
 import { isLeadershipRole } from './leadership.js';
 import { addDays, istDayKey, istStart, todayIst } from './istDate.js';
+import { billsHistoryText, photosOf } from './expenseBills.js';
 
 export const OWNER_ROLES = new Set(['artist', 'driver']);
 export const EXPENSE_STAFF = new Set(['admin', 'manager', 'accounts', 'finance_head']);
@@ -80,8 +81,7 @@ export const findDuplicates = (items, pool) => {
     const k = duplicateKey(p);
     if (!byKey.has(k)) byKey.set(k, []);
     byKey.get(k).push(p);
-    const photo = String(p.receiptImage ?? '').trim();
-    if (photo) {
+    for (const photo of photosOf(p)) {
       if (!byPhoto.has(photo)) byPhoto.set(photo, []);
       byPhoto.get(photo).push(p);
     }
@@ -98,8 +98,7 @@ export const findDuplicates = (items, pool) => {
       seen.add(pid);
       hits.push({ expenseId: pid, date: p.date, amount: Number(p.amount) || 0, status: p.status ?? 'pending', reason });
     };
-    const photo = String(it.receiptImage ?? '').trim();
-    if (photo) for (const p of byPhoto.get(photo) ?? []) add(p, 'same_photo');
+    for (const photo of photosOf(it)) for (const p of byPhoto.get(photo) ?? []) add(p, 'same_photo');
     for (const p of byKey.get(duplicateKey(it)) ?? []) add(p, 'same_amount_day');
     if (hits.length) out.set(id, hits);
   }
@@ -117,6 +116,7 @@ const TRACKED = {
   employeeId: (v) => idOf(v),
   meals: (v) => (Array.isArray(v) ? v.join('+') : String(v ?? '')),
   receiptImage: (v) => String(v ?? ''),
+  bills: billsHistoryText, // several bills for one meal
   notes: (v) => String(v ?? '').slice(0, 200),
   eventDate: (v) => (v ? new Date(v).toISOString() : ''),
   cameramen: (v) => (Array.isArray(v) ? v.map((c) => String(c?.name ?? '')).filter(Boolean).join(', ') : ''),

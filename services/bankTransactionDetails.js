@@ -14,6 +14,7 @@ import ChartOfAccount from '../models/ChartOfAccount.js';
 import { computeAllocations } from './mealAllocation.js';
 import { LINKED_LABELS } from '../utils/financeReportRows.js';
 import { istDayKey } from '../utils/istDate.js';
+import { billsLabel } from '../utils/expenseBills.js';
 
 // WHAT EACH BANK / CASH TRANSACTION WAS FOR.
 //
@@ -176,6 +177,7 @@ const KINDS = {
           ['Work date', day(w?.serviceStart)],
           ['Work linked', d._linked],
           ['Spent on', dayTime(d.date)],
+          ['Bills', billsLabel(d)], // several for one meal: "₹120 + ₹80"
           ['Logged amount', reduced ? rs(d.loggedAmount) : ''],
           ['Approved amount', rs(d.amount)],
           ['Why it was reduced', reduced ? d.approvalNote : ''],

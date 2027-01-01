@@ -22,6 +22,7 @@ import {
 } from '../utils/expenseRules.js';
 import { duplicatesFor, photoUsedElsewhere, withDuplicates } from '../services/expenseDuplicates.js';
 import { workBillProblem } from '../services/workBillRule.js';
+import { billsOf, billsOverLimit, cleanBills, oldAppProblem, photosOf, sameBills } from '../utils/expenseBills.js';
 
 const expensePopulate = [
   // travelDistanceKm: the work's distance, shown to Accounts beside the food bill
@@ -123,6 +124,14 @@ const amountOk = (v) => {
   return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
 };
 const SAME_PHOTO = 'This bill photo is already on another bill. Attach the photo of this bill.';
+/// An artist's bill, or her several bills together, over the team's limit for the meal → why it can't be saved, else null
+/// (utils/expenseBills.js). Accounts may save it: then it is flagged, as before.
+const overLimitProblem = async (expense, user) => {
+  if (!isOwnerRole(user)) return null;
+  const check = await limitCheckFor(expense);
+  const waiting = cameramenOf(expense).length - countedCameramenOf(expense).length;
+  return billsOverLimit(check, mealsText(check?.meals ?? []), { bills: billsOf(expense).length || 1, waiting });
+};
 /// Two saves of one bill at once (models/Expense.js optimisticConcurrency) → 409; anything else → 500.
 const failSave = (res, error) =>
   error?.name === 'VersionError'
@@ -237,9 +246,12 @@ export const createExpense = async (req, res) => {
 
   try {
     if (!mayWrite(req.user)) return res.status(403).json({ message: 'Not authorized to add expenses' });
-    const amountNum = amountOk(amount);
+    // several bills for one meal, each with its photo and amount: the entry's amount is their sum (utils/expenseBills.js)
+    const sent = cleanBills(req.body.bills);
+    if (sent?.error) return res.status(400).json({ message: sent.error, code: 'bad_bills' });
+    const amountNum = amountOk(sent?.total ?? amount);
     if (amountNum == null) return res.status(400).json({ message: 'Enter an amount more than ₹0.' });
-    const bill = billOf(receiptImage);
+    const bill = sent?.first ?? billOf(receiptImage);
     if (bill && !BILL_URL.test(bill)) return res.status(400).json({ message: 'The bill photo did not upload. Attach it again.' });
     if (!bill && isOwnerRole(req.user)) return res.status(400).json({ message: 'Attach the bill photo.' });
     // never in the future; an artist logs the last 7 days, Accounts up to a year back (utils/expenseRules.js)
@@ -247,7 +259,7 @@ export const createExpense = async (req, res) => {
     const dateProblem = billDateProblem(when, { owner: isOwnerRole(req.user) });
     if (dateProblem) return res.status(400).json({ message: dateProblem, code: 'bad_date' });
     // one photo, one bill
-    if (bill && (await photoUsedElsewhere(bill))) return res.status(400).json({ message: SAME_PHOTO, code: 'same_photo' });
+    if (bill && (await photoUsedElsewhere(sent?.bills.length ? sent.bills.map((b) => b.url) : bill))) return res.status(400).json({ message: SAME_PHOTO, code: 'same_photo' });
     const crew = await cameramenFor(req.body.cameramen, category ?? 'other', workType === 'model_shoot' ? 'model_shoot' : 'bridal');
     if (crew.error) return res.status(400).json({ message: crew.error });
     // is each cameraman on a Marketing shoot that day? Only then does he count as a head before Accounts approves the bill
@@ -271,11 +283,14 @@ export const createExpense = async (req, res) => {
       eventDate: eventDate || null,
       notes: notes ?? '',
       receiptImage: bill,
+      bills: sent?.bills ?? [],
     });
 
     // Only that day's team puts a bill under a work, and each meal is billed once per work (utils/workBillRule.js).
     const rule = await workBillProblem(expense.toObject());
     if (rule) return res.status(400).json({ message: rule.message, code: rule.code });
+    const tooMuch = await overLimitProblem(expense, req.user);
+    if (tooMuch) return res.status(400).json({ message: tooMuch, code: 'over_limit' });
 
     pushHistory(expense, historyEntry({ action: 'created', user: req.user }));
     await expense.save();
@@ -333,8 +348,31 @@ export const updateExpense = async (req, res) => {
       }
     }
 
-    const { bookingId, category, amount, date, eventDate, notes, receiptImage, workType, meal, meals } =
-      req.body;
+    const { bookingId, category, date, eventDate, notes, workType, meal, meals } = req.body;
+    let { amount, receiptImage } = req.body;
+    // Several bills for one meal (utils/expenseBills.js): the amount and the first photo follow from them, never from the request.
+    const sent = cleanBills(req.body.bills);
+    if (sent?.error) return res.status(400).json({ message: sent.error, code: 'bad_bills' });
+    const had = billsOf(before);
+    if (!sent && had.length) {
+      const old = oldAppProblem({ before, amount, receiptImage });
+      if (old) return res.status(400).json({ message: old, code: 'several_bills' });
+      amount = undefined;
+      receiptImage = undefined;
+    } else if (sent && sameBills(sent.bills, had)) {
+      // untouched (an approved amount below their sum stays as approved); one bill sent as a list is the old amount + photo
+      if (had.length) amount = receiptImage = undefined;
+      else if (sent.first) [amount, receiptImage] = [sent.total, sent.first];
+    } else if (sent) {
+      if (!sent.first && amount === undefined) return res.status(400).json({ message: 'Enter an amount more than ₹0.' });
+      if (sent.first) [amount, receiptImage] = [sent.total, sent.first];
+      const added = sent.bills.map((b) => b.url).filter((u) => !photosOf(before).includes(u));
+      if (await photoUsedElsewhere(added, expense._id)) return res.status(400).json({ message: SAME_PHOTO, code: 'same_photo' });
+      expense.bills = sent.bills;
+      // new bills = a new amount: what an approval had cut from the old ones no longer applies
+      expense.loggedAmount = null;
+      expense.approvalNote = '';
+    }
     if (eventDate !== undefined) expense.eventDate = eventDate || null;
     if (workType !== undefined) {
       expense.workType = workType === 'model_shoot' ? 'model_shoot' : 'bridal';
@@ -398,6 +436,11 @@ export const updateExpense = async (req, res) => {
     const changes = changesBetween(before, expense.toObject());
     const decided = decidedEditProblem({ status: before.status, changed: changes.map((c) => c.field), role: req.user?.role, reason: req.body.reason });
     if (decided) return res.status(decided.status).json({ message: decided.message, code: 'approved_bill' });
+    // what she spent, or the meal it was for, changed: still within the team's limit? (An edit of the notes alone is never refused.)
+    if (changes.some((c) => ['bills', 'amount', 'date', 'category', 'workType', 'bookingId', 'meals', 'cameramen'].includes(c.field))) {
+      const tooMuch = await overLimitProblem(expense, req.user);
+      if (tooMuch) return res.status(400).json({ message: tooMuch, code: 'over_limit' });
+    }
     if (changes.length) pushHistory(expense, historyEntry({ action: 'edited', user: req.user, changes, note: req.body.reason }));
 
     await expense.save();
