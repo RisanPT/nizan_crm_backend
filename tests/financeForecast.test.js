@@ -9,6 +9,7 @@ import {
   taxDue,
   usualPayDay,
   salariesDue,
+  fixedDue,
   forecastFor,
   FORECAST_TOP,
   FORECAST_ALL,
@@ -159,4 +160,19 @@ test('forecastFor: in − out = net', () => {
   assert.equal(f.in.total, 100000);
   assert.equal(f.out.total, 20000 + 1000 + 50000);
   assert.equal(f.net, 29000);
+});
+
+test('fixed expenses: what is left to pay in the days; paid and skipped months add nothing, an unpaid earlier one is overdue', () => {
+  const day = W.from;
+  const line = (month, over) => ({ fixedId: 'f', month, name: 'Rent', vendor: 'Owner', day, left: 0, ...over });
+  const lines = [
+    line('a', { left: 50000 }), line('b', { status: 'paid' }), line('c', { status: 'waiting', left: 7000 }),
+    line('d', { status: 'late', left: 3000, day: '2020-01-05' }), line('e', { left: 900, day: '2999-01-05' }),
+  ];
+  const r = fixedDue(lines, W);
+  assert.deepEqual([r.total, r.count, r.overdue.total, r.overdue.count], [57000, 2, 3000, 1]);
+  assert.deepEqual(r.top[0], { id: 'f:a', name: 'Rent', ref: 'Owner', day, amount: 50000 });
+  const f = forecastFor(W, { fixed: lines });
+  assert.deepEqual([f.out.fixed.total, f.out.total, f.net], [57000, 57000, -57000]);
+  assert.equal(forecastFor(W, {}).out.fixed.total, 0);
 });

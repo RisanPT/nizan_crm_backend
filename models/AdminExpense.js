@@ -212,6 +212,12 @@ const adminExpenseSchema = mongoose.Schema(
       default: null,
       index: true,
     },
+    // The fixed expense (rent, electricity…) this bill is for, and the month it pays ('YYYY-MM'): set when it was recorded from that
+    // month's row or picked for it. A bill without a link can still count by its head + vendor (utils/fixedExpenses.js) — unless
+    // somebody said it is not that expense's bill (fixedOff).
+    fixedExpenseId: { type: mongoose.Schema.Types.ObjectId, ref: 'FixedExpense', default: null },
+    fixedMonth: { type: String, default: '' },
+    fixedOff: { type: Boolean, default: false },
     // Bank / cash account chosen when Accounts approved it.
     ...moneyAccountFields,
   },

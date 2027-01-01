@@ -244,6 +244,7 @@ import { applyMoneyAccount } from '../utils/moneyAccount.js';
 import { isApprover, resolveUserDeptName } from '../utils/departmentScope.js';
 import { isLeadership } from '../utils/leadership.js';
 import { prepareCharge, overBudgetGate, afterSpendChange } from '../services/projectSpend.js';
+import { billLinkFor } from '../services/fixedExpenses.js';
 
 // Treat user search text literally — an unescaped "(" or "*" would otherwise
 // throw "Invalid regular expression" and fail the whole request with a 500.
@@ -522,6 +523,10 @@ export const createAdminExpense = async (req, res) => {
     const headErr = await checkHead(expenseHead);
     if (headErr) return res.status(400).json({ message: headErr });
 
+    // Recorded from a fixed expense's month (rent, electricity…): the bill is linked to that month.
+    const fixedLink = approver && req.body.fixedExpenseId ? await billLinkFor(req.body.fixedExpenseId, req.body.fixedMonth) : null;
+    if (fixedLink?.error) return res.status(400).json({ message: fixedLink.error });
+
     let status = approver ? 'approved' : 'pending';
     // Above the CEO / Executive Director's limit: filed as pending and sent to them once saved (Accounts' filing it is the check).
     const toLeadership = approver && (await mustGoToLeadership({ source: 'manual' }, amountNum));
@@ -566,6 +571,8 @@ export const createAdminExpense = async (req, res) => {
       projectId: charge ? charge.project._id : null,
       projectName: charge ? charge.project.name : '',
       overBudgetReason: reasonForOver,
+      fixedExpenseId: fixedLink?.fixedExpenseId ?? null,
+      fixedMonth: fixedLink?.fixedMonth ?? '',
     });
 
     await expense.save();

@@ -6,6 +6,7 @@
 //   OUT  studio bills with a due date in the days (what is still unpaid on them)
 //        subscriptions renewing in the days (active ones; monthly / quarterly / yearly repeat, one-time once)
 //        tax filings marked pending with a due date in the days
+//        fixed expenses due in the days that are not paid yet (Administrative Expenses → Fixed expenses: rent, electricity…)
 //        salaries: the last month's payroll, once a month on the usual pay day (the day of the month most salaries were paid on;
 //        the month's last day when nothing was paid yet). A month whose salaries were already paid is not counted again.
 //   NET  in − out; and the bank + cash expected by the last day = today's balance + what comes in and goes out from tomorrow on.
@@ -137,6 +138,22 @@ export const taxDue = (filings, w, limit = FORECAST_TOP) => {
   return { total: sumOf(rows), count: rows.length, top: top(rows, limit) };
 };
 
+/**
+ * Fixed expenses due in [w]: what is left to pay on them. lines: utils/fixedExpenses.js linesFor, each with its `name` and `vendor`.
+ * What was due before [w] and is unpaid is overdue — not in the total.
+ */
+export const fixedDue = (lines, w, limit = FORECAST_TOP) => {
+  const rows = [];
+  const late = [];
+  for (const l of lines ?? []) {
+    if (!(l.left > 0)) continue;
+    const row = { id: `${l.fixedId}:${l.month}`, name: l.name ?? '', ref: l.vendor ?? '', day: l.day, amount: round2(l.left) };
+    if (inWindow(l.day, w)) rows.push(row);
+    else if (l.day < w.from) late.push(row);
+  }
+  return { total: sumOf(rows), count: rows.length, top: top(rows, limit), overdue: { total: sumOf(late), count: late.length, top: top(late, limit) } };
+};
+
 /** The day of the month most salaries were paid on ([days]: IST days of payments), the later one on a tie; null when none. */
 export const usualPayDay = (days) => {
   const count = new Map();
@@ -162,17 +179,18 @@ export const salariesDue = (payroll, payDay, w, paidMonths = []) => {
 };
 
 /** Everything for [w] from the loaded records. [limit] = how many rows each list carries (FORECAST_ALL for the report); [details] = the brides' details. */
-export const forecastFor = (w, { bookings, purchases, subscriptions, filings, payroll, payDay, paidMonths }, limit = FORECAST_TOP, details = false) => {
+export const forecastFor = (w, { bookings, purchases, subscriptions, filings, fixed, payroll, payDay, paidMonths }, limit = FORECAST_TOP, details = false) => {
   const works = expectedIn(bookings, w, limit, details);
   const bills = billsDue(purchases, w, limit);
   const subs = subscriptionsDue(subscriptions, w, limit);
   const tax = taxDue(filings, w, limit);
+  const fixedExpenses = fixedDue(fixed, w, limit);
   const salaries = salariesDue(payroll, payDay, w, paidMonths);
   const inTotal = works.total;
-  const outTotal = round2(bills.total + subs.total + tax.total + salaries.total);
+  const outTotal = round2(bills.total + subs.total + tax.total + fixedExpenses.total + salaries.total);
   return {
     in: { works, total: inTotal },
-    out: { bills, subscriptions: subs, tax, salaries, total: outTotal },
+    out: { bills, subscriptions: subs, tax, fixed: fixedExpenses, salaries, total: outTotal },
     net: round2(inTotal - outTotal),
   };
 };

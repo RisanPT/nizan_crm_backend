@@ -18,6 +18,8 @@ import Purchase from '../models/Purchase.js';
 import Subscription from '../models/Subscription.js';
 import TaxFiling from '../models/TaxFiling.js';
 import { FORECAST_ALL, FORECAST_TOP, forecastFor, forecastWindow, usualPayDay } from '../utils/financeForecast.js';
+import { fixedLinesBetween } from './fixedExpenses.js';
+import { LATE_MONTHS, addMonths } from '../utils/fixedExpenses.js';
 import { cashBankTotalsAt } from '../controllers/bankAccountController.js';
 import { makeCountsTowardSales } from '../utils/salesRules.js';
 import { istDayKey, istEnd, istStart } from '../utils/istDate.js';
@@ -291,7 +293,7 @@ export const financeHeadForecast = async ({ from, to, now = new Date(), all = fa
   const firstMonth = `${w.tomorrow.slice(0, 7)}-01`;
   const payWindowStart = new Date(istStart(firstMonth).getTime() - 92 * 86400000);
 
-  const [bookings, purchases, subscriptions, filings, lastRun, paidLately, money] = await Promise.all([
+  const [bookings, purchases, subscriptions, filings, fixed, lastRun, paidLately, money] = await Promise.all([
     Booking.find({ serviceStart: { $gte: istStart(w.tomorrow), $lte: istEnd(w.to) } })
       .select(`bookingNumber customerName serviceStart status totalPrice discountAmount advanceAmount collectedAmount${all ? ' phone service district pincode address createdAt assignedStaff.artistName' : ''}`)
       .lean(),
@@ -301,6 +303,8 @@ export const financeHeadForecast = async ({ from, to, now = new Date(), all = fa
       .lean(),
     Subscription.find({ status: 'active' }).select('name cost currency billingCycle renewalDate status autoRenew').lean(),
     TaxFiling.find({ status: 'pending', dueDate: { $gte: istStart(w.tomorrow), $lte: istEnd(w.to) } }).select('type periodMonth periodYear status dueDate amount').lean(),
+    // rent, electricity… (Administrative Expenses → Fixed expenses); a few months back too, for the ones that were never paid
+    fixedLinesBetween(addMonths(today.slice(0, 7), -LATE_MONTHS), w.to.slice(0, 7), today),
     Salary.findOne({ status: { $in: ['approved_by_hr', 'paid'] } }).sort({ year: -1, month: -1 }).select('month year').lean(),
     Salary.find({ status: 'paid', paymentDate: { $gte: payWindowStart } }).select('paymentDate').lean(),
     cashBankTotalsAt(null),
@@ -321,6 +325,7 @@ export const financeHeadForecast = async ({ from, to, now = new Date(), all = fa
     purchases: purchases.map((p) => ({ ...p, day: istDayKey(p.dueDate) })),
     subscriptions: subscriptions.map((s) => ({ ...s, day: s.renewalDate ? istDayKey(s.renewalDate) : '' })),
     filings: filings.map((f) => ({ ...f, day: istDayKey(f.dueDate) })),
+    fixed,
     payroll,
     payDay: usualPayDay(paidDays),
     // a month whose salaries have already gone out (this month, paid early) is not counted again
