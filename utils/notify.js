@@ -134,6 +134,8 @@ export const NOTIFICATION_TYPES = {
   HIRING_PLAN_RAISED: 'hiring_plan_raised',
   OFFBOARDING_STARTED: 'offboarding_started',
   PROBATION_ENDING: 'probation_ending',
+  // An employee raised a concern (controllers/grievanceController.js): HR and the admins are told; opens the HR Resolution Queue.
+  GRIEVANCE_RAISED: 'grievance_raised',
   // A training was assigned (controllers/trainingController.js): to the trainee and to the trainer — opens My Training.
   TRAINING_ASSIGNED: 'training_assigned',
   // A photo / video of a work was rejected (kept out of the gallery for training): HR is told — opens Artist Training.
@@ -209,6 +211,23 @@ export const getSalesLeadIds = async () => {
     ],
   }).select('_id');
   return users.map((u) => u._id);
+};
+
+/// The people who answer a concern: the admins, the `hr` logins and (not for a confidential one, which they cannot open)
+/// whoever heads the HR department.
+export const getHrTeamIds = async ({ confidential = false } = {}) => {
+  const ids = await getUserIdsByRoles([...ADMIN_ROLES, 'hr']);
+  if (confidential) return ids;
+  const depts = await Department.find({ key: 'hr' }).select('_id head').lean();
+  if (depts.length === 0) return ids;
+  const heads = await User.find({
+    active: { $ne: false },
+    $or: [
+      { isDepartmentHead: true, departmentId: { $in: depts.map((d) => d._id) } },
+      { employeeId: { $in: depts.map((d) => d.head).filter(Boolean) } },
+    ],
+  }).select('_id');
+  return [...ids, ...heads.map((u) => u._id)];
 };
 
 /// Resolve the active user ids that hold any of [roles].

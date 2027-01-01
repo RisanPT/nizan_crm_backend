@@ -28,6 +28,7 @@ import LeaveRequest from '../models/LeaveRequest.js';
 import AttendanceRegularization from '../models/AttendanceRegularization.js';
 import Holiday from '../models/Holiday.js';
 import { attendanceCredit, leaveDaysInRange, payrollOffDaysInRange } from '../utils/leaveMath.js';
+import { beforeJoining, employedShare } from '../utils/joiningPay.js';
 import { isPayrollLocked } from '../models/PayrollLock.js';
 import { canManagePayroll } from '../utils/hrAccess.js';
 import { getHrScope } from '../utils/hrDeptScope.js';
@@ -653,9 +654,19 @@ async function buildPayroll({ from, to }) {
 
     const factor =
       expectedDays > 0 ? Math.min(1, effectiveDaysPresent / expectedDays) : (effectiveDaysPresent > 0 ? 1 : 0);
-    const proratedBase = round0(baseSalary * factor);
-    const absenceDeduction = Math.max(0, baseSalary - proratedBase);
-    const netPayable = Math.max(0, proratedBase + allowances - deductions);
+    // Joined part-way (2027-01-01): at least the days before joining are not
+    // paid, whether or not Timebox counts them as expected days. The larger of
+    // the two deductions applies, never both. More days present than days since
+    // joining means the joining date on record is wrong, so it is ignored.
+    const share = employedShare(crm?.dateOfJoining, range.from, range.to);
+    const joinShare = share.joined && daysPresent <= share.days ? share : null;
+    const absenceDeduction = Math.max(
+      0,
+      baseSalary - round0(baseSalary * factor),
+      joinShare ? beforeJoining(baseSalary + allowances, joinShare) : 0,
+    );
+    const proratedBase = Math.max(0, baseSalary - absenceDeduction);
+    const netPayable = Math.max(0, baseSalary + allowances - absenceDeduction - deductions);
 
     rows.push({
       timeboxId: tbId,
@@ -680,6 +691,7 @@ async function buildPayroll({ from, to }) {
       attendancePercent,
       attendanceFactor: Number(factor.toFixed(4)),
       _factor: factor,
+      _joinShare: joinShare,
       proratedBase,
       absenceDeduction,
       netPayable,
@@ -716,7 +728,7 @@ export const getPayrollPreview = async (req, res) => {
       totals,
       count: rows.length,
       freeAbsentDays: FREE_ABSENT_DAYS,
-      data: rows.map(({ _factor, ...row }) => row),
+      data: rows.map(({ _factor, _joinShare, ...row }) => row),
     });
   } catch (err) {
     sendTimeboxError(res, err, 'Timebox payroll error');
@@ -749,6 +761,7 @@ export const generatePayrollFromAttendance = async (req, res) => {
     let skippedPaid = 0;
     let unmatched = 0;
     const affected = [];
+    const notJoinedYet = [];
 
     // One net-pay formula everywhere (same as editing a slip).
     const netOf = (s) => Math.max(
@@ -760,6 +773,10 @@ export const generatePayrollFromAttendance = async (req, res) => {
     for (const r of rows) {
       if (!r.matched || !r.crmEmployeeId) {
         unmatched += 1;
+        continue;
+      }
+      if (r._joinShare?.days === 0) {
+        notJoinedYet.push(r.name);
         continue;
       }
 
@@ -775,6 +792,7 @@ export const generatePayrollFromAttendance = async (req, res) => {
         `Attendance ${r.daysPresent}/${r.expectedDays} days ` +
         `(${r.attendancePercent}%) · ${r.hoursWorked}h worked. ` +
         (extras ? `Credited: ${extras}. ` : '') +
+        (r._joinShare ? `Joined ${r._joinShare.joined.split('-').reverse().join('/')}. ` : '') +
         `Absence deduction ₹${absenceDeduction}. ` +
         (keptHrEdits ? 'Kept HR-edited base/allowances. ' : '') +
         `Matched by: ${r.matchedBy}. ` +
@@ -804,7 +822,11 @@ export const generatePayrollFromAttendance = async (req, res) => {
         // master. The absence deduction is pro-rated on the kept base.
         const baseSalary = Number(existing.baseSalary) ? existing.baseSalary : r.baseSalary;
         const allowances = Number(existing.allowances) ? existing.allowances : r.allowances;
-        const absenceDeduction = Math.max(0, baseSalary - round0(baseSalary * r._factor));
+        const absenceDeduction = Math.max(
+          0,
+          baseSalary - round0(baseSalary * r._factor),
+          r._joinShare ? beforeJoining(baseSalary + allowances, r._joinShare) : 0,
+        );
         const keptHrEdits = baseSalary !== r.baseSalary || allowances !== r.allowances;
         const next = {
           baseSalary,
@@ -908,10 +930,12 @@ export const generatePayrollFromAttendance = async (req, res) => {
       skippedPaid,
       unmatched,
       notInTimebox,
+      notJoinedYet,
       affected,
       message: dryRun
         ? `Preview: ${affected.length} slips would be written (${unmatched} unmatched skipped).`
-        : `Generated ${created} and updated ${updated} administrative salary slips for ${targetMonth}/${targetYear}. ${skippedPaid} paid slips left untouched, ${unmatched} unmatched.`,
+        : `Generated ${created} and updated ${updated} administrative salary slips for ${targetMonth}/${targetYear}. ${skippedPaid} paid slips left untouched, ${unmatched} unmatched.` +
+          (notJoinedYet.length ? ` No slip, not joined yet: ${notJoinedYet.join(', ')}.` : ''),
     });
   } catch (err) {
     sendTimeboxError(res, err, 'Timebox payroll generation error');

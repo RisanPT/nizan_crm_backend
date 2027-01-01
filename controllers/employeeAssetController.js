@@ -10,7 +10,7 @@ import { cleanAssetDetails, buildAssetName, missingAccessories } from '../utils/
 //   • Department heads: their own department's staff (hrDeptScope).
 //   • Everyone else: read-only view of their OWN issued items.
 // Deleting a record is HR-wide only (returned/lost is the normal way to close it).
-const KEYS = ['staff'];
+const KEYS = ['employee_assets'];
 
 const ownEmployeeId = (user) => (user?.employeeId ? String(user.employeeId) : '');
 const isId = (v) => mongoose.Types.ObjectId.isValid(String(v || ''));

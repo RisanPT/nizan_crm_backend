@@ -8,9 +8,9 @@ import { parseDayParam } from '../utils/istDate.js';
 import { HrHeadError, hrHeadSummary, hrHeadToday } from '../services/hrHead.js';
 
 const roleOf = (u) => String(u?.role ?? '').trim().toLowerCase();
-const HR_ROLES = ['admin', 'manager', 'hr'];
+const HR_ROLES = ['admin', 'hr'];
 
-/** May open the HR Head dashboard: admin / manager / hr, or whoever heads the HR department. */
+/** May open the HR Head dashboard: admin / hr (owner 2027-01-01), or whoever heads the HR department. */
 export const mayReadHrHead = async (user) => {
   if (!user || isLeadership(user)) return false;
   if (HR_ROLES.includes(roleOf(user))) return true;
