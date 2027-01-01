@@ -10,9 +10,12 @@ import Message from '../models/Message.js';
 import Review from '../models/Review.js';
 import Trial from '../models/Trial.js';
 import { workRows } from '../utils/associateWorks.js';
+import Associate from '../models/Associate.js';
+import { outsideWorks } from './associates.js';
 import { clientKey } from '../utils/crmWeekly.js';
 import {
   REGISTERS,
+  bookedSince,
   bookingRows,
   changeRows,
   isBooked,
@@ -21,12 +24,14 @@ import {
   outsourceRows,
   photoRows,
   reviewRows,
+  rowDay,
   shootRows,
   supportRows,
   trialRows,
+  twinOf,
   workDaysOf,
 } from '../utils/crmRegisters.js';
-import { addDays, istDayKey, istEnd, istStart } from '../utils/istDate.js';
+import { addDays, isRealDay, istDayKey, istEnd, istStart } from '../utils/istDate.js';
 import { normalizePhone } from '../utils/phone.js';
 
 // THE CRM REGISTERS, loaded: the ERP records behind each AUTO register for a range of days, with the CRM's own columns (CrmRegisterRow
@@ -76,13 +81,21 @@ const supportEvents = async (from, to) => {
   const convoIds = [...new Set(messages.map((m) => idOf(m.conversationId)))];
   const convos = convoIds.length ? await Conversation.find({ _id: { $in: convoIds } }).select('clientName clientPhone awaitingSince').lean() : [];
   const convoOf = new Map(convos.map((c) => [idOf(c), c]));
-  // a client already booked with us is a follow-up; anyone else in the chat is a new enquiry
-  const phones = [...new Set(convos.map((c) => normalizePhone(c.clientPhone)).filter((p) => p.length >= 6))];
-  const bookedPhones = new Set();
-  if (phones.length) {
-    const tails = phones.map((p) => p.slice(-10));
-    const booked = await Booking.find({ phone: { $in: [...phones, ...tails] }, status: { $nin: ['pending', 'rejected', 'lost', 'draft'] } }).select('phone').lean();
-    for (const b of booked) bookedPhones.add(normalizePhone(b.phone).slice(-10));
+  // a client who was already booked with us when the message went is a follow-up; anyone else in the chat is a new enquiry — so a new client
+  // stays a new client after she books. [bookedAt]: the last ten digits → since when
+  const tails = [...new Set(convos.map((c) => normalizePhone(c.clientPhone)).filter((p) => p.length >= 6))];
+  const bookedAt = new Map();
+  if (tails.length) {
+    // bookings keep the number as it was typed, without spaces: 98951…, +91 98951…, 91…, 0…
+    const written = tails.flatMap((p) => [p, `+91${p}`, `91${p}`, `0${p}`]);
+    const booked = await Booking.find({ phone: { $in: written }, status: { $nin: ['pending', 'rejected', 'lost', 'draft'] } }).select('phone status createdAt statusHistory').lean();
+    for (const b of booked) {
+      const since = bookedSince(b);
+      if (!since) continue;
+      const tail = normalizePhone(b.phone);
+      const t = new Date(since).getTime();
+      if (!(bookedAt.get(tail) <= t)) bookedAt.set(tail, t);
+    }
   }
   const events = [];
   for (const m of messages) {
@@ -92,7 +105,7 @@ const supportEvents = async (from, to) => {
       at: m.createdAt,
       client: clientKey(c?.clientPhone, `chat:${idOf(m.conversationId)}`),
       name: c?.clientName || c?.clientPhone || '',
-      type: bookedPhones.has(phone.slice(-10)) ? 'Follow-up' : 'New enquiry',
+      type: bookedAt.get(phone) <= new Date(m.createdAt).getTime() ? 'Follow-up' : 'New enquiry',
       byName: m.senderName || '',
       open: Boolean(c?.awaitingSince),
     });
@@ -152,16 +165,16 @@ const autoRowsOf = async (key, from, to, today, cache) => {
       return photoRows(list, today, (id) => ticked.has(id));
     }
     case 'outsource': {
+      const own = await outsideWorks(from, to); // the Associates list; below, the ones still saved as staff
       const associates = await Employee.find({ isAssociate: true }).select('name phone').lean();
-      if (!associates.length) return [];
       const ids = associates.map((a) => a._id);
       const assocSet = new Set(ids.map(idOf));
       const list = (await bookings()).filter((b) => [...(b.assignedStaff ?? []), ...(b.bookingItems ?? []).flatMap((i) => i.assignedStaff ?? [])].some((s) => assocSet.has(idOf(s.employeeId))));
       const rows = workRows({ bookings: list, associates: associates.map((a) => ({ id: idOf(a), name: a.name, phone: a.phone })), canSeeFees: false }).filter(
         (w) => w.firstDay >= from && w.firstDay <= to
       );
-      const byId = new Map(list.map((b) => [idOf(b), b]));
-      return outsourceRows(rows, (bookingId) => inHouseOn(byId.get(bookingId) ?? {}, assocSet));
+      const byId = new Map((await bookings()).map((b) => [idOf(b), b]));
+      return outsourceRows([...rows, ...own], (bookingId) => inHouseOn(byId.get(bookingId) ?? {}, assocSet));
     }
     case 'shoots': {
       const shoots = await MarketingShoot.find({ shootDate: { $gte: from, $lte: to } }).select('title shootType status shootDate crew.name').lean();
@@ -182,6 +195,30 @@ const autoRowsOf = async (key, from, to, today, cache) => {
   }
 };
 
+/// The ERP's rows outside the range that a row added by hand in it can be the same as. Only a cancelled / postponed work needs them: it is
+/// known by the work's day (or its new one), whatever day the change was typed on. [hand]: the cells of the rows added by hand.
+const twinRows = async (key, hand) => {
+  if (key !== 'changes') return [];
+  const days = [...new Set(hand.flatMap((c) => [c?.originalDate, c?.newDate]).map((d) => String(d ?? '').slice(0, 10)).filter(isRealDay))];
+  if (!days.length) return [];
+  const bookings = await Booking.find({
+    $and: [
+      { $or: [{ status: { $in: ['cancelled', 'canceled', 'postponed'] } }, { 'statusHistory.status': 'postponed' }] },
+      {
+        $or: [
+          { selectedDates: { $in: days } },
+          { 'bookingItems.selectedDates': { $in: days } },
+          { 'statusHistory.workDate': { $in: days } },
+          ...days.map((d) => ({ serviceStart: timeRange(d, d) })),
+        ],
+      },
+    ],
+  })
+    .select(BOOKING_FIELDS)
+    .lean();
+  return changeRows(bookings);
+};
+
 /**
  * The rows of [keys] for [from, to] (merged: the records, the CRM's notes over them, the typed rows). The staff requests are all loaded
  * (an open request counts until it is decided). → { [key]: rows }
@@ -196,9 +233,34 @@ export const loadRegisters = async ({ keys = Object.keys(REGISTERS), from, to, t
       refIds.length ? CrmRegisterRow.find({ register: key, refId: { $in: refIds } }).lean() : [],
       CrmRegisterRow.find({ register: key, refId: '', ...(key === 'staff' ? {} : { day: { $gte: from, $lte: to } }) }).lean(),
     ]);
-    out[key] = mergeRows(key, auto, notes, typed);
+    const twins = typed.length ? await twinRows(key, typed.map((t) => t.cells)) : [];
+    out[key] = mergeRows(key, auto, notes, typed, twins.filter((t) => !refIds.includes(t.refId)));
   }
   return out;
+};
+
+/// The ERP's row that is the same as a row about to be added by hand with [cells] — adding it would count it twice. → the row | null
+export const erpTwin = async (key, cells, today = istDayKey(new Date())) => {
+  const day = rowDay(key, cells);
+  if (!day) return null;
+  const near = await twinRows(key, [cells]);
+  const loaded = await loadRegisters({ keys: [key], from: day, to: day, today });
+  return twinOf(key, cells, [...(loaded[key] ?? []).filter((r) => r.auto), ...near]);
+};
+
+/// A row of the records as the register shows it now (the CRM's own columns laid over it), and its day. → { day, row | null }
+export const recordRow = async (key, refId, today = istDayKey(new Date())) => {
+  const day = await recordDay(key, refId);
+  if (!day) return { day, row: null };
+  const loaded = await loadRegisters({ keys: [key], from: day, to: day, today });
+  return { day, row: (loaded[key] ?? []).find((r) => r.refId === refId) ?? null };
+};
+
+/// The change of a booking that [refId] names (its first one has the booking's own id, a later one "id|what|day").
+const changeRow = async (refId) => {
+  const id = String(refId ?? '').split('|')[0];
+  const b = /^[0-9a-f]{24}$/i.test(id) ? await Booking.findById(id).select(BOOKING_FIELDS).lean() : null;
+  return b ? (changeRows([b]).find((r) => r.refId === refId) ?? null) : null;
 };
 
 /// Is [refId] one of [key]'s own records (so a note can be laid over it)? A support row's id is "day|client".
@@ -212,11 +274,15 @@ export const recordExists = async (key, refId) => {
       return isOid && Boolean(await Review.exists({ _id: id, status: 'submitted' }));
     case 'bookings':
     case 'photos':
-    case 'changes':
       return isOid && Boolean(await Booking.exists({ _id: id }));
+    case 'changes':
+      return Boolean(await changeRow(id));
     case 'outsource': {
       const [b, a] = id.split('|');
-      return /^[0-9a-f]{24}$/i.test(b ?? '') && /^[0-9a-f]{24}$/i.test(a ?? '') && Boolean(await Booking.exists({ _id: b, $or: [{ 'assignedStaff.employeeId': a }, { 'bookingItems.assignedStaff.employeeId': a }] }));
+      return /^[0-9a-f]{24}$/i.test(b ?? '') && /^[0-9a-f]{24}$/i.test(a ?? '') && Boolean(
+        (await Booking.exists({ _id: b, $or: [{ 'assignedStaff.employeeId': a }, { 'bookingItems.assignedStaff.employeeId': a }] })) ||
+          ((await Associate.exists({ _id: a })) && (await Booking.exists({ _id: b })))
+      );
     }
     case 'shoots':
       return isOid && Boolean(await MarketingShoot.exists({ _id: id }));
@@ -231,10 +297,10 @@ export const recordExists = async (key, refId) => {
 export const recordDay = async (key, refId) => {
   const rows = await (async () => {
     if (key === 'support') return [{ cells: { date: String(refId).slice(0, 10) } }];
-    if (['bookings', 'photos', 'changes'].includes(key)) {
+    if (key === 'changes') return [await changeRow(refId)].filter(Boolean);
+    if (['bookings', 'photos'].includes(key)) {
       const b = await Booking.findById(refId).select(BOOKING_FIELDS).lean();
       if (!b) return [];
-      if (key === 'changes') return changeRows([b]);
       if (key === 'photos') return photoRows([b], '9999-12-31');
       return bookingRows([b].filter(isBooked), istDayKey(new Date()));
     }

@@ -1,9 +1,9 @@
 import mongoose from 'mongoose';
 
 // THE CRM WEEKLY REPORT of the new CRM report (2026-12-14, the user's PDF): one per week (Monday–Sunday). The figures come from the
-// registers (utils/crmReportFigures.js); this keeps what was typed (counts typed over the registers, reasons, remarks) and the workflow:
-//   draft → submitted (the CRM hands it in; the figures are kept as they were) → approved (a manager approves: the week is LOCKED — its
-//   register rows can no longer change) → reopened (back to draft) by the CRM Head or management.
+// registers (utils/crmReportFigures.js); this keeps what was typed (counts typed over the registers, reasons, remarks) and who saved it.
+// Until 2027-01-01 a week was handed in and approved (status, snapshot, preparedBy, reviewedBy, submittedAt, approvedAt). That is over: those
+// fields stay as the history of older weeks and nothing reads them.
 const actor = { userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }, name: { type: String, default: '' } };
 
 const crmWeekReportSchema = new mongoose.Schema(
@@ -17,7 +17,7 @@ const crmWeekReportSchema = new mongoose.Schema(
       mainPendingReason: { type: String, default: '' },
       staffAllocatedUpTo: { type: String, default: '' },
     },
-    snapshot: { type: mongoose.Schema.Types.Mixed, default: null }, // the figures as handed in
+    snapshot: { type: mongoose.Schema.Types.Mixed, default: null }, // the figures as handed in (older weeks)
     preparedBy: actor,
     reviewedBy: actor,
     submittedAt: { type: Date, default: null },

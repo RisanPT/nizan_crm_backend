@@ -4,7 +4,7 @@ import {
   bookingRows,
   changeRows,
   cleanCells,
-  dupKeyOf,
+  dupKeysOf,
   mergeRows,
   rowDay,
   outsourceRows,
@@ -16,15 +16,14 @@ import {
 } from '../utils/crmRegisters.js';
 import {
   allocatedUpTo,
-  changedSince,
   cleanWeekInput,
   countProblems,
   effectiveCounts,
   isoWeekOf,
   legacyTyped,
-  missingForSubmit,
+  stillToFill,
   reportFigures,
-  reportStatus,
+  isFullWeek,
   resolvePeriod,
   weekCounts,
   weeksIn,
@@ -190,7 +189,7 @@ test('reportFigures for November: every section from the rows', () => {
   assert.equal(f.kpis.trialsCompleted, 2);
 });
 
-test('weekly form: counts from the registers, Auto totals; the build rules stop the hand-in; counts are never typed', () => {
+test('weekly form: counts from the registers, Auto totals; what is still empty is listed; counts are never typed', () => {
   const rows = sampleRows();
   for (const list of Object.values(rows)) for (const r of list) r.day = r.cells.date ?? r.cells.trialDate ?? r.cells.sentOn ?? r.cells.workDate ?? r.cells.appliedOn ?? r.cells.changedOn ?? r.cells.raisedOn ?? '';
   const week = resolvePeriod({ period: 'week', week: '2026-11-23' }, TODAY);
@@ -200,14 +199,14 @@ test('weekly form: counts from the registers, Auto totals; the build rules stop 
   assert.equal(e.clientsTotal, records.newClients + records.followUpClients + records.supportClients);
   assert.equal(e.formsPending, records.formsSent - records.formsFilled);
   assert.equal(countProblems(effectiveCounts({ ...records, formsFilled: 9 })), 'Forms filled is more than forms sent.');
-  const missing = missingForSubmit({ rows, period: week, typed: {}, effective: e });
+  const missing = stillToFill({ rows, period: week, typed: {}, effective: e });
   assert.equal(missing.length, 4, missing.join(' | '));
   assert.match(missing.join(' '), /unfilled forms \(C4\)/);
   assert.match(missing.join(' '), /1 or 2 star review needs a team member and action \(C6\)/);
   assert.match(missing.join(' '), /Partial outsource work needs the part given/);
   assert.match(missing.join(' '), /brides who have not sent photos \(B7\)/);
   // the typed reasons cover the forms and the photos
-  assert.equal(missingForSubmit({ rows, period: week, typed: { notes: { formsPendingReason: 'Awaiting reply', photosPendingDetails: 'Travelling' } }, effective: e }).length, 2);
+  assert.equal(stillToFill({ rows, period: week, typed: { notes: { formsPendingReason: 'Awaiting reply', photosPendingDetails: 'Travelling' } }, effective: e }).length, 2);
   // a number typed over a count (an older app) is dropped — the count is the rows'
   assert.deepEqual(cleanWeekInput({ overrides: { newClients: '3', nope: -1 }, notes: { remarks: ' ok ' } }).typed, { notes: { remarks: 'ok' } });
   // the numbers typed before stay as history beside the rows' counts
@@ -310,33 +309,8 @@ test('mergeRows: a hand row the ERP also has (same person, same day) is marked; 
     { _id: 's1', cells: { date: '2026-11-26', client: 'DIYA', type: 'New enquiry' } },
   ]);
   assert.equal(support.find((r) => r.id === 's1').clientKey, 'p:9', 'the same client counts once in the period');
-  assert.equal(dupKeyOf('verification', { client: 'A', sentOn: '2026-11-24' }), '', 'the ERP has no forms to match');
-  assert.equal(dupKeyOf('photos', { bride: ' Zara ', workDate: '2026-11-21' }), 'zara|2026-11-21');
-});
-
-test('the plain line: approved by whom and when, handed in, a draft; a month counts its weeks', () => {
-  const wk = resolvePeriod({ period: 'week', week: '2026-12-14' }, TODAY);
-  assert.deepEqual(reportStatus(wk, [{ status: 'approved', reviewedBy: 'Meera', approvedAt: new Date('2026-12-22T05:00:00Z') }]), {
-    level: 'approved',
-    line: 'Approved by Meera on 22 Dec 2026',
-    approved: 1,
-    waiting: 0,
-    draft: 0,
-  });
-  assert.match(reportStatus(wk, [{ status: 'submitted', preparedBy: 'Anu', submittedAt: new Date('2026-12-21T05:00:00Z') }]).line, /^Handed in by Anu on 21 Dec 2026 — waiting/);
-  assert.equal(reportStatus(wk, [{ status: 'draft' }]).line, 'Draft — not handed in or checked yet');
-  const m = reportStatus(resolvePeriod({ period: 'month', month: '2026-11' }, TODAY), [{ status: 'approved' }, { status: 'approved' }, { status: 'submitted' }, { status: 'draft' }, { status: 'draft' }]);
-  assert.deepEqual([m.level, m.line], ['draft', '2 of 5 weeks approved · 1 waiting for approval · 2 still draft']);
-  // a week not over yet is not "still draft": it cannot be handed in before its Monday
-  const dec = resolvePeriod({ period: 'month', month: '2026-12' }, TODAY);
-  const decWeeks = ['2026-11-30', '2026-12-07', '2026-12-14', '2026-12-21', '2026-12-28'].map((monday, i) => ({ monday, status: i === 0 ? 'approved' : 'draft' }));
-  assert.deepEqual([reportStatus(dec, decWeeks, '2026-12-16').level, reportStatus(dec, decWeeks, '2026-12-16').line], ['draft', '1 of 2 weeks approved · 1 still draft · 3 not over yet']);
-  assert.equal(reportStatus(dec, decWeeks.slice(0, 1), '2026-12-16').level, 'approved');
-  assert.equal(reportStatus(dec, decWeeks.slice(3), '2026-12-16').line, 'No week has ended yet');
-  assert.equal(reportStatus(wk, [{ monday: '2026-12-14', status: 'draft' }], '2026-12-20').line, 'Draft — the week is not over yet', 'Sunday: still running');
-  assert.equal(reportStatus(wk, [{ monday: '2026-12-14', status: 'draft' }], '2026-12-21').line, 'Draft — not handed in or checked yet');
-  assert.match(reportStatus(wk, [{ monday: '2026-12-14', status: 'submitted', preparedBy: 'Anu' }], '2026-12-20').line, /^Handed in by Anu/, 'handed in early is still handed in');
-  assert.deepEqual(changedSince({ reviewsReceived: 4, newClients: 2 }, { reviewsReceived: 5, newClients: 2 }), [{ key: 'reviewsReceived', label: 'Reviews received', was: 4, now: 5 }]);
+  assert.deepEqual(dupKeysOf('verification', { client: 'A', sentOn: '2026-11-24' }), [], 'the ERP has no forms to match');
+  assert.deepEqual(dupKeysOf('photos', { bride: ' Zara ', workDate: '2026-11-21' }), ['zara|2026-11-21']);
 });
 
 test('allocatedUpTo: the day before the first work with nobody on it', () => {
@@ -349,4 +323,17 @@ test('allocatedUpTo: the day before the first work with nobody on it', () => {
   assert.equal(allocatedUpTo([{ day: '2026-12-30', staffed: true }], TODAY).upTo, '2026-12-30');
   assert.equal(allocatedUpTo([], TODAY).upTo, TODAY);
   assert.equal(allocatedUpTo([{ day: '2026-12-14', staffed: false }], TODAY).upTo, TODAY);
+});
+
+// ── the monthly form (2027-01-01) ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+// December 2026: 1–6 and 28–31 are parts of weeks shared with November and January; three full weeks between them
+test('a month\'s weeks: full ones, and the days of a shared week; only the days asked about are looked at', () => {
+  const DEC = resolvePeriod({ period: 'month', month: '2026-12' }, '2027-01-04');
+  const weeks = weeksIn(DEC.from, DEC.to).map((w, i) => ({ ...w, monday: ['2026-11-30', '2026-12-07', '2026-12-14', '2026-12-21', '2026-12-28'][i] }));
+  assert.deepEqual(weeks.map(isFullWeek), [false, true, true, true, false]);
+  const form = (client, sentOn) => ({ id: client, cells: { client, sentOn, filled: false }, day: sentOn });
+  const rows = { verification: [form('Liya', '2026-12-30'), form('Old', '2026-12-09'), form('Next year', '2027-01-02')] };
+  assert.deepEqual(weeks.map((w) => stillToFill({ rows, period: w })), [[], ['Pending reason needed for unfilled forms (Old).'], [], [], ['Pending reason needed for unfilled forms (Liya).']]);
+  assert.deepEqual(stillToFill({ rows, period: weeks[4], typed: { notes: { formsPendingReason: 'Travelling' } } }), []);
 });

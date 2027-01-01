@@ -1,6 +1,6 @@
 // End-to-end check of the CRM Weekly & Monthly Report (/api/crm-report): registers that fill in from the records, the CRM's notes over
-// them, typed rows, the dashboard's figures, the weekly form's build rules, submit → approve (locks the week) → reopen, who may do what,
-// and the PDF / Excel export.
+// them, typed rows, the dashboard's figures, the weekly form (what is still empty, saved as it is
+// typed, never locked — a week approved before 2027-01-01 neither), who may do what, and the PDF / Excel export.
 // Against a THROWAWAY local MongoDB (needs a mongod on 127.0.0.1:27099; refuses to run against anything else, and drops its database):
 //
 //   node tests/e2e/crm-report.e2e.mjs
@@ -122,7 +122,7 @@ await check('an artist is turned away; HR reads the staff requests only; the CRM
   const d = await api('GET', `/dashboard?${week}`, asha.token);
   ok(d, 'dashboard');
   assert.equal(d.body.canEdit, true);
-  assert.equal(d.body.canApprove, false);
+  assert.equal('canApprove' in d.body, false);
   assert.equal((await api('GET', '/dashboard?period=week&week=nope', asha.token)).status, 400);
 });
 
@@ -219,7 +219,7 @@ await check('a row added by hand keeps who added it and why; the ERP\'s own row 
   assert.deepEqual(d.figures.sources.formsSent, { erp: 0, hand: 1 }, 'the form typed in the verification register');
   assert.deepEqual(d.figures.sources.completedTotal, { erp: 2, hand: 0 }, 'no Nizan work is typed yet');
   assert.deepEqual(d.figures.byHand.registers.map((r) => [r.key, r.count, r.people]), [['support', 1, ['Asha']], ['verification', 1, ['Asha']]]);
-  assert.deepEqual([d.check.level, d.check.line], ['draft', 'Draft — not handed in or checked yet']);
+  assert.equal('check' in d, false);
 });
 
 // ── the weekly form ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -289,25 +289,22 @@ await check('starting messages, typed as a number: Nizan and Team N counted on t
   assert.deepEqual((await api('GET', `/week?week=${mon}`, asha.token)).body.effective, before);
 });
 
-await check('the build rules stop the hand-in until the reasons are there', async () => {
+await check('what is still empty is listed, and nothing waits for it', async () => {
   const v = (await api('GET', `/week?week=${mon}`, asha.token)).body;
-  assert.equal(v.status, 'draft');
+  assert.deepEqual([v.canEdit, v.saved, 'status' in v], [true, null, false]);
   assert.equal(v.records.completedNizan, 1);
   assert.equal(v.effective.completedTotal, 2);
   assert.equal(v.auto.leaveApplied, 1);
   assert.equal(v.missing.length, 4, v.missing.join(' | '));
-  const s = await api('POST', '/week/submit', asha.token, { week: mon });
-  assert.equal(s.status, 400);
-  assert.equal(s.body.missing.length, 4);
 });
 
-await check('counts are never typed: a number sent over one is ignored, one typed before is history; reasons added; handed in', async () => {
+await check('counts are never typed: a number sent over one is ignored, one typed before is history; the reasons are saved with who wrote them', async () => {
   // an older app still sends numbers typed over the counts — they are dropped, the counts stay the rows'
   const odd = await api('PUT', '/week', asha.token, { week: mon, overrides: { formsFilled: 5, newClients: 30 } });
   ok(odd, 'save with typed numbers');
   assert.deepEqual([odd.body.effective.formsFilled, odd.body.effective.newClients], [0, 2]);
   // a number typed before the change stays beside the count, not in it
-  await CrmWeekReport.updateOne({ weekFrom: mon }, { $set: { 'typed.overrides.newClients': 3 } });
+  await CrmWeekReport.updateOne({ weekFrom: mon }, { $set: { weekTo: addDays(mon, 6), 'typed.overrides.newClients': 3 } }, { upsert: true });
   const saved = await api('PUT', '/week', asha.token, { week: mon, notes: { formsPendingReason: 'Awaiting reply', remarks: 'Close the pending forms first.' } });
   ok(saved, 'save');
   assert.equal(saved.body.effective.clientsTotal, 2, 'Diya from the chat and Gopika added by hand');
@@ -316,57 +313,35 @@ await check('counts are never typed: a number sent over one is ignored, one type
   ok(await api('PUT', '/registers/reviews/notes', asha.token, { refId: String(review.insertedId), cells: { action: 'Called and apologised' } }), 'review action');
   for (const id of [bkA, bkB]) ok(await api('PUT', '/registers/photos/notes', asha.token, { refId: id, cells: { requestedOn: dB, pendingReason: 'Travelling' } }), 'photo reason');
   ok(await api('PUT', '/registers/changes/notes', asha.token, { refId: bkD, cells: { dateNotFixed: true, reason: 'Date change' } }), 'postponed');
-  const s = await api('POST', '/week/submit', asha.token, { week: mon });
-  ok(s, 'submit');
-  assert.equal(s.body.status, 'submitted');
-  assert.equal(s.body.preparedBy, 'Asha');
-  assert.equal(s.body.canEdit, false);
-  assert.equal((await api('PUT', '/week', asha.token, { week: mon, notes: { remarks: 'x' } })).status, 409);
-});
-
-await check('the CRM Head approves: the week is locked (its rows cannot change); reopened, they can', async () => {
-  assert.equal((await api('POST', '/week/approve', asha.token, { week: mon })).status, 403);
-  const a = await api('POST', '/week/approve', head.token, { week: mon });
-  ok(a, 'approve');
-  assert.equal(a.body.status, 'approved');
-  assert.equal(a.body.reviewedBy, 'Meera');
-  const form = (await api('GET', `/registers/verification?${week}`, asha.token)).body.rows[0];
-  assert.equal(form.locked, true);
-  assert.equal((await api('PUT', `/registers/verification/rows/${form.id}`, asha.token, { cells: { filled: true, filledOn: dB } })).status, 409);
-  assert.equal((await api('PUT', '/registers/trials/notes', asha.token, { refId: String(trial.insertedId), cells: { action: 'x' } })).status, 409);
-  ok(await api('POST', '/week/reopen', head.token, { week: mon, note: 'One more form came back' }), 'reopen');
-  ok(await api('PUT', `/registers/verification/rows/${form.id}`, asha.token, { cells: { filled: true, filledOn: dB } }), 'edit after reopen');
-});
-
-await check('the CRM Head cannot approve a week they handed in themselves — management does', async () => {
-  ok(await api('POST', '/week/submit', head.token, { week: mon }), 'head submits');
-  assert.equal((await api('POST', '/week/approve', head.token, { week: mon })).status, 403);
-  const a = await api('POST', '/week/approve', admin.token, { week: mon });
-  ok(a, 'admin approves');
-  assert.equal(a.body.reviewedBy, 'Boss');
-  const kept = (await api('GET', `/week?week=${mon}`, asha.token)).body;
-  assert.equal(kept.figures.verification.filled, 1, 'the snapshot of the hand-in');
-  assert.match(kept.check.line, /^Approved by Boss on \d{1,2} [A-Z][a-z]{2} \d{4}$/);
-});
-
-await check('an approved week shows what was approved; an ERP record that came later is listed beside it, not mixed in', async () => {
-  // a review for that week is submitted after the approval
-  await Review.collection.insertOne({ token: 'tok-2', booking: new mongoose.Types.ObjectId(bkA), brideName: 'Bride A', status: 'submitted', overall: 5, submittedAt: at(dA), createdAt: new Date(), updatedAt: new Date() });
-  const d = (await api('GET', `/dashboard?${week}`, head.token)).body;
-  assert.equal(d.figures.reviews.count, 1, 'the approved figure');
-  assert.equal(d.figures.handedIn, 'approved');
-  assert.equal(d.check.level, 'approved');
-  assert.deepEqual(d.changes.map((c) => c.items.map((i) => [i.key, i.was, i.now])), [[['reviewsReceived', 1, 2]]]);
   const v = (await api('GET', `/week?week=${mon}`, asha.token)).body;
-  assert.deepEqual(v.changed.map((i) => [i.key, i.was, i.now]), [['reviewsReceived', 1, 2]]);
-  // the month is the registers as they are, and says which approved week changed
-  const month = dA.slice(0, 7);
-  const m = (await api('GET', `/dashboard?period=month&month=${month}`, head.token)).body;
-  assert.match(m.check.line, /weeks? approved/);
-  if (addDays(mon, 6).slice(0, 7) === month && mon.slice(0, 7) === month) {
-    assert.deepEqual(m.changes.map((c) => c.monday), [mon], 'a whole week of the month');
-    assert.equal(m.figures.reviews.count, 2, 'the month counts every row');
-  }
+  assert.deepEqual([v.missing, v.saved.name], [[], 'Asha']);
+});
+
+await check('no submit, approve or reopen any more — and a week approved before is open and shows the latest', async () => {
+  for (const what of ['submit', 'approve', 'reopen']) assert.equal((await api('POST', `/week/${what}`, admin.token, { week: mon })).status, 404, what);
+  // as the version before left it: approved and locked, with its numbers kept
+  const kept = { figures: { reviews: { count: 1 } }, records: { reviewsReceived: 1 }, lists: { pendingForms: [] } };
+  await CrmWeekReport.updateOne({ weekFrom: mon }, { $set: { status: 'approved', snapshot: kept, preparedBy: { userId: asha.user._id, name: 'Asha' }, reviewedBy: { userId: head.user._id, name: 'Meera' }, approvedAt: new Date() } });
+  // its rows change, and count at once
+  const form = (await api('GET', `/registers/verification?${week}`, asha.token)).body.rows[0];
+  assert.deepEqual([form.locked ?? false, form.open ?? []], [false, []]);
+  ok(await api('PUT', `/registers/verification/rows/${form.id}`, asha.token, { cells: { filled: true, filledOn: dB } }), 'the form came back');
+  const late = await api('POST', '/registers/support', asha.token, { cells: { date: dA, client: 'Late Caller', type: 'Follow-up' }, reason: 'Called on Sunday' });
+  ok(late, 'a row is added');
+  ok(await api('DELETE', `/registers/support/rows/${late.body.row.id}`, asha.token), 'and removed');
+  ok(await api('PUT', '/registers/support/notes', asha.token, { refId: `${dA}|p:9895100077`, cells: { type: 'Support / issue' } }), 'the type');
+  ok(await api('PUT', '/registers/support/notes', asha.token, { refId: `${dA}|p:9895100077`, cells: { type: 'New enquiry' } }), 'back');
+  ok(await api('PUT', '/week', head.token, { week: mon, notes: { staffWhy: 'Season dates overlap' } }), 'a box of its form');
+  // a review submitted later is in the week, the form and the month
+  await Review.collection.insertOne({ token: 'tok-2', booking: new mongoose.Types.ObjectId(bkA), brideName: 'Bride A', status: 'submitted', overall: 5, submittedAt: at(dA), createdAt: new Date(), updatedAt: new Date() });
+  const v = (await api('GET', `/week?week=${mon}`, asha.token)).body;
+  assert.deepEqual([v.effective.formsFilled, v.effective.reviewsReceived, v.canEdit, v.saved.name], [1, 2, true, 'Meera']);
+  const d = (await api('GET', `/dashboard?${week}`, head.token)).body;
+  assert.deepEqual([d.figures.reviews.count, d.figures.verification.filled, 'check' in d, 'changes' in d], [2, 1, false, false]);
+  if (mon.slice(0, 7) === dA.slice(0, 7)) assert.equal((await api('GET', `/dashboard?period=month&month=${dA.slice(0, 7)}`, head.token)).body.figures.reviews.count, 2);
+  // what was approved then is not deleted
+  const doc = await CrmWeekReport.findOne({ weekFrom: mon }).lean();
+  assert.deepEqual([doc.status, doc.reviewedBy.name, doc.snapshot.records.reviewsReceived], ['approved', 'Meera', 1]);
 });
 
 // ── month remark and export ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -419,11 +394,10 @@ await check('the weekly form downloads as entered: "CRM_Weekly_Report_Week<N>_<y
   const rows = XLSX.utils.sheet_to_json(wb.Sheets['Weekly form'], { header: 1 });
   const nc = rows.find((r) => r[1] === 'New clients');
   assert.deepEqual(nc.slice(2, 6), [2, 1, 1, 3], 'the count, from the ERP, added by hand, and the number typed before (not counted)');
-  assert.ok(rows.some((r) => r[0] === 'Checked' && /^Approved by Boss/.test(r[1])), 'whether it was checked');
+  assert.ok(rows.some((r) => r[0] === 'Last saved by' && r[1] === 'Meera'), 'who saved it last');
   assert.ok(rows.some((r) => r[0] === 'Where the numbers come from' && /Added by hand this period: 2 rows/.test(r[1])), JSON.stringify(rows.filter((r) => r[0] === 'Where the numbers come from')));
-  assert.ok(rows.some((r) => r[0] === 'Where the numbers come from' && /changed after it was approved: Reviews received 1 → 2/.test(r[1])));
   assert.ok(rows.some((r) => r[1] === 'Remarks' && r[2] === 'Close the pending forms first.'), 'the notes typed in');
-  assert.ok(rows.some((r) => r[1] === 'Status' || r[0] === 'Status'));
+  assert.ok(!rows.some((r) => /approved|handed in/i.test(r.join(' '))), 'nothing about approval');
   assert.ok(wb.SheetNames.includes('Cancelled and postponed'));
   assert.equal((await download(`/week/export?week=${mon}&format=doc`, head.token)).status, 400);
   assert.equal((await download(`/week/export?week=${mon}&format=pdf`, artist.token)).status, 403);

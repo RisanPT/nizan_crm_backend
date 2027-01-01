@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { crmWeekPdf, crmWeekXlsx, weekFormSections } from '../services/crmWeekExport.js';
-import { OVERRIDE_FIELDS, effectiveCounts, reportFigures, weekPeriod } from '../utils/crmReportFigures.js';
+import { OVERRIDE_FIELDS, effectiveCounts, monthPeriod, reportFigures, weekPeriod } from '../utils/crmReportFigures.js';
 import { REGISTERS } from '../utils/crmRegisters.js';
 
 const records = Object.fromEntries(Object.keys(OVERRIDE_FIELDS).map((k, i) => [k, (i % 4) + 1]));
@@ -10,9 +10,7 @@ const view = (extra = {}) => {
   const overrides = { newClients: 9 };
   return {
     week: { from: '2026-12-07', to: '2026-12-13', label: 'Week 50 · 07 Dec – 13 Dec 2026', fileTag: 'Week50_2026' },
-    status: 'submitted',
-    preparedBy: 'Asha',
-    reviewedBy: '',
+    saved: { name: 'Asha', at: new Date('2026-12-14T05:00:00Z') },
     records,
     effective: effectiveCounts(records),
     sources: Object.fromEntries(Object.keys(records).map((k) => [k, k === 'newClients' ? { erp: 0, hand: 1 } : { erp: records[k], hand: 0 }])),
@@ -93,11 +91,65 @@ test('with the week\'s dashboard, the PDF opens with its three landscape pages, 
   const period = weekPeriod('2026-12-07');
   const rows = Object.fromEntries(Object.keys(REGISTERS).map((k) => [k, []]));
   const figures = reportFigures({ rows, period, today: '2026-12-14' });
-  const meta = { preparedBy: 'Asha', approvedBy: '', exportedOn: '2026-12-14', exportedBy: 'Meera' };
+  const meta = { exportedOn: '2026-12-14', exportedBy: 'Meera' };
   const alone = await pdfPages(crmWeekPdf(view(), meta));
   const both = await pdfPages(crmWeekPdf(view(), meta, { figures, period, meta }));
   assert.ok(alone.length >= 1 && alone.every(([w, h]) => w < h), 'the form alone: portrait pages');
   assert.equal(both.length, alone.length + 3);
   assert.ok(both.slice(0, 3).every(([w, h]) => w > h), 'the dashboard first, landscape');
   assert.deepEqual(both.slice(3), alone, 'then the same form pages');
+});
+
+// ── the monthly form (2027-01-01) ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const monthView = () => {
+  const { week, ...v } = view();
+  return {
+    ...v,
+    kind: 'month',
+    period: monthPeriod('2026-12'),
+    typed: { overrides: {}, notes: { formsPendingReason: 'Two are abroad', remarks: '' }, mainPendingReason: '', staffAllocatedUpTo: '' },
+    weekNotes: {
+      formsPendingReason: [{ week: '2026-12-07', label: 'Week 50 (7 Dec – 13 Dec)', text: 'Awaiting reply' }],
+      // the longest a week can write, five times: each keeps its own box, so none runs off the page
+      remarks: [1, 2, 3, 4, 5].map((n) => ({ week: `w${n}`, label: `Week ${n}`, text: 'A busy week for the whole team. '.repeat(125).slice(0, 4000) })),
+    },
+    weeks: [
+      { name: 'Week 49 (30 Nov – 6 Dec)', from: '2026-12-01', to: '2026-12-06', full: false },
+      { name: 'Week 50 (7 Dec – 13 Dec)', from: '2026-12-07', to: '2026-12-13', full: true },
+    ],
+  };
+};
+
+test('the month\'s form: the same thirteen sections in the month\'s words; each week\'s reason stands above the month\'s', () => {
+  const s = weekFormSections(monthView());
+  assert.equal(s.length, 13);
+  assert.equal(s[0].title, 'Clients handled this month');
+  assert.deepEqual(s[1].fields.map((f) => f.label), ['Trials booked this month', 'Trials completed', 'Trials postponed', 'Trials cancelled', 'Trial complaints'], 'the month is not counted twice');
+  assert.equal(s[9].fields[0].label, 'Total applied this month (Auto)');
+  assert.deepEqual(s[2].notes, [
+    { label: 'Reason for pending forms · Week 50 (7 Dec – 13 Dec)', text: 'Awaiting reply' },
+    { label: 'Reason for pending forms · the month', text: 'Two are abroad' },
+  ]);
+  assert.equal(s[12].notes.length, 6);
+});
+
+test('the month\'s files: the dashboard\'s three pages, then the form; Excel has a "Monthly form" sheet with the weeks', async () => {
+  const period = monthPeriod('2026-12');
+  const rows = Object.fromEntries(Object.keys(REGISTERS).map((k) => [k, []]));
+  const figures = reportFigures({ rows, period, today: '2027-01-04' });
+  const meta = { exportedOn: '2027-01-04', exportedBy: 'Meera' };
+  const pages = await pdfPages(crmWeekPdf(monthView(), meta, { figures, period, meta }));
+  assert.ok(pages.slice(0, 3).every(([w, h]) => w > h) && pages.slice(3).every(([w, h]) => w < h), JSON.stringify(pages));
+  // five notes of 4,000 letters need about a third of a page each: a handful of pages, none added by a text that ran over
+  assert.ok(pages.length <= 8, `${pages.length} pages`);
+  const { default: XLSX } = await import('xlsx');
+  const wb = XLSX.read(await crmWeekXlsx(monthView(), meta));
+  assert.equal(wb.SheetNames[0], 'Monthly form');
+  const sheet = XLSX.utils.sheet_to_json(wb.Sheets['Monthly form'], { header: 1 });
+  assert.deepEqual(sheet[1], ['Month', 'December 2026', '2026-12-01 to 2026-12-31']);
+  assert.ok(sheet.some((r) => r[0] === 'Weeks of the month' && r[1] === 'Week 49 (30 Nov – 6 Dec)' && /only 01 Dec – 06 Dec in this month/.test(r[2])));
+  assert.ok(sheet.some((r) => r[1] === 'Week 50 (7 Dec – 13 Dec)' && !r[2]));
+  assert.deepEqual(sheet.find((r) => r[0] === 'Last saved by'), ['Last saved by', 'Asha']);
+  assert.ok(!JSON.stringify(wb.Sheets).match(/approv|handed in|draft/i), 'nothing about handing in or approval');
 });

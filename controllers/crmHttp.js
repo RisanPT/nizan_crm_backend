@@ -5,15 +5,16 @@ import { crmViewerOf } from '../utils/crmAccess.js';
 // that lets only the CRM team, management and leadership in (`crmGuard`, sets req.crmViewer), and "may this login change things".
 
 export class CrmError extends Error {
-  constructor(status, message) {
+  constructor(status, message, extra = null) {
     super(message);
     this.status = status;
+    this.extra = extra;
   }
 }
 
-/// Stops the handler with [status] and [message].
-export const fail = (status, message) => {
-  throw new CrmError(status, message);
+/// Stops the handler with [status] and [message]; [extra]: more fields for the answer.
+export const fail = (status, message, extra = null) => {
+  throw new CrmError(status, message, extra);
 };
 
 /// Wraps a handler: a CrmError becomes its status and message, a bad id / invalid record a 400, anything else a 500.
@@ -21,7 +22,7 @@ export const route = (fn) => async (req, res) => {
   try {
     await fn(req, res);
   } catch (e) {
-    if (e instanceof CrmError) return res.status(e.status).json({ message: e.message });
+    if (e instanceof CrmError) return res.status(e.status).json({ ...(e.extra ?? {}), message: e.message });
     if (e?.name === 'ValidationError' || e?.name === 'CastError') return res.status(400).json({ message: e.message });
     console.error('crm:', e);
     res.status(500).json({ message: e.message || 'Something went wrong.' });

@@ -568,6 +568,7 @@ const bookingSchema = mongoose.Schema(
             at: { type: Date, default: Date.now },
             by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
             byName: { type: String, default: '' },
+            workDate: { type: String }, // the work's first day before the change (a postponed work's original date; since 2027-01-01)
           },
           { _id: false }
         ),

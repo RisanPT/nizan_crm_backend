@@ -57,6 +57,7 @@ import {
   NOTIFICATION_TYPES,
 } from '../utils/notify.js';
 import { creationAudit, recordStatusChange } from '../utils/crmBookingAudit.js';
+import { workDaysOf } from '../utils/crmRegisters.js';
 import { recordBookingChange, releaseAllocationsOf } from '../services/bookingIntel.js';
 import { bumpCapacity } from '../services/capacity.js';
 
@@ -2105,7 +2106,7 @@ export const updateBooking = async (req, res) => {
     booking.pocPhone = pocPhone ?? booking.pocPhone;
 
     // every status change, and the first decision on a request, for the CRM figures (utils/crmBookingAudit.js)
-    recordStatusChange(booking, { from: previousStatus, to: booking.status, user: req.user });
+    recordStatusChange(booking, { from: previousStatus, to: booking.status, user: req.user, workDate: workDaysOf(intelBefore)[0] ?? '' });
 
     // One driver per artist per day (utils/driverDay.js): decided BEFORE saving, so when the
     // artist's other works that day have another driver the person is asked first (409) and

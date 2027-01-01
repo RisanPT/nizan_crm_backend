@@ -1,11 +1,12 @@
 import PDFDocument from 'pdfkit';
 import { REGISTERS } from '../utils/crmRegisters.js';
 import { OVERRIDE_FIELDS } from '../utils/crmReportFigures.js';
+import { drawLine, drawLines, linesHeight, textLines } from './pdfText.js';
 
 // THE CRM WEEKLY & MONTHLY REPORT as files (the PDF's "Export"):
 //   PDF   the dashboard summary with its charts and remarks, A4 (landscape, like the report's own pages)
 //   Excel one summary sheet, plus one sheet per register
-// Both show the period, prepared by, approved by and the export date. Colours and the chart rules are the report's own guide: bars for
+// Both show the period, who exported it and when. Colours and the chart rules are the report's own guide: bars for
 // counts and comparisons, rings for completion, stars for rating — and always the number beside the graphic.
 
 // The app's own Team N brand (Nizan_crm lib/core/theme/app_theme.dart): burgundy, gold, the warm ground and hairlines.
@@ -44,10 +45,10 @@ const n = (v) => (v == null ? '—' : String(v));
 
 const card = (doc, x, y, w, h, title) => {
   doc.save().roundedRect(x, y, w, h, 8).lineWidth(0.8).fillAndStroke('#FFFFFF', BORDER).restore();
-  if (title) doc.font('Helvetica-Bold').fontSize(11).fillColor(INK).text(title, x + 14, y + 12, { width: w - 28, lineBreak: false });
+  if (title) drawLine(doc, title, x + 14, y + 12, w - 28, { bold: true, size: 11, color: INK });
 };
 const label = (doc, text, x, y, w, opts = {}) =>
-  doc.font(opts.bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(opts.size ?? 8).fillColor(opts.color ?? INK).text(text, x, y, { width: w, lineBreak: false, ellipsis: true, align: opts.align ?? 'left' });
+  drawLine(doc, text, x, y, w, { bold: opts.bold === true, size: opts.size ?? 8, color: opts.color ?? INK, align: opts.align ?? 'left' });
 const bar = (doc, x, y, w, h, frac, color, track = PANEL) => {
   doc.save().roundedRect(x, y, w, h, h / 2).fill(track).restore();
   const f = Math.max(0, Math.min(1, frac || 0));
@@ -83,16 +84,8 @@ const star = (doc, cx, cy, r, fill) => {
 const header = (doc, title, sub) => {
   doc.rect(0, 0, W, H).fill(BG);
   doc.rect(0, 0, W, 58).fill(NIZAN);
-  doc.font('Helvetica-Bold').fontSize(17).fillColor('#FFFFFF').text(title, M, 14, { lineBreak: false });
-  doc.font('Helvetica').fontSize(8.5).fillColor(BRAND.goldText).text(sub, M, 37, { width: W - 2 * M, lineBreak: false, ellipsis: true });
-};
-
-// Whether the numbers were checked (meta.check: { level, line }) — at the right of the first page's band.
-const CHECK_COLOR = { approved: '#BFE8C8', waiting: BRAND.goldText, draft: '#F6C4C4' };
-const checkLine = (doc, check) => {
-  if (!check?.line) return;
-  const word = check.level === 'approved' ? 'APPROVED' : check.level === 'waiting' ? 'WAITING FOR APPROVAL' : 'NOT APPROVED';
-  doc.font('Helvetica-Bold').fontSize(8.5).fillColor(CHECK_COLOR[check.level] ?? '#FFFFFF').text(`${word} · ${check.line}`, W / 2, 18, { width: W / 2 - M, align: 'right', lineBreak: false, ellipsis: true });
+  drawLine(doc, title, M, 14, W - 2 * M, { bold: true, size: 17, color: '#FFFFFF' });
+  drawLine(doc, sub, M, 37, W - 2 * M, { size: 8.5, color: BRAND.goldText });
 };
 
 // "ERP 6 · by hand 3" at the top right of a card, when some of its count came from rows added by hand
@@ -103,8 +96,8 @@ const srcTag = (doc, f, key, x, y, w) => {
   label(doc, `ERP ${s.erp} · added by hand ${s.hand}`, x + w - 194, y + 14, 180, { size: 7, color: PRIMARY, align: 'right', bold: true });
 };
 
-/// Where the numbers come from: the rows added by hand (and by whom), and the weeks whose counts changed after they were handed in.
-export const sourceLines = (f, meta = {}) => {
+/// Where the numbers come from: the rows added by hand, and by whom.
+export const sourceLines = (f) => {
   const out = [];
   const bh = f.byHand;
   if (bh?.total) {
@@ -113,16 +106,12 @@ export const sourceLines = (f, meta = {}) => {
   } else if (bh) {
     out.push('Every number is from the ERP — no rows were added by hand this period.');
   }
-  for (const c of meta.changes ?? []) {
-    const items = c.items.map((i) => `${i.label} ${i.was} → ${i.now}`).join(', ');
-    out.push(`${c.week} changed after it was ${c.status === 'approved' ? 'approved' : 'handed in'}: ${items}.`);
-  }
   return out;
 };
 
 const periodLine = (period, meta) => {
   const what = period.kind === 'week' ? `Weekly report: ${period.label}` : period.kind === 'month' ? `Monthly report: ${period.label} (${day(period.from)} – ${day(period.to)})` : `Report: ${period.label}`;
-  return `${what}  ·  Prepared by ${meta.preparedBy || '—'}  ·  Approved by ${meta.approvedBy || '—'}  ·  Exported ${day(meta.exportedOn, true)}`;
+  return `${what}  ·  Exported ${day(meta.exportedOn, true)}${meta.exportedBy ? ` by ${meta.exportedBy}` : ''}`;
 };
 
 /// The report as a PDF (a PDFKit document — pipe it, then end it).
@@ -132,12 +121,13 @@ export const crmReportPdf = ({ figures, period, meta }) => {
   const range = doc.bufferedPageRange();
   for (let i = range.start; i < range.start + range.count; i++) {
     doc.switchToPage(i);
-    doc.font('Helvetica').fontSize(7).fillColor(MUTED).text(`CRM Weekly and Monthly Report · Team N Makeovers · Page ${i + 1} of ${range.count}`, 0, H - 16, { width: W, align: 'center', lineBreak: false });
+    drawLine(doc, `CRM Weekly and Monthly Report · Team N Makeovers · Page ${i + 1} of ${range.count}`, 0, H - 16, W, { size: 7, color: MUTED, align: 'center' });
   }
   return doc;
 };
 
-/// The report's three landscape pages (the dashboard), drawn into [doc] from its current page on — the page must be A4 landscape.
+/// The report's three landscape pages (the dashboard; a fourth when the remarks are long), drawn into [doc] from its current page on — the
+/// page must be A4 landscape.
 /// No page footers: the file that holds them writes its own (the weekly form's PDF puts these pages before the form).
 export const drawCrmReport = (doc, { figures: f, period, meta }) => {
   const colW = (W - 2 * M - GAP) / 2;
@@ -145,7 +135,6 @@ export const drawCrmReport = (doc, { figures: f, period, meta }) => {
 
   // ── page 1: the KPIs, 1 clients, 2 Nizan vs Team, 3 trials, 4 verification
   header(doc, 'Team N Makeovers · CRM Weekly & Monthly Report', periodLine(period, meta));
-  checkLine(doc, meta.check);
   const byHand = (key) => (hand(f, key) ? ` · ${hand(f, key)} by hand` : '');
   const kpis = [
     ['Clients handled', n(f.kpis.clients), `${period.kind === 'month' ? `in ${period.label.split(' ')[0]}` : 'in the period'}${byHand('clientsTotal')}`],
@@ -292,6 +281,7 @@ export const drawCrmReport = (doc, { figures: f, period, meta }) => {
   const q1 = 70;
   const qh = 200;
   card(doc, M, q1, colW, qh, '9. Leave applied & HR decision');
+  if (f.leave.cancelled) label(doc, `${f.leave.cancelled} taken back by the person`, M + colW - 194, q1 + 14, 180, { size: 7, color: MUTED, align: 'right' });
   const lb = [['Applied', f.leave.applied], ['Sanctioned', f.leave.sanctioned], ['Rejected', f.leave.rejected], ['Pending', f.leave.pending]];
   const lw = (colW - 28 - 18) / 4;
   lb.forEach(([t, v], i) => {
@@ -340,17 +330,42 @@ export const drawCrmReport = (doc, { figures: f, period, meta }) => {
 
   const q3 = q2 + qh2 + GAP;
   card(doc, M, q3, W - 2 * M, H - q3 - 26, '14. Remarks');
-  // where the numbers come from, then the remarks
-  const src = sourceLines(f, meta);
-  let ry = q3 + 30;
-  for (const line of src) {
-    doc.font('Helvetica-Bold').fontSize(7.5).fillColor(PRIMARY).text(line, M + 14, ry, { width: W - 2 * M - 28, lineBreak: false, ellipsis: true });
-    ry += 12;
-  }
-  if (src.length) ry += 4;
+  // where the numbers come from, then the remarks; what does not fit goes on to a page of its own
+  const wide = W - 2 * M - 28;
+  const head = { bold: true, size: 7.5, color: PRIMARY };
+  const body = { size: 8, color: INK };
   const text = f.remarks.map((r) => (f.remarks.length > 1 ? `${r.label}: ${r.text}` : r.text)).join('\n') || 'No remarks.';
-  doc.font('Helvetica').fontSize(8).fillColor(INK).text(text, M + 14, ry, { width: W - 2 * M - 28, height: Math.max(12, H - ry - 40), ellipsis: true });
+  let parts = [
+    ...sourceLines(f).map((l) => ({ lines: textLines(doc, l, wide, head), o: head, gap: 3 })),
+    { lines: textLines(doc, text, wide, body), o: body, gap: 0 },
+  ];
+  /// Draws what fits from [y] to [end]. → what is left
+  const fill = (y, end) => {
+    const left = [];
+    for (const p of parts) {
+      let k = 0;
+      while (!left.length && k < p.lines.length && y + linesHeight(p.lines.slice(0, k + 1), p.o.size) <= end) k += 1;
+      if (k) y = drawLines(doc, p.lines.slice(0, k), M + 14, y, wide, p.o) + p.gap;
+      if (k < p.lines.length) left.push({ ...p, lines: p.lines.slice(k) });
+    }
+    return left;
+  };
+  const room = H - 26 - 10;
+  const all = parts.reduce((h, p) => h + linesHeight(p.lines, p.o.size) + p.gap, 0);
+  const fits = q3 + 30 + all <= room + 4;
+  parts = fill(q3 + 30, fits ? room + 4 : room - 12);
+  if (parts.length) label(doc, 'Continued on the next page.', M + 14, room - 8, wide, { size: 7, color: MUTED });
+  while (parts.length) {
+    doc.addPage({ size: 'A4', layout: 'landscape', margin: 0 });
+    header(doc, 'Remarks, continued', periodLine(period, meta));
+    card(doc, M, 70, W - 2 * M, H - 70 - 26, '14. Remarks');
+    parts = fill(100, H - 40);
+  }
 };
+
+/// A sheet of [rows]; a cell holds at most 32,767 letters in Excel, so a longer text is cut (and says so).
+export const sheetOf = (XLSX, rows) =>
+  XLSX.utils.aoa_to_sheet(rows.map((r) => r.map((c) => (typeof c === 'string' && c.length > 32000 ? `${c.slice(0, 32000)}… (cut: the whole text is in the app)` : c))));
 
 /// The report as an Excel workbook: a summary sheet, then one sheet per register (its rows in the period). → Buffer
 export const crmReportXlsx = async ({ figures: f, rows, period, meta, weekCounts = null }) => {
@@ -359,11 +374,8 @@ export const crmReportXlsx = async ({ figures: f, rows, period, meta, weekCounts
   const summary = [
     ['Team N Makeovers — CRM Weekly & Monthly Report'],
     ['Period', period.label, `${period.from} to ${period.to}`],
-    ['Prepared by', meta.preparedBy || '—'],
-    ['Approved by', meta.approvedBy || '—'],
-    ['Checked', meta.check?.line || '—'],
     ['Exported', meta.exportedOn, meta.exportedBy],
-    ...sourceLines(f, meta).map((l) => ['Where the numbers come from', l]),
+    ...sourceLines(f).map((l) => ['Where the numbers come from', l]),
     [],
     ['Item', 'What', 'Value'],
     ['1. Clients handled', 'Total (each client once)', f.clients.total],
@@ -386,18 +398,19 @@ export const crmReportXlsx = async ({ figures: f, rows, period, meta, weekCounts
     ['8. Shoots conducted', 'Count', f.shoots.count],
     ...f.shoots.list.map((s) => ['', s.date, [s.type, s.client].filter(Boolean).join(' · ')]),
     ['9. Leave', 'Applied / sanctioned / rejected / pending', `${f.leave.applied} / ${f.leave.sanctioned} / ${f.leave.rejected} / ${f.leave.pending}`],
+    ...(f.leave.cancelled ? [['', '  Taken back by the person', f.leave.cancelled]] : []),
     ['10 & 11. Cancelled / postponed', 'Cancelled / postponed', `${f.changes.cancelled} / ${f.changes.postponed}`],
     ...f.changes.reasons.map((r) => ['', `  ${r.label}`, r.count]),
     ['12. Staff allocated up to', f.staff.allocatedUpTo || '—', f.staff.daysAhead == null ? '' : `${f.staff.daysAhead} days ahead`],
     ['13. More staff required', 'Open requests', f.staff.moreNeeded],
     ...f.staff.requests.map((r) => ['', `  ${r.role} (${r.count})`, r.reason]),
-    ['14. Remarks', '', f.remarks.map((r) => `${r.label}: ${r.text}`).join('\n')],
+    ...(f.remarks.length ? f.remarks.map((r, i) => [i === 0 ? '14. Remarks' : '', r.label, r.text]) : [['14. Remarks', '', '']]),
   ];
   if (weekCounts) {
     summary.push([], ['Weekly form counts', '', '', 'From the ERP', 'Added by hand']);
     for (const [k, l] of Object.entries(OVERRIDE_FIELDS)) summary.push(['', l, weekCounts[k], f.sources?.[k]?.erp ?? '', f.sources?.[k]?.hand ?? '']);
   }
-  const ws = XLSX.utils.aoa_to_sheet(summary);
+  const ws = sheetOf(XLSX, summary);
   ws['!cols'] = [{ wch: 30 }, { wch: 48 }, { wch: 40 }];
   XLSX.utils.book_append_sheet(wb, ws, 'Summary');
   for (const [key, r] of Object.entries(REGISTERS)) {
@@ -422,7 +435,7 @@ export const crmReportXlsx = async ({ figures: f, rows, period, meta, weekCounts
         row.reason ?? '',
       ]),
     ];
-    const sheet = XLSX.utils.aoa_to_sheet(aoa);
+    const sheet = sheetOf(XLSX, aoa);
     sheet['!cols'] = [...r.columns.map(() => ({ wch: 18 })), { wch: 26 }, { wch: 30 }];
     XLSX.utils.book_append_sheet(wb, sheet, r.title.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31));
   }

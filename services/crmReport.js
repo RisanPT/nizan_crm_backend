@@ -2,152 +2,174 @@ import CrmMonthNote from '../models/CrmMonthNote.js';
 import CrmWeekReport from '../models/CrmWeekReport.js';
 import { inRange } from '../utils/crmRegisters.js';
 import {
+  NOTE_FIELDS,
   allocatedUpTo,
-  changedSince,
   effectiveCounts,
+  isFullWeek,
   legacyTyped,
-  missingForSubmit,
   monthPeriod,
   reportFigures,
-  reportStatus,
+  stillToFill,
   weekCounts,
+  weekName,
   weekPeriod,
   weeksIn,
 } from '../utils/crmReportFigures.js';
 import { addDays, istWeekStart } from '../utils/istDate.js';
 import { loadRegisters, upcomingWorks } from './crmRegisterData.js';
 
-// THE CRM WEEKLY & MONTHLY REPORT, loaded: the dashboard for a period (the registers added up), and one week's form with its workflow.
-// Every number is a count of register rows — the ERP's and the ones added by hand, never a typed total. A week that was handed in shows
-// what was handed in (once approved, what was approved); a count that changed after that (an ERP record that came later) is listed
-// beside it, not mixed in (the user, 2026-12-21).
+// THE CRM WEEKLY & MONTHLY REPORT, loaded: the dashboard for a period (the registers added up), and one week's or one month's form.
+// Every number is a count of register rows as they are now — the ERP's and the ones added by hand, never a typed total. What is added is
+// saved and counts at once: nothing is handed in, approved or locked (the user, 2027-01-01: "no need the submission logic"). What weeks
+// handed in or approved before that day kept (status, snapshot …) stays in their documents and is not read.
 
 const str = (v) => String(v ?? '').trim();
 
 /// The weeks' reports that touch [from, to], by their Monday.
 export const weekReportsIn = async (from, to) => {
-  const docs = await CrmWeekReport.find({ weekFrom: { $gte: istWeekStart(from), $lte: to } }).lean();
+  const docs = await CrmWeekReport.find({ weekFrom: { $gte: istWeekStart(from), $lte: to } }).select('-snapshot').lean();
   return new Map(docs.map((d) => [d.weekFrom, d]));
 };
 
-/// The approved weeks' Mondays — their rows are locked.
-export const lockedWeeks = async () => new Set((await CrmWeekReport.find({ status: 'approved' }).select('weekFrom').lean()).map((d) => d.weekFrom));
+/// A month's weeks, each cut to the month, with its Monday.
+const weeksOf = (period) => weeksIn(period.from, period.to).map((w) => ({ ...w, monday: istWeekStart(w.from) }));
 
-/// The remarks of [period]: each week's (Mon–Sun) remarks, and for a month the month's own.
-const remarksOf = async (period, reports) => {
+/// Who saved a form's boxes last, and when ([doc]: a week's or a month's). → { name, at } | null
+const lastSaved = (doc) => {
+  const h = [...(doc?.history ?? [])].reverse().find((x) => x.action === 'saved');
+  if (h) return { name: h.byName ?? '', at: h.at ?? null };
+  // (a month's remark saved before the form existed)
+  return doc?.updatedByName ? { name: doc.updatedByName, at: doc.updatedAt ?? null } : null;
+};
+
+/// The remarks of [period]: each week's (Mon–Sun) remarks, and for a month the month's own ([monthDoc]).
+const remarksOf = (period, reports, monthDoc) => {
   const out = [];
   for (const w of weeksIn(period.from, period.to)) {
     const r = reports.get(istWeekStart(w.from));
     const text = str(r?.typed?.notes?.remarks);
     if (text) out.push({ label: `${w.label} (${r.weekFrom})`, text, week: r.weekFrom });
   }
-  if (period.kind === 'month') {
-    const note = await CrmMonthNote.findOne({ month: period.month }).lean();
-    if (str(note?.remark)) out.push({ label: 'Month', text: str(note.remark), month: period.month });
-  }
+  if (period.kind === 'month' && str(monthDoc?.remark)) out.push({ label: 'Month', text: str(monthDoc.remark), month: period.month });
   return out;
 };
 
-/// The dashboard for [period] as of [today]: the figures, the weeks and their state ([check]: one plain line), and [changes]: the
-/// handed-in weeks whose counts are different now — [{ week, monday, status, items: [{ key, label, was, now }] }].
+/// The dashboard for [period] as of [today]: the figures, and for a month its own remark.
 export const dashboardFor = async ({ period, today }) => {
-  const [rows, works, reports] = await Promise.all([
+  const [rows, works, reports, monthDoc] = await Promise.all([
     loadRegisters({ from: period.from, to: period.to, today }),
     upcomingWorks(today),
     weekReportsIn(period.from, period.to),
+    period.kind === 'month' ? CrmMonthNote.findOne({ month: period.month }).lean() : null,
   ]);
-  const allocation = allocatedUpTo(works, today);
-  const remarks = await remarksOf(period, reports);
-  const live = reportFigures({ rows, period, today, allocation, remarks });
-  const weeks = weeksIn(period.from, period.to).map((w) => {
-    const r = reports.get(istWeekStart(w.from));
-    return {
-      ...w,
-      monday: istWeekStart(w.from),
-      status: r?.status ?? 'draft',
-      preparedBy: r?.preparedBy?.name ?? '',
-      reviewedBy: r?.reviewedBy?.name ?? '',
-      submittedAt: r?.submittedAt ?? null,
-      approvedAt: r?.approvedAt ?? null,
-    };
-  });
-  let figures = live;
-  const changes = [];
-  for (const w of weeks) {
-    const r = reports.get(w.monday);
-    // only a whole week of the period can be set against what was handed in (its rows are all loaded)
-    if (!r || r.status === 'draft' || !r.snapshot?.records || w.from !== w.monday || w.to !== addDays(w.monday, 6)) continue;
-    const now = period.kind === 'week' ? live : reportFigures({ rows, period: weekPeriod(w.monday), today, allocation });
-    const items = changedSince(r.snapshot.records, weekCounts(now));
-    if (items.length) changes.push({ week: w.label, monday: w.monday, status: r.status, items });
-    if (period.kind === 'week' && r.snapshot.figures) figures = { ...r.snapshot.figures, remarks, handedIn: r.status };
-  }
-  const monthNote = period.kind === 'month' ? await CrmMonthNote.findOne({ month: period.month }).lean() : null;
-  return { figures, weeks, check: reportStatus(period, weeks, today), changes, monthRemark: str(monthNote?.remark), rows };
+  const figures = reportFigures({ rows, period, today, allocation: allocatedUpTo(works, today), remarks: remarksOf(period, reports, monthDoc) });
+  return { figures, monthRemark: str(monthDoc?.remark), rows };
 };
 
-/// One week's form: the registers' counts (or, once handed in, the counts as they were then), what was typed, the Auto figures, the
-/// week's lists, the workflow state and what still stops it being handed in.
-export const weekViewFor = async ({ day, today }) => {
-  const week = weekPeriod(day);
-  const month = monthPeriod(week.to.slice(0, 7));
-  const from = month.from < week.from ? month.from : week.from;
-  const [rows, works, doc] = await Promise.all([loadRegisters({ from, to: week.to, today }), upcomingWorks(today), CrmWeekReport.findOne({ weekFrom: week.from }).lean()]);
-  const allocation = allocatedUpTo(works, today);
-  const live = reportFigures({ rows, period: week, today, allocation });
-  const kept = doc && doc.status !== 'draft' && doc.snapshot ? doc.snapshot : null;
-  const figures = kept?.figures ?? live;
-  const records = kept?.records ?? weekCounts(live);
-  const typed = { overrides: {}, notes: {}, mainPendingReason: '', staffAllocatedUpTo: '', ...(doc?.typed ?? {}) };
-  const effective = effectiveCounts(records);
-  const monthTrials = inRange(rows.trials ?? [], month.from, week.to, (r) => String(r.cells.bookedOn ?? '').slice(0, 10)).length;
-  const R = (k) => inRange(rows[k] ?? [], week.from, week.to);
-  const lists = {
-    negativeReviews: R('reviews').filter((r) => r.cells.negative === true),
-    pendingForms: R('verification').filter((r) => r.cells.filled !== true),
-    pendingPhotos: R('photos').filter((r) => r.cells.received !== true),
-    outsource: R('outsource'),
-    shoots: R('shoots').filter((r) => r.cells.status !== 'Cancelled'),
-    leave: R('leave'),
-    changes: R('changes'),
-    staff: (rows.staff ?? []).filter((r) => (str(r.cells.decision) || 'Pending') === 'Pending'),
-  };
+/// What a week's and a month's form have in common: the counts, each count's { erp, hand }, the Auto figures and the period's lists.
+/// [typed]: what was typed into the form.
+const formOf = ({ period, typed, rows, allocation, today }) => {
+  const figures = reportFigures({ rows, period, today, allocation });
+  const records = weekCounts(figures);
+  // (a row the ERP also has is listed once)
+  const R = (k) => inRange(rows[k] ?? [], period.from, period.to).filter((r) => !r.dupOf);
   return {
-    week,
-    status: doc?.status ?? 'draft',
-    preparedBy: doc?.preparedBy?.name ?? '',
-    preparedById: doc?.preparedBy?.userId ? String(doc.preparedBy.userId) : '',
-    reviewedBy: doc?.reviewedBy?.name ?? '',
-    submittedAt: doc?.submittedAt ?? null,
-    approvedAt: doc?.approvedAt ?? null,
-    history: doc?.history ?? [],
-    // one plain line: approved by whom and when, handed in, or a draft
-    check: reportStatus(
-      week,
-      [{ monday: week.from, status: doc?.status ?? 'draft', preparedBy: doc?.preparedBy?.name ?? '', reviewedBy: doc?.reviewedBy?.name ?? '', submittedAt: doc?.submittedAt, approvedAt: doc?.approvedAt }],
-      today,
-    ),
     figures,
     records,
     typed,
-    effective,
-    // each count's { erp, hand } (a week handed in before the split was kept has none)
+    effective: effectiveCounts(records),
     sources: figures.sources ?? null,
-    // numbers typed over the counts before 2026-12-21: history only
-    legacy: legacyTyped(typed.overrides, records),
-    // a week handed in: the counts that are different now
-    changed: kept ? changedSince(records, weekCounts(live)) : [],
     auto: {
-      trialsBookedMonth: monthTrials,
-      monthLabel: month.label,
       latestFormSentOn: figures.verification.latestSentOn,
       averageRating: figures.reviews.average,
       leaveApplied: figures.leave.applied,
       staffAllocatedUpTo: allocation.upTo,
       mainPendingReason: figures.photos.reasons.find((r) => r.label !== 'No reason yet')?.label ?? '',
     },
-    lists,
-    missing: missingForSubmit({ rows, period: week, typed, effective }),
+    lists: {
+      negativeReviews: R('reviews').filter((r) => r.cells.negative === true),
+      pendingForms: R('verification').filter((r) => r.cells.filled !== true),
+      pendingPhotos: R('photos').filter((r) => r.cells.received !== true),
+      outsource: R('outsource'),
+      shoots: R('shoots').filter((r) => r.cells.status !== 'Cancelled'),
+      leave: R('leave'),
+      changes: R('changes'),
+      staff: (rows.staff ?? []).filter((r) => (str(r.cells.decision) || 'Pending') === 'Pending'),
+    },
+  };
+};
+
+/// One week's form: the registers' counts, what was typed, the Auto figures, the week's lists, who saved it last ([saved]) and what is
+/// still to be filled in ([missing]).
+export const weekViewFor = async ({ day, today }) => {
+  const week = weekPeriod(day);
+  const month = monthPeriod(week.to.slice(0, 7));
+  const from = month.from < week.from ? month.from : week.from;
+  const [rows, works, doc] = await Promise.all([
+    loadRegisters({ from, to: week.to, today }),
+    upcomingWorks(today),
+    CrmWeekReport.findOne({ weekFrom: week.from }).select('-snapshot').lean(),
+  ]);
+  const typed = { overrides: {}, notes: {}, mainPendingReason: '', staffAllocatedUpTo: '', ...(doc?.typed ?? {}) };
+  const { auto, ...form } = formOf({ period: week, typed, rows, allocation: allocatedUpTo(works, today), today });
+  return {
+    kind: 'week',
+    period: week,
+    week,
+    saved: lastSaved(doc),
+    ...form,
+    // numbers typed over the counts before 2026-12-21: history only
+    legacy: legacyTyped(typed.overrides, form.records),
+    auto: {
+      trialsBookedMonth: inRange(rows.trials ?? [], month.from, week.to, (r) => String(r.cells.bookedOn ?? '').slice(0, 10)).length,
+      monthLabel: month.label,
+      ...auto,
+    },
+    missing: stillToFill({ rows, period: week, typed, effective: form.effective }),
+    rows,
+  };
+};
+
+/// One month's form, like a week's: the counts are the same register rows over the month's days, so nothing is typed twice. Beside each
+/// reason box stand the reasons the weeks' forms gave ([weekNotes]: { <note>: [{ week, label, text }] }); [weeks]: the month's weeks, each
+/// with how much is still to be filled in on its days of this month ([toFill]: a reason may stand in the week's form or in the month's).
+/// The form's remark is the month's remark of the report.
+export const monthViewFor = async ({ month: ym, today }) => {
+  const month = monthPeriod(ym);
+  const [rows, works, doc, reports] = await Promise.all([
+    loadRegisters({ from: month.from, to: month.to, today }),
+    upcomingWorks(today),
+    CrmMonthNote.findOne({ month: ym }).lean(),
+    weekReportsIn(month.from, month.to),
+  ]);
+  const typed = {
+    overrides: {},
+    mainPendingReason: '',
+    staffAllocatedUpTo: '',
+    ...(doc?.typed ?? {}),
+    notes: { ...(doc?.typed?.notes ?? {}), remarks: str(doc?.remark) },
+  };
+  const form = formOf({ period: month, typed, rows, allocation: allocatedUpTo(works, today), today });
+  const weeks = weeksOf(month);
+  const noteOf = (w, k) => str(reports.get(w.monday)?.typed?.notes?.[k]);
+  const weekNotes = {};
+  for (const k of Object.keys(NOTE_FIELDS)) {
+    const list = weeks.filter((w) => noteOf(w, k)).map((w) => ({ week: w.monday, label: weekName(w), text: noteOf(w, k) }));
+    if (list.length) weekNotes[k] = list;
+  }
+  const toFill = (w) => {
+    const notes = Object.fromEntries(Object.keys(NOTE_FIELDS).map((k) => [k, noteOf(w, k) || str(typed.notes[k])]));
+    return stillToFill({ rows, period: w, typed: { notes } }).length;
+  };
+  return {
+    kind: 'month',
+    period: month,
+    saved: lastSaved(doc),
+    ...form,
+    legacy: [],
+    weeks: weeks.map((w) => ({ ...w, sunday: addDays(w.monday, 6), name: weekName(w), full: isFullWeek(w), over: addDays(w.monday, 6) < today, toFill: toFill(w) })),
+    weekNotes,
+    missing: [],
     rows,
   };
 };

@@ -10,6 +10,12 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const HAS_ZONE_RE = /(Z|[+-]\d{2}:?\d{2})$/i;
 
 export const isDay = (s) => DAY_RE.test(String(s ?? ''));
+/// 'YYYY-MM-DD' and a day of the calendar (not 31 February, not month 13).
+export const isRealDay = (s) => {
+  if (!isDay(s)) return false;
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === String(s);
+};
 
 /// First instant of an IST calendar day.
 export const istStart = (day) => new Date(`${day}T00:00:00+05:30`);

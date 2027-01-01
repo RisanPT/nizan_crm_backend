@@ -6,9 +6,13 @@
 // THE WEEKLY FORM. Each count is the registers' count — the ERP's rows and the rows the CRM added by hand ("Add missing row"), never a
 // number typed over it (2026-12-21: a typed total had nothing behind it, and the dashboard never showed it). Numbers typed before that
 // (overrides) are kept as history only (legacyTyped). The "Auto" figures are worked out from the counts (a total is its parts; pending =
-// sent − filled). Reasons and remarks are typed. Before it is handed in, the week's rows must keep the build rules (missingForSubmit).
+// sent − filled). Reasons and remarks are typed. What is still empty is listed as a reminder (stillToFill).
+//
+// THE MONTHLY FORM (2027-01-01) is the same form over the month's days: nothing is typed twice.
+//
+// No form is handed in, approved or locked (the user, 2027-01-01): what is added is saved and counts at once.
 
-import { addDays, isDay, istDayKey, istWeekStart } from './istDate.js';
+import { addDays, isRealDay, istDayKey, istWeekStart } from './istDate.js';
 import { REGISTERS, inRange, typedClientKey } from './crmRegisters.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -52,7 +56,7 @@ export const resolvePeriod = (q = {}, today) => {
   const kind = str(q.period || 'month').toLowerCase();
   if (kind === 'week') {
     const d = str(q.week) || today;
-    return isDay(d) ? weekPeriod(d) : { error: 'week must be a day (YYYY-MM-DD).' };
+    return isRealDay(d) ? weekPeriod(d) : { error: 'week must be a day (YYYY-MM-DD).' };
   }
   if (kind === 'month') {
     const ym = str(q.month) || today.slice(0, 7);
@@ -61,7 +65,7 @@ export const resolvePeriod = (q = {}, today) => {
   if (kind === 'custom') {
     const from = str(q.from);
     const to = str(q.to);
-    if (!isDay(from) || !isDay(to)) return { error: 'Choose a from and a to date.' };
+    if (!isRealDay(from) || !isRealDay(to)) return { error: 'Choose a from and a to date.' };
     if (to < from) return { error: 'The to date is before the from date.' };
     if (daysBetween(from, to) > MAX_CUSTOM_DAYS) return { error: 'Choose at most a year.' };
     return { kind: 'custom', from, to, label: `${short(from)} ${from.slice(0, 4)} – ${short(to)} ${to.slice(0, 4)}`, fileTag: `${from}_to_${to}` };
@@ -103,6 +107,23 @@ const clientsOf = (rows) => {
     if (!m.has(k) || (TYPE_RANK[t] ?? 0) > (TYPE_RANK[m.get(k)] ?? 0)) m.set(k, t);
   }
   return m;
+};
+
+/// The works given out, from the outsource rows: one row per artist, but two outside artists on one bride are one work. A work is whole when
+/// any of its rows says so. → [{ whole, partial }]
+const outsourceWorks = (rows) => {
+  const clientDay = (r) => `${str(r.cells.client).toLowerCase().replace(/\s+/g, ' ')}|${str(r.cells.workDate).slice(0, 10)}`;
+  const bookingOf = new Map();
+  for (const r of rows) if (r.link?.bookingId && !bookingOf.has(clientDay(r))) bookingOf.set(clientDay(r), String(r.link.bookingId));
+  const works = new Map();
+  for (const r of rows) {
+    const k = r.link?.bookingId ? String(r.link.bookingId) : (bookingOf.get(clientDay(r)) ?? clientDay(r));
+    const w = works.get(k) ?? { whole: false, partial: false };
+    if (r.cells.scope === 'Whole') w.whole = true;
+    else if (r.cells.scope === 'Partial') w.partial = true;
+    works.set(k, w);
+  }
+  return [...works.values()].map((w) => ({ whole: w.whole, partial: w.partial && !w.whole }));
 };
 
 const tally = (list) => {
@@ -266,10 +287,11 @@ const figuresOf = ({ rows, period, today, allocation = null, remarks = [] }) => 
 
   // 7 outsource
   const os = R('outsource');
+  const given = outsourceWorks(os);
   const outsource = {
-    total: os.length,
-    whole: count(os, (r) => r.cells.scope === 'Whole'),
-    partial: count(os, (r) => r.cells.scope === 'Partial'),
+    total: given.length,
+    whole: count(given, (w) => w.whole),
+    partial: count(given, (w) => w.partial),
     byArtist: tally(os.map((r) => str(r.cells.artist) || 'Not named')),
   };
 
@@ -284,6 +306,7 @@ const figuresOf = ({ rows, period, today, allocation = null, remarks = [] }) => 
     sanctioned: count(lv, (r) => r.cells.decision === 'Sanctioned'),
     rejected: count(lv, (r) => r.cells.decision === 'Rejected'),
     pending: count(lv, (r) => r.cells.decision === 'Pending'),
+    cancelled: count(lv, (r) => r.cells.decision === 'Cancelled'), // taken back by the person who applied
     list: [...lv].sort((a, b) => a.cells.from.localeCompare(b.cells.from)).map((r) => ({ name: r.cells.appliedBy, from: r.cells.from, to: r.cells.to, decision: r.cells.decision })),
   };
 
@@ -343,7 +366,7 @@ export const OVERRIDE_FIELDS = {
   newClients: 'New clients',
   followUpClients: 'Follow-up clients',
   supportClients: 'Support / issue clients',
-  trialsBooked: 'Trials booked this week',
+  trialsBooked: 'Trials booked',
   trialsCompleted: 'Trials completed',
   trialsPostponed: 'Trials postponed',
   trialsCancelled: 'Trials cancelled',
@@ -376,6 +399,60 @@ export const NOTE_FIELDS = {
   changesReasons: 2000,
   staffWhy: 2000,
   remarks: 4000,
+};
+
+/// The form's boxes that are typed, by name.
+export const BOX_LABELS = {
+  complaintDetails: 'Complaint details and action taken',
+  formsPendingReason: 'Reason for pending forms',
+  negativeAction: 'Negative comment text and action taken',
+  photosPendingDetails: 'Reason for each pending bride',
+  leaveComment: 'Leave reason / HR comment',
+  changesReasons: 'Reasons for cancelled and postponed works',
+  staffWhy: 'Why more staff are needed',
+  remarks: 'Remarks',
+  mainPendingReason: 'Main pending reason',
+  staffAllocatedUpTo: 'Staff allocated up to',
+};
+
+/// What is typed in a form as one flat list of boxes: { <note>: text, mainPendingReason, staffAllocatedUpTo } (only the ones given).
+export const boxesOf = (typed) => {
+  const out = {};
+  for (const [k, v] of Object.entries(typed?.notes ?? {})) if (k in NOTE_FIELDS) out[k] = str(v);
+  for (const k of ['mainPendingReason', 'staffAllocatedUpTo']) if (typed?.[k] !== undefined) out[k] = str(typed[k]);
+  return out;
+};
+
+/**
+ * Two people can have the same form open: which boxes of [next] change the [saved] form, and which of them somebody else changed since it
+ * was opened — [base]: what the form showed when the typing began (an older app sends none: nothing is checked). All are [boxesOf].
+ * → { changed: { box: text }, conflicts: [{ key, label, saved }] }
+ */
+export const typedChanges = (saved, next, base = null) => {
+  const changed = {};
+  const conflicts = [];
+  for (const [k, v] of Object.entries(next)) {
+    const now = str(saved[k]);
+    if (v === now) continue;
+    changed[k] = v;
+    if (base && k in base && base[k] !== now) conflicts.push({ key: k, label: BOX_LABELS[k] ?? k, saved: now });
+  }
+  return { changed, conflicts };
+};
+
+const JOIN_MS = 10 * 60 * 1000;
+/// The line a save leaves in a form's history: who, when, which boxes. The form saves by itself while somebody types (2027-01-01), so a save
+/// within ten minutes of the same person's last line goes into that line, and the lines kept still reach back weeks.
+/// → { line, place, was }: [place] the line it goes into, still dated [was] (null: a new line)
+export const savedLine = (history, { by, byName, boxes, now }) => {
+  const place = history.length - 1;
+  const last = history[place];
+  const labels = boxes.map((k) => BOX_LABELS[k] ?? k);
+  const line = { action: 'saved', at: now, by, byName, note: labels.join(' · ') };
+  const since = now - new Date(last?.at ?? NaN);
+  const joins = last?.action === 'saved' && String(last.by ?? '') === String(by) && since >= 0 && since < JOIN_MS;
+  if (!joins) return { line, place: null, was: null };
+  return { line: { ...line, note: [...new Set([...String(last.note ?? '').split(' · ').filter(Boolean), ...labels])].join(' · ') }, place, was: last.at };
 };
 
 /// The form's counts as the registers give them.
@@ -439,7 +516,7 @@ export const cleanWeekInput = (body = {}) => {
   if (body.mainPendingReason !== undefined) typed.mainPendingReason = str(body.mainPendingReason).slice(0, 80);
   if (body.staffAllocatedUpTo !== undefined) {
     const d = str(body.staffAllocatedUpTo);
-    if (d && !isDay(d)) return { error: 'Staff allocated up to must be a date.' };
+    if (d && !isRealDay(d)) return { error: 'Staff allocated up to must be a date.' };
     typed.staffAllocatedUpTo = d;
   }
   if (body.preparedByName !== undefined) typed.preparedByName = str(body.preparedByName).slice(0, 80);
@@ -453,13 +530,6 @@ export const legacyTyped = (overrides = {}, records = {}) =>
     .filter((k) => overrides?.[k] != null)
     .map((k) => ({ key: k, label: OVERRIDE_FIELDS[k], typed: Number(overrides[k]), records: records?.[k] ?? 0 }));
 
-/// The counts that are different now from when the week was handed in: [{ key, label, was, now }] (ERP records that arrived or changed
-/// later — the week's own rows are locked once it is approved).
-export const changedSince = (was = {}, now = {}) =>
-  Object.keys(OVERRIDE_FIELDS)
-    .filter((k) => (was?.[k] ?? 0) !== (now?.[k] ?? 0))
-    .map((k) => ({ key: k, label: OVERRIDE_FIELDS[k], was: was?.[k] ?? 0, now: now?.[k] ?? 0 }));
-
 /// A part bigger than its whole (filled > sent, sent photos > due). → message | ''
 export const countProblems = (e) => {
   if (e.formsFilled > e.formsSent) return 'Forms filled is more than forms sent.';
@@ -468,12 +538,12 @@ export const countProblems = (e) => {
 };
 
 /**
- * What stops the week being handed in — the PDF's validation rules, on the week's own rows ([rows] merged, any range) and the form.
- * → [message] (empty = ready)
+ * What is still to be filled in on a period's form — reminders, nothing waits for them ([rows] merged, any range; [typed]: the form). A row
+ * the ERP also has is not asked about twice. → [message] (empty = all filled in)
  */
-export const missingForSubmit = ({ rows, period, typed = {}, effective }) => {
+export const stillToFill = ({ rows, period, typed = {}, effective }) => {
   const out = [];
-  const R = (k) => inRange(rows[k] ?? [], period.from, period.to);
+  const R = (k) => inRange(rows[k] ?? [], period.from, period.to).filter((r) => !r.dupOf);
   const notes = typed.notes ?? {};
   const names = (list, col) => list.map((r) => str(r.cells[col]) || 'a row').slice(0, 4).join(', ') + (list.length > 4 ? ` and ${list.length - 4} more` : '');
 
@@ -497,43 +567,10 @@ export const missingForSubmit = ({ rows, period, typed = {}, effective }) => {
   return out;
 };
 
-/**
- * Whether the numbers were checked — one plain line for the dashboard and its PDF. [weeks]: the period's weeks, each { label, status,
- * preparedBy, reviewedBy, submittedAt, approvedAt }. → { level: 'approved' | 'waiting' | 'draft', line, approved, waiting, draft }
- */
-export const reportStatus = (period, weeks = [], today = '') => {
-  const on = (d) => {
-    if (!d) return '';
-    const k = istDayKey(new Date(d));
-    return k ? `${short(k)} ${k.slice(0, 4)}` : '';
-  };
-  // a draft week that has not ended yet (its Sunday is today or later) cannot be handed in: it is not counted as late
-  const running = (w) => Boolean(today) && (w.status ?? 'draft') === 'draft' && Boolean(w.monday) && addDays(w.monday, 6) >= today;
-  const done = weeks.filter((w) => !running(w));
-  const open = weeks.length - done.length;
-  const n = { approved: 0, submitted: 0, draft: 0 };
-  for (const w of done) n[w.status in n ? w.status : 'draft'] += 1;
-  const level = n.draft ? 'draft' : n.submitted ? 'waiting' : done.length ? 'approved' : 'draft';
-  if (period.kind === 'week') {
-    const w = weeks[0] ?? { status: 'draft' };
-    const line =
-      w.status === 'approved'
-        ? `Approved by ${w.reviewedBy || 'the CRM Head'}${on(w.approvedAt) ? ` on ${on(w.approvedAt)}` : ''}`
-        : w.status === 'submitted'
-          ? `Handed in by ${w.preparedBy || 'the CRM team'}${on(w.submittedAt) ? ` on ${on(w.submittedAt)}` : ''} — waiting for the CRM Head's approval`
-          : running(w)
-            ? 'Draft — the week is not over yet'
-            : 'Draft — not handed in or checked yet';
-    return { level, line, approved: n.approved, waiting: n.submitted, draft: n.draft };
-  }
-  const parts = done.length ? [`${n.approved} of ${done.length} week${done.length === 1 ? '' : 's'} approved`] : ['No week has ended yet'];
-  if (n.submitted) parts.push(`${n.submitted} waiting for approval`);
-  if (n.draft) parts.push(`${n.draft} still draft`);
-  if (open && done.length) parts.push(`${open} not over yet`);
-  return { level, line: parts.join(' · '), approved: n.approved, waiting: n.submitted, draft: n.draft };
-};
+/// Is a month's week ([weeksIn], with its [monday]) all in the month, Monday to Sunday?
+export const isFullWeek = (w) => w.from === w.monday && w.to === addDays(w.monday, 6);
 
-/// Is [day] inside a locked (approved) week? [lockedWeeks]: the weeks' Monday days.
-export const isLockedDay = (day, lockedWeeks) => Boolean(day) && lockedWeeks.has(istWeekStart(day));
+/// "Week 50 (7 Dec – 13 Dec)" — a week of the monthly form, by its whole dates.
+export const weekName = (w) => `Week ${w.week} (${short(w.monday)} – ${short(addDays(w.monday, 6))})`;
 
 export { REGISTERS };

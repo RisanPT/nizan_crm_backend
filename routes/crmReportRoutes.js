@@ -2,24 +2,24 @@ import express from 'express';
 import { protect, attachRolePermissions } from '../middleware/authMiddleware.js';
 import {
   addRow,
-  approveWeek,
   crmReportGuard,
   deleteRow,
+  exportMonth,
   exportReport,
   exportWeek,
   getDashboard,
+  getMonth,
   getRegister,
   getWeek,
   listRegisters,
-  reopenWeek,
+  saveMonth,
   saveMonthNote,
   saveNote,
   saveWeek,
-  submitWeek,
   updateRow,
 } from '../controllers/crmReportController.js';
 
-// The CRM Weekly & Monthly Report: /api/crm-report — the dashboard, the registers, the weekly form and its workflow, the export.
+// The CRM Weekly & Monthly Report: /api/crm-report — the dashboard, the registers, the weekly and monthly forms, the export.
 const router = express.Router();
 router.use(protect, attachRolePermissions, crmReportGuard);
 
@@ -34,9 +34,9 @@ router.delete('/registers/:key/rows/:id', deleteRow);
 router.get('/week', getWeek);
 router.get('/week/export', exportWeek);
 router.put('/week', saveWeek);
-router.post('/week/submit', submitWeek);
-router.post('/week/approve', approveWeek);
-router.post('/week/reopen', reopenWeek);
+router.get('/month', getMonth);
+router.get('/month/export', exportMonth);
+router.put('/month', saveMonth);
 router.put('/month-note', saveMonthNote);
 
 export default router;

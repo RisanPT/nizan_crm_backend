@@ -29,15 +29,16 @@ export const isDecided = (booking) => Boolean(booking?.requestDecidedAt);
 /**
  * A booking's status changing from [from] to [to] — called just before it is saved. Records the change in the history and, the first
  * time a pending booking leaves `pending`, the decision. Mutates [booking]; returns true when anything was recorded.
- * The same status again (the app re-sends the whole booking on every save) records nothing.
+ * The same status again (the app re-sends the whole booking on every save) records nothing. [workDate]: the work's first day before the
+ * change — a postponed work's original date, which the booking itself loses once the new one is typed in (the CRM report shows both).
  */
-export const recordStatusChange = (booking, { from, to, user, now = new Date() }) => {
+export const recordStatusChange = (booking, { from, to, user, workDate = '', now = new Date() }) => {
   const prev = lc(from);
   const next = lc(to);
   if (!next || next === prev) return false;
   const actor = actorOf(user);
   if (!Array.isArray(booking.statusHistory)) booking.statusHistory = [];
-  booking.statusHistory.push({ status: next, from: prev, at: now, ...actor });
+  booking.statusHistory.push({ status: next, from: prev, at: now, ...actor, ...(workDate ? { workDate } : {}) });
   // the decision on a request — only the first one counts (a later change of mind is in the history, not the decision)
   if (prev === 'pending' && !isDecided(booking)) {
     booking.requestDecision = next;

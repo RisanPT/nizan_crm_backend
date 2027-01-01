@@ -20,7 +20,7 @@
 //   changes       Cancelled & postponed     AUTO from bookings cancelled / postponed; the CRM sets the new date / reason
 //   staff         Staff requirement requests typed; management decides
 
-import { istDayKey } from './istDate.js';
+import { isRealDay, istDayKey } from './istDate.js';
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const idOf = (v) => (v == null ? '' : String(v._id ?? v));
@@ -207,13 +207,19 @@ export const registerSpec = (key) => {
   return r ? { key, title: r.title, typed: r.typed, autoOnly: r.autoOnly === true, columns: r.columns } : null;
 };
 
+/// The cells of [cells] that say something else than [was] (blank, "no" and not there are the same).
+export const changedCells = (cells = {}, was = {}) => {
+  const plain = (v) => (v == null || v === false ? '' : String(v).trim());
+  return Object.keys(cells).filter((k) => plain(cells[k]) !== plain(was?.[k]));
+};
+
 const cleanCell = (c, raw) => {
   if (raw === undefined) return { skip: true };
   if (raw === null || raw === '') return { value: c.type === 'bool' ? false : c.type === 'number' ? null : '' };
   switch (c.type) {
     case 'date': {
       const d = str(raw).slice(0, 10);
-      return DAY_RE.test(d) ? { value: d } : { error: `${c.label}: choose a date.` };
+      return isRealDay(d) ? { value: d } : { error: `${c.label}: choose a date.` };
     }
     case 'bool':
       if (typeof raw === 'boolean') return { value: raw };
@@ -270,7 +276,7 @@ export const cleanCells = (key, input, { auto = false, management = false, exist
     }
   }
   const merged = { ...existing, ...cells };
-  const rule = rowRule(key, merged);
+  const rule = rowRule(key, merged, changedCells(cells, existing));
   if (rule) return { error: rule };
   if (key === 'bookings' && !auto) return handBooking(merged);
   return { cells };
@@ -294,12 +300,14 @@ const handBooking = ({ bride, owner, workDate, bookedOn, startMsgOn }) => {
   return { cells: { ...days, bride: str(bride), owner, workStatus: message ? 'Message sent' : days.workDate ? 'Completed' : 'Booked' } };
 };
 
-/// The rules a single row must keep whenever it is saved (the ones that need a whole week are in utils/crmReportFigures.js).
-const rowRule = (key, cells) => {
-  if (key === 'outsource' && cells.scope === 'Partial' && !str(cells.part)) return 'Partial outsource work needs the part given.';
-  if (key === 'verification' && cells.filledOn && cells.sentOn && cells.filledOn < cells.sentOn) return 'The filled date is before the sent date.';
-  if (key === 'photos' && cells.receivedOn && cells.requestedOn && cells.receivedOn < cells.requestedOn) return 'Received before it was requested.';
-  if (key === 'changes' && cells.newDate && cells.originalDate && cells.type === 'Postponed' && cells.newDate <= cells.originalDate) {
+/// The rules a single row must keep whenever it is saved (the ones that need a whole week are in utils/crmReportFigures.js) — each only when
+/// one of its columns was changed ([touched]), so an older row does not stop another column being filled in.
+const rowRule = (key, cells, touched) => {
+  const did = (...keys) => keys.some((k) => touched.includes(k));
+  if (key === 'outsource' && did('scope', 'part') && cells.scope === 'Partial' && !str(cells.part)) return 'Partial outsource work needs the part given.';
+  if (key === 'verification' && did('filledOn', 'sentOn') && cells.filledOn && cells.sentOn && cells.filledOn < cells.sentOn) return 'The filled date is before the sent date.';
+  if (key === 'photos' && did('receivedOn', 'requestedOn') && cells.receivedOn && cells.requestedOn && cells.receivedOn < cells.requestedOn) return 'Received before it was requested.';
+  if (key === 'changes' && did('newDate', 'originalDate', 'type') && cells.newDate && cells.originalDate && cells.type === 'Postponed' && cells.newDate <= cells.originalDate) {
     return 'A postponed work\'s new date is after its original date.';
   }
   return '';
@@ -339,8 +347,32 @@ export const workStatusOf = (b, today) => {
 /// Bookings that were really booked (not a request nobody confirmed, not rejected / lost / a draft).
 export const isBooked = (b) => !['rejected', 'lost', 'draft', 'pending'].includes(lc(b?.status));
 
+// a status that says the booking was confirmed at some time (cancelled says nothing: a request nobody confirmed can be cancelled too)
+const wasConfirmed = (s) => Boolean(lc(s)) && !NOT_WORK.has(lc(s));
+
+/// A request that was cancelled without anybody confirming it: its history starts as a request and never says it was a booking. (A booking
+/// from before the history was kept says nothing either way: it counts, as before.)
+export const neverConfirmed = (b) => {
+  const steps = b?.statusHistory ?? [];
+  if (!['cancelled', 'canceled'].includes(lc(b?.status)) || !steps.length) return false;
+  if (steps.some((h) => wasConfirmed(h.status) || wasConfirmed(h.from))) return false;
+  return steps.some((h) => ['pending', 'draft'].includes(lc(h.status)) || ['pending', 'draft'].includes(lc(h.from)));
+};
+
+/// Since when a booking is one: when the request was confirmed, else the day it was made. null = it never was. (Before that day its client
+/// is a new enquiry, after it a follow-up.)
+export const bookedSince = (b) => {
+  if (!isBooked(b) || neverConfirmed(b)) return null;
+  const steps = b.statusHistory ?? [];
+  const at = steps.findIndex((h) => wasConfirmed(h.status) || wasConfirmed(h.from));
+  const made = b.createdAt ?? steps[0]?.at ?? null;
+  // booked before its history starts, or made as a booking
+  if (at < 0 || wasConfirmed(steps[at].from) || (at === 0 && !lc(steps[0].from))) return made;
+  return steps[at].at ?? made;
+};
+
 export const bookingRows = (bookings, today) =>
-  bookings.filter(isBooked).map((b) => ({
+  bookings.filter((b) => isBooked(b) && !neverConfirmed(b)).map((b) => ({
     refId: idOf(b),
     link: { bookingId: idOf(b), bookingNumber: b.bookingNumber ?? '' },
     cells: {
@@ -454,26 +486,52 @@ export const changeOf = (b) => {
   return { day: dayOf(last?.at ?? (want === 'cancelled' ? b.cancelledAt : null) ?? b.updatedAt), by: str(last?.byName) };
 };
 
+const changeType = (s) => (lc(s) === 'postponed' ? 'Postponed' : ['cancelled', 'canceled'].includes(lc(s)) ? 'Cancelled' : '');
+
+/**
+ * Every time a work was postponed, and its cancelling if it is cancelled now — oldest first. A postponed work stays in the month it was
+ * postponed in after its new date is fixed (the booking is confirmed again, or even cancelled later); one put back on the same day was not
+ * postponed. → [{ type, day, by, originalDate, newDate, dateNotFixed }] — originalDate '' = the booking no longer says it (postponed before
+ * 2027-01-01, when the day was not kept in the history).
+ */
+export const changeStepsOf = (b) => {
+  const now = changeType(b?.status);
+  const first = workDaysOf(b)[0] ?? '';
+  const history = b?.statusHistory ?? [];
+  const put = history.filter((h) => changeType(h.status) === 'Postponed');
+  const steps = [];
+  put.forEach((h, i) => {
+    const was = str(h.workDate).slice(0, 10);
+    const open = now === 'Postponed' && i === put.length - 1; // it still waits for its new date
+    const moved = i < put.length - 1 ? str(put[i + 1].workDate).slice(0, 10) : now === 'Cancelled' ? '' : first; // the day it went to
+    if (!open && was && moved === was) return;
+    const newDate = open && !(was && moved > was) ? '' : moved;
+    steps.push({ type: 'Postponed', day: dayOf(h.at), by: str(h.byName), originalDate: was || (open ? first : ''), newDate, dateNotFixed: !open && !newDate });
+  });
+  if (now === 'Postponed' && !put.length) steps.push({ type: now, ...changeOf(b), originalDate: first, newDate: '', dateNotFixed: false });
+  if (now === 'Cancelled' && !neverConfirmed(b)) steps.push({ type: now, ...changeOf(b), originalDate: first, newDate: '', dateNotFixed: false });
+  // the same thing twice on a day is one
+  return steps.filter((s, i) => !steps.slice(i + 1).some((x) => x.type === s.type && x.day === s.day));
+};
+
+/// One row per change ([changeStepsOf]). The booking's first change has the booking's own id; a later one adds what and when.
 export const changeRows = (bookings) =>
-  bookings
-    .filter((b) => ['cancelled', 'canceled', 'postponed'].includes(lc(b.status)))
-    .map((b) => {
-      const ch = changeOf(b);
-      return {
-        refId: idOf(b),
-        link: { bookingId: idOf(b), bookingNumber: b.bookingNumber ?? '' },
-        cells: {
-          client: str(b.customerName),
-          originalDate: workDaysOf(b)[0] ?? '',
-          type: lc(b.status) === 'postponed' ? 'Postponed' : 'Cancelled',
-          newDate: '',
-          dateNotFixed: false,
-          reason: CANCEL_REASON_LABEL[b.cancelReason] ?? '',
-          updatedBy: ch.by,
-          changedOn: ch.day,
-        },
-      };
-    });
+  bookings.flatMap((b) =>
+    changeStepsOf(b).map((s, i) => ({
+      refId: i === 0 ? idOf(b) : `${idOf(b)}|${s.type}|${s.day}`,
+      link: { bookingId: idOf(b), bookingNumber: b.bookingNumber ?? '' },
+      cells: {
+        client: str(b.customerName),
+        originalDate: s.originalDate,
+        type: s.type,
+        newDate: s.newDate,
+        dateNotFixed: s.dateNotFixed,
+        reason: s.type === 'Cancelled' ? (CANCEL_REASON_LABEL[b.cancelReason] ?? '') : '',
+        updatedBy: s.by,
+        changedOn: s.day,
+      },
+    }))
+  );
 
 /**
  * The CRM's client work as rows: one per client and day. [events]: { at, client (key), name, type (one of SUPPORT_TYPES), byName, open }.
@@ -506,36 +564,61 @@ export const supportRows = (events) => {
 const nameKey = (v) => str(v).toLowerCase().replace(/\s+/g, ' ');
 
 /**
- * What makes a row added by hand the same as a row from the ERP in [key]'s register (the same person on the same day) — '' when the
- * register has no ERP rows to match (verification, staff) or the row has no name or day. A hand row the ERP also has is counted once
- * (the ERP's row counts); the hand row stays in the register, marked.
+ * What makes a row added by hand the same as a row from the ERP in [key]'s register (the same person on the same day): one shared key is
+ * enough — [] when the register has no ERP rows to match (verification, staff) or the row has no name or day. A hand row the ERP also has is
+ * counted once (the ERP's row counts); the hand row stays in the register, marked.
+ *   outsource  the artist too: two outside artists can share a bride
+ *   bookings   a Nizan work or a starting message typed by hand, and the same bride's booking (the same owner): by what the row counts
+ *   changes    a postponed work whose original day the booking no longer says: by the day it was changed on, or its new day
  */
-export const dupKeyOf = (key, cells = {}) => {
-  const k = (a, b) => (nameKey(a) && str(b) ? `${nameKey(a)}|${str(b).slice(0, 10)}` : '');
+export const dupKeysOf = (key, cells = {}) => {
+  const k = (...parts) => (parts.every((p) => str(p)) ? [parts.map(nameKey).join('|')] : []);
+  const d = (v) => str(v).slice(0, 10);
   switch (key) {
     case 'support':
     case 'reviews':
-      return k(cells.client, cells.date);
+      return k(cells.client, d(cells.date));
     case 'photos':
-      return k(cells.bride, cells.workDate);
+      return k(cells.bride, d(cells.workDate));
     case 'outsource':
-      return k(cells.client, cells.workDate);
+      return k(cells.client, d(cells.workDate), cells.artist);
     case 'shoots':
-      return k(cells.client || cells.type, cells.date);
+      return k(cells.client || cells.type, d(cells.date));
     case 'changes':
-      return k(cells.client, cells.originalDate);
+      return [
+        ...k(cells.client, d(cells.originalDate)),
+        ...(cells.type === 'Postponed' && !str(cells.originalDate) ? [...k('changed', cells.client, d(cells.changedOn)), ...k('moved', cells.client, d(cells.newDate))] : []),
+      ];
+    case 'bookings':
+      return [
+        ...(cells.workStatus === 'Completed' ? k('done', cells.owner, cells.bride, d(cells.workDate)) : []),
+        ...k('booked', cells.owner, cells.bride, d(cells.bookedOn)),
+        ...k('sent', cells.owner, cells.bride, d(cells.startMsgOn)),
+      ];
     default:
-      return '';
+      return [];
   }
+};
+/// The keys a row added by hand is looked up by (a postponed work also as if its original day were not known — see [dupKeysOf]).
+const handKeysOf = (key, cells = {}) => [
+  ...dupKeysOf(key, cells),
+  ...(key === 'changes' && cells.type === 'Postponed' ? dupKeysOf(key, { ...cells, originalDate: '' }) : []),
+];
+/// The ERP's row that is the same as a hand row with [cells], among [autoRows]. → the row | null
+export const twinOf = (key, cells, autoRows) => {
+  const want = new Set(handKeysOf(key, cells));
+  return want.size ? (autoRows.find((r) => dupKeysOf(key, r.cells).some((x) => want.has(x))) ?? null) : null;
 };
 
 /**
  * The register's rows for the app: AUTO rows with the CRM's columns laid over them ([notes]: CrmRegisterRow docs with a refId), then the
  * rows typed by hand ([typed]: CrmRegisterRow docs without a refId). Newest first. Each row: { id, refId, auto, day, cells, link, by, at };
  * a hand row also carries who added it and why (addedBy, reason) and, when the ERP has the same row, dupOf (that row's refId — it is not
- * counted again). A support row typed for a client the ERP knows by another key takes the ERP's key, so the client counts once.
+ * counted again). A support row typed for a client the ERP knows by another key takes the ERP's key, so the client counts once. [twins]:
+ * ERP rows outside the range that a hand row in it may be the same as (they are not shown).
+ * A blank in a note never hides what the record says, and photos the booking says were collected are received.
  */
-export const mergeRows = (key, autoRows, notes = [], typed = []) => {
+export const mergeRows = (key, autoRows, notes = [], typed = [], twins = []) => {
   const r = REGISTERS[key];
   const noteOf = new Map(notes.map((n) => [n.refId, n]));
   const crmKeys = r.columns.filter((c) => c.crm).map((c) => c.key);
@@ -545,14 +628,21 @@ export const mergeRows = (key, autoRows, notes = [], typed = []) => {
   for (const a of autoRows) {
     const n = noteOf.get(a.refId);
     const cells = { ...a.cells };
-    for (const k of crmKeys) if (n?.cells && k in n.cells && n.cells[k] !== undefined) cells[k] = n.cells[k];
+    for (const k of crmKeys) {
+      const typedOver = n?.cells?.[k];
+      if (typedOver === undefined || ((typedOver === '' || typedOver === null) && str(cells[k]))) continue;
+      cells[k] = typedOver;
+    }
+    if (key === 'photos' && a.cells.received === true) cells.received = true;
     out.push({ id: n ? idOf(n) : '', refId: a.refId, auto: true, day: rowDay(key, cells), cells, link: a.link ?? null, clientKey: a.clientKey ?? '', by: n?.updatedByName ?? '', at: n?.updatedAt ?? null });
-    const d = dupKeyOf(key, cells);
-    if (d && !autoByDup.has(d)) autoByDup.set(d, a.refId);
+    for (const d of dupKeysOf(key, cells)) if (!autoByDup.has(d)) autoByDup.set(d, a.refId);
     if (key === 'support' && a.clientKey && nameKey(cells.client) && !keyByName.has(nameKey(cells.client))) keyByName.set(nameKey(cells.client), a.clientKey);
   }
+  for (const a of twins) for (const d of dupKeysOf(key, a.cells)) if (!autoByDup.has(d)) autoByDup.set(d, a.refId);
   for (const t of typed) {
     const cells = { ...(t.cells ?? {}) };
+    // one or two stars is negative, as it is for a review from the form
+    if (key === 'reviews' && Number(cells.stars) >= 1 && Number(cells.stars) <= 2) cells.negative = true;
     out.push({
       id: idOf(t),
       refId: '',
@@ -566,7 +656,7 @@ export const mergeRows = (key, autoRows, notes = [], typed = []) => {
       addedBy: t.createdByName || t.updatedByName || '',
       addedAt: t.createdAt ?? null,
       reason: str(t.reason),
-      dupOf: autoByDup.get(dupKeyOf(key, cells)) ?? '',
+      dupOf: handKeysOf(key, cells).map((d) => autoByDup.get(d)).find(Boolean) ?? '',
     });
   }
   const name = (x) => String(x.cells.client ?? x.cells.bride ?? x.cells.appliedBy ?? x.cells.role ?? '');
